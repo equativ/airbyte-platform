@@ -134,7 +134,7 @@ spec:
           mountPath: {{ include "airbyte.storage.gcs.credentialsJsonPath" . | dir }}
           readOnly: true
         {{- end }}
-        {{- if eq (include "airbyte.cluster.type" .) "data-plane" }}
+        {{- if and (eq (include "airbyte.cluster.type" .) "data-plane") (include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" .) }}
         - name: dataplane-creds-volume
           mountPath: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretMountPath" . | dir }}
           readOnly: true
@@ -155,7 +155,7 @@ spec:
             - key: {{ include "airbyte.storage.gcs.credentialsJson.secretKey" . }}
               path: "gcp.json"
       {{- end }}
-      {{- if eq (include "airbyte.cluster.type" .) "data-plane" }}
+      {{- if and (eq (include "airbyte.cluster.type" .) "data-plane") (include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" .) }}
       - name: dataplane-creds-volume
         secret:
           secretName: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" . }}

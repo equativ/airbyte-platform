@@ -2521,11 +2521,13 @@ manifestServer:
   # -- Number of manifest-server replicas
   replicaCount: 1
 
-  serviceAccountName:
+  # -- An existing ServiceAccount to run as. When empty, the chart creates <release>-manifest-server. Either way, the
+  # pod mounts no API token because the manifest server never calls the Kubernetes API.
+  serviceAccountName: ""
 
   image:
     repository: airbyte/manifest-server
-    tag: 7.28.2
+    tag: 7.50.1
     pullPolicy: IfNotPresent
 
   datadog:
