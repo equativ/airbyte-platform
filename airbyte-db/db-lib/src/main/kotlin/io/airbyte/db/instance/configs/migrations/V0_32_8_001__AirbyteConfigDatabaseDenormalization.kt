@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 @file:Suppress("ktlint:standard:filename")
@@ -9,7 +9,7 @@
 
 package io.airbyte.db.instance.configs.migrations
 
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.enums.toEnum
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.DestinationConnection
@@ -141,7 +141,6 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
     override fun getLiteral(): String = literal
   }
 
-  @JvmRecord
   data class StandardSourceDefinition(
     @JvmField val sourceDefinitionId: UUID,
     val name: String,
@@ -153,7 +152,6 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
     val spec: ConnectorSpecification?,
   )
 
-  @JvmRecord
   data class StandardDestinationDefinition(
     @JvmField val destinationDefinitionId: UUID,
     val name: String,
@@ -166,7 +164,7 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
 
   companion object {
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun migrate(ctx: DSLContext) {
       createEnums(ctx)
       createAndPopulateWorkspace(ctx)
@@ -461,7 +459,7 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
     }
 
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun workspaceDoesNotExist(
       workspaceId: UUID?,
       ctx: DSLContext,
@@ -476,7 +474,7 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
     }
 
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun actorDefinitionDoesNotExist(
       definitionId: UUID,
       ctx: DSLContext,
@@ -491,7 +489,7 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
     }
 
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun actorDoesNotExist(
       actorId: UUID,
       ctx: DSLContext,
@@ -506,7 +504,7 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
     }
 
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun connectionDoesNotExist(
       connectionId: UUID,
       ctx: DSLContext,
@@ -521,7 +519,7 @@ class V0_32_8_001__AirbyteConfigDatabaseDenormalization : BaseJavaMigration() {
     }
 
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun operationDoesNotExist(
       operationId: UUID,
       ctx: DSLContext,

@@ -3,9 +3,13 @@ import { FormattedMessage, useIntl } from "react-intl";
 import { useEffectOnce } from "react-use";
 
 import { Box } from "components/ui/Box";
+import { FlexContainer } from "components/ui/Flex";
 import { Text } from "components/ui/Text";
 
+import { ConnectorCard } from "area/connector/components/ConnectorCard";
+import { ConnectorCardValues } from "area/connector/components/ConnectorForm/types";
 import { useGetDestinationFromParams } from "area/connector/utils";
+import { ActorContextLayerCard } from "cloud/components/AgentsOptIn";
 import {
   useDestinationDefinitionVersion,
   useGetDestinationDefinitionSpecification,
@@ -15,11 +19,9 @@ import {
   useUpdateDestination,
 } from "core/api";
 import { useTrackPage, PageTrackingCodes } from "core/services/analytics";
+import { useFormChangeTrackerService, useUniqueFormId } from "core/services/FormChangeTracker";
 import { trackTiming } from "core/utils/datadog";
-import { useFormChangeTrackerService, useUniqueFormId } from "hooks/services/FormChangeTracker";
-import { useDeleteModal } from "hooks/useDeleteModal";
-import { ConnectorCard } from "views/Connector/ConnectorCard";
-import { ConnectorCardValues } from "views/Connector/ConnectorForm/types";
+import { useDeleteModal } from "core/utils/useDeleteModal";
 
 import styles from "./DestinationSettings.module.scss";
 
@@ -48,6 +50,12 @@ export const DestinationSettingsPage: React.FC = () => {
     });
   };
 
+  const onSaveDraft = async (values: ConnectorCardValues) =>
+    updateDestination({
+      values,
+      destinationId: destination.destinationId,
+    });
+
   const onDelete = useCallback(async () => {
     clearFormChange(formId);
     await deleteDestination({
@@ -68,20 +76,31 @@ export const DestinationSettingsPage: React.FC = () => {
 
   return (
     <div className={styles.content}>
-      <ConnectorCard
-        formType="destination"
-        title={formatMessage({ id: "destination.destinationSettings" })}
-        isEditMode
-        formId={formId}
-        availableConnectorDefinitions={[destinationDefinition]}
-        selectedConnectorDefinitionSpecification={destinationSpecification}
-        selectedConnectorDefinitionId={destinationSpecification.destinationDefinitionId}
-        connector={destination}
-        reloadConfig={reloadDestination}
-        onSubmit={onSubmitForm}
-        onDeleteClick={onDeleteClick}
-        supportLevel={destinationDefinitionVersion.supportLevel}
-      />
+      <FlexContainer direction="column" gap="xl">
+        <ConnectorCard
+          formType="destination"
+          title={formatMessage({ id: "destination.destinationSettings" })}
+          isEditMode
+          formId={formId}
+          availableConnectorDefinitions={[destinationDefinition]}
+          selectedConnectorDefinitionSpecification={destinationSpecification}
+          selectedConnectorDefinitionId={destinationSpecification.destinationDefinitionId}
+          connector={destination}
+          reloadConfig={reloadDestination}
+          onSubmit={onSubmitForm}
+          onSaveDraft={destination.isDraft ? onSaveDraft : undefined}
+          onDraftPromoted={destination.isDraft ? async () => reloadDestination() : undefined}
+          onDeleteClick={onDeleteClick}
+          supportLevel={destinationDefinitionVersion.supportLevel}
+          preFooterSlot={
+            <ActorContextLayerCard
+              actorId={destination.destinationId}
+              actorDefinitionId={destination.destinationDefinitionId}
+              actorType="destination"
+            />
+          }
+        />
+      </FlexContainer>
     </div>
   );
 };

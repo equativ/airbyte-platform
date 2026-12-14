@@ -1,18 +1,31 @@
-import { PostHog } from "posthog-js";
-
-import { HockeyStackAnalyticsObject } from "./HockeyStackAnalytics";
 import { Action, EventParams, Namespace } from "./types";
 
+declare global {
+  interface Window {
+    HockeyStack?: HockeyStackAnalyticsObject;
+  }
+}
+
+export interface HockeyStackAnalyticsObject {
+  // https://docs.hockeystack.com/technical-details/tracking/identifying-users
+  identify: (identifier: string, customProperties?: Record<string, string | number | boolean>) => void;
+}
+
 type Context = Record<string, unknown>;
+
+const HOCKEYSTACK_RETRY_INTERVAL_MS = 2000;
 
 export class AnalyticsService {
   private context: Context = {};
 
+  // HockeyStack is injected by GTM once the visitor consents, which can happen after
+  // identify() fires. Keep the latest identify around and replay it when the script shows up.
+  private pendingHockeyStackIdentify?: () => void;
+  private hockeyStackRetryTimer?: ReturnType<typeof setInterval>;
+
   private getSegmentAnalytics = (): SegmentAnalytics.AnalyticsJS | undefined => window.analytics;
 
   private getHockeyStackAnalytics = (): HockeyStackAnalyticsObject | undefined => window.HockeyStack;
-
-  private getPosthogAnalytics = (): PostHog | undefined => window.posthog;
 
   public setContext(context: Context) {
     this.context = {
@@ -38,12 +51,9 @@ export class AnalyticsService {
       console.debug(`%c[Analytics.Page] ${name}`, "color: teal", params);
     }
 
-    const session_id = this.getPosthogAnalytics()?.get_session_id();
-
     this.getSegmentAnalytics()?.page?.(name, {
       ...params,
       ...this.context,
-      ...(session_id && { $session_id: session_id }),
     });
   }
 
@@ -55,12 +65,10 @@ export class AnalyticsService {
     if (process.env.NODE_ENV === "development") {
       console.debug(`%c[Analytics.Track] Airbyte.UI.${namespace}.${action}`, "color: teal", params);
     }
-    const session_id = this.getPosthogAnalytics()?.get_session_id();
 
     this.getSegmentAnalytics()?.track(`Airbyte.UI.${namespace}.${action}`, {
       ...params,
       ...this.context,
-      ...(session_id && { $session_id: session_id }),
     });
   }
 
@@ -69,11 +77,6 @@ export class AnalyticsService {
       console.debug(`%c[Analytics.Identify] ${userId}`, "color: teal", traits);
     }
     this.getSegmentAnalytics()?.identify?.(userId, traits);
-    // PostHog identify and alias to link anonymous history
-    const posthog = this.getPosthogAnalytics();
-    if (posthog) {
-      posthog.identify(userId, traits);
-    }
 
     // HockeyStack supports string, boolean and number custom properties
     // https://docs.hockeystack.com/advanced-strategies-and-techniques/advanced-features/identifying-users
@@ -86,7 +89,38 @@ export class AnalyticsService {
       },
       {} as Record<string, string | number | boolean>
     );
-    this.getHockeyStackAnalytics()?.identify?.(userId, booleanNumberAndStringTraits);
+    const email = booleanNumberAndStringTraits.email;
+    if (typeof email === "string") {
+      this.identifyHockeyStack(email, {
+        ...booleanNumberAndStringTraits,
+        airbyte_user_id: userId,
+      });
+    }
+  }
+
+  private identifyHockeyStack(email: string, properties: Record<string, string | number | boolean>): void {
+    const hockeyStack = this.getHockeyStackAnalytics();
+    if (hockeyStack?.identify) {
+      hockeyStack.identify(email, properties);
+      return;
+    }
+
+    this.pendingHockeyStackIdentify = () => this.getHockeyStackAnalytics()?.identify?.(email, properties);
+
+    if (this.hockeyStackRetryTimer !== undefined) {
+      return;
+    }
+
+    // Consent (and therefore the GTM-injected script) can arrive at any point in the page's
+    // lifetime, so keep polling until the identify lands.
+    this.hockeyStackRetryTimer = setInterval(() => {
+      if (this.getHockeyStackAnalytics()?.identify) {
+        this.pendingHockeyStackIdentify?.();
+        clearInterval(this.hockeyStackRetryTimer);
+        this.hockeyStackRetryTimer = undefined;
+        this.pendingHockeyStackIdentify = undefined;
+      }
+    }, HOCKEYSTACK_RETRY_INTERVAL_MS);
   }
 
   public group(organisationId: string, traits: Record<string, unknown> = {}): void {

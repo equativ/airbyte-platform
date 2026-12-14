@@ -1,13 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
 
-import io.airbyte.commons.AUTO_DATAPLANE_GROUP
 import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
-import io.airbyte.commons.US_DATAPLANE_GROUP
-import io.airbyte.config.Configs.AirbyteEdition
 import io.airbyte.config.DataplaneGroup
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.DataplaneGroupService
@@ -19,6 +16,7 @@ import java.util.UUID
 
 class DataplaneGroupServiceTestJooqImpl(
   private val database: Database,
+  private val defaultDataplaneGroupName: String = "AUTO", // can be overridden depending on the test case
 ) : DataplaneGroupService {
   override fun writeDataplaneGroup(dataplaneGroup: DataplaneGroup): DataplaneGroup {
     database.transaction<Any?> { ctx: DSLContext ->
@@ -60,6 +58,19 @@ class DataplaneGroupServiceTestJooqImpl(
         ?: throw ConfigNotFoundException(DataplaneGroup::class.toString(), id.toString())
     }
 
+  override fun getDataplaneGroup(
+    id: UUID,
+    organizationId: UUID,
+  ): DataplaneGroup =
+    database.query { ctx: DSLContext ->
+      ctx
+        .selectFrom(Tables.DATAPLANE_GROUP)
+        .where(Tables.DATAPLANE_GROUP.ID.eq(id))
+        .and(Tables.DATAPLANE_GROUP.ORGANIZATION_ID.eq(organizationId))
+        .fetchOneInto(DataplaneGroup::class.java)
+        ?: throw ConfigNotFoundException(DataplaneGroup::class.toString(), id.toString())
+    }
+
   override fun getDataplaneGroupByOrganizationIdAndName(
     organizationId: UUID,
     name: String,
@@ -94,12 +105,8 @@ class DataplaneGroupServiceTestJooqImpl(
         .fetchInto(DataplaneGroup::class.java)
     }
 
-  override fun getDefaultDataplaneGroupForAirbyteEdition(airbyteEdition: AirbyteEdition): DataplaneGroup =
-    if (airbyteEdition == AirbyteEdition.CLOUD) {
-      getDataplaneGroupByOrganizationIdAndName(DEFAULT_ORGANIZATION_ID, US_DATAPLANE_GROUP)
-    } else {
-      getDataplaneGroupByOrganizationIdAndName(DEFAULT_ORGANIZATION_ID, AUTO_DATAPLANE_GROUP)
-    }
+  override fun getDefaultDataplaneGroup(): DataplaneGroup =
+    getDataplaneGroupByOrganizationIdAndName(DEFAULT_ORGANIZATION_ID, defaultDataplaneGroupName)
 
   override fun getOrganizationIdFromDataplaneGroup(dataplaneGroupId: UUID): UUID =
     database.query { ctx: DSLContext ->

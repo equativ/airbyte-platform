@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pipeline.stages
@@ -11,5 +11,5 @@ enum class StageName {
   LOAD_SHED,
   MUTEX,
   ARCHITECTURE,
-  LAUNCH,
+  DISPATCH,
 }

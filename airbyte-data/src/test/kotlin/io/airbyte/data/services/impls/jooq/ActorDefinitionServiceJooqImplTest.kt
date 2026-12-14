@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
 import io.airbyte.commons.json.Jsons.clone
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.ConnectionTimelineEventService
@@ -17,13 +16,11 @@ import io.airbyte.featureflag.HeartbeatMaxSecondsBetweenMessages
 import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
 import io.airbyte.test.utils.BaseConfigDatabaseTest
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import java.io.IOException
-import java.sql.SQLException
 import java.util.UUID
 
 internal class ActorDefinitionServiceJooqImplTest : BaseConfigDatabaseTest() {
@@ -32,28 +29,25 @@ internal class ActorDefinitionServiceJooqImplTest : BaseConfigDatabaseTest() {
   private lateinit var actorDefinitionService: ActorDefinitionServiceJooqImpl
 
   @BeforeEach
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, SQLException::class)
   fun setUp() {
     this.actorDefinitionService = ActorDefinitionServiceJooqImpl(database)
 
-    val featureFlagClient = Mockito.mock(TestClient::class.java)
-    Mockito
-      .`when`(
-        featureFlagClient.stringVariation(
-          org.mockito.kotlin.eq(HeartbeatMaxSecondsBetweenMessages),
-          org.mockito.kotlin.anyOrNull(),
-        ),
-      ).thenReturn("3600")
+    val featureFlagClient = mockk<TestClient>()
+    every {
+      featureFlagClient.stringVariation(
+        HeartbeatMaxSecondsBetweenMessages,
+        any(),
+      )
+    } returns "3600"
 
-    val metricClient = Mockito.mock(MetricClient::class.java)
-    val secretPersistenceConfigService = Mockito.mock(SecretPersistenceConfigService::class.java)
-    val connectionService = Mockito.mock(ConnectionService::class.java)
-    val scopedConfigurationService = Mockito.mock(ScopedConfigurationService::class.java)
-    val connectionTimelineEventService = Mockito.mock(ConnectionTimelineEventService::class.java)
-    val actorPaginationServiceHelper = Mockito.mock(ActorServicePaginationHelper::class.java)
+    val metricClient = mockk<MetricClient>()
+    val secretPersistenceConfigService = mockk<SecretPersistenceConfigService>()
+    val connectionService = mockk<ConnectionService>()
+    val scopedConfigurationService = mockk<ScopedConfigurationService>()
+    val connectionTimelineEventService = mockk<ConnectionTimelineEventService>()
+    val actorPaginationServiceHelper = mockk<ActorServicePaginationHelper>()
     val actorDefinitionVersionUpdater =
       ActorDefinitionVersionUpdater(
-        featureFlagClient,
         connectionService,
         actorDefinitionService,
         scopedConfigurationService,
@@ -75,7 +69,6 @@ internal class ActorDefinitionServiceJooqImplTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun updateActorDefinitionDefaultVersionId() {
     val actorDefinitionId = jooqTestDbSetupHelper.sourceDefinition!!.sourceDefinitionId
     val sourceDefinition = sourceService.getStandardSourceDefinition(actorDefinitionId)
@@ -96,14 +89,12 @@ internal class ActorDefinitionServiceJooqImplTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class)
   fun shouldNotFailOnDuplicateWrite() {
     val version = jooqTestDbSetupHelper.sourceDefinitionVersion!!
     Assertions.assertDoesNotThrow { actorDefinitionService.writeActorDefinitionVersion(version) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class)
   fun getActorDefinitionVersion() {
     val actorDefinitionVersion =
       actorDefinitionService.getActorDefinitionVersion(
@@ -115,7 +106,6 @@ internal class ActorDefinitionServiceJooqImplTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class)
   fun listActorDefinitionVersionsForDefinition() {
     val actorDefinitionVersions =
       actorDefinitionService.listActorDefinitionVersionsForDefinition(

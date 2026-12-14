@@ -1,23 +1,26 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.collect.Sets
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.enums.toEnum
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.ConfigNotFoundType
 import io.airbyte.config.OperatorWebhook
 import io.airbyte.config.StandardSyncOperation
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.repositories.WebhookConfigNotFoundException
+import io.airbyte.data.repositories.WorkspaceWebhookConfigRepository
 import io.airbyte.data.services.OperationService
+import io.airbyte.data.services.WorkspaceService
 import io.airbyte.db.Database
 import io.airbyte.db.ExceptionWrappingDatabase
 import io.airbyte.db.instance.configs.jooq.generated.Tables
 import io.airbyte.db.instance.configs.jooq.generated.enums.OperatorType
 import io.airbyte.validation.json.JsonValidationException
+import io.micronaut.transaction.TransactionOperations
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.jooq.DSLContext
@@ -25,6 +28,7 @@ import org.jooq.JSONB
 import org.jooq.Record
 import org.jooq.impl.DSL
 import java.io.IOException
+import java.sql.Connection
 import java.time.OffsetDateTime
 import java.util.Optional
 import java.util.UUID
@@ -33,9 +37,11 @@ import java.util.stream.Stream
 
 @Singleton
 class OperationServiceJooqImpl
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     @Named("configDatabase") database: Database?,
+    @Named("config") private val transactions: TransactionOperations<Connection>,
+    private val workspaceService: WorkspaceService,
   ) : OperationService {
     private val database = ExceptionWrappingDatabase(database)
 
@@ -48,7 +54,6 @@ class OperationServiceJooqImpl
      * @throws ConfigNotFoundException if the config does not exist
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     override fun getStandardSyncOperation(operationId: UUID): StandardSyncOperation =
       listStandardSyncOperationQuery(Optional.of(operationId))
         .findFirst()
@@ -65,11 +70,24 @@ class OperationServiceJooqImpl
      * @param standardSyncOperation standard sync operation.
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun writeStandardSyncOperation(standardSyncOperation: StandardSyncOperation) {
-      database.transaction<Any?> { ctx: DSLContext ->
+      val workspace = workspaceService.getStandardWorkspaceNoSecrets(standardSyncOperation.workspaceId, true)
+      transactions.executeWrite { status ->
+        val ctx = DSL.using(status.connection, org.jooq.SQLDialect.POSTGRES)
+        val configs = WorkspaceWebhookConfigRepository.getForUpdate(ctx, workspace)
+        if (
+          standardSyncOperation.operatorType == StandardSyncOperation.OperatorType.WEBHOOK &&
+          (
+            standardSyncOperation.tombstone != true ||
+              WorkspaceWebhookConfigRepository.isOperationAttached(ctx, standardSyncOperation.operationId)
+          )
+        ) {
+          val configId = standardSyncOperation.operatorWebhook?.webhookConfigId
+          if (configs.path("webhookConfigs").none { it.path("id").asText() == configId.toString() }) {
+            throw WebhookConfigNotFoundException()
+          }
+        }
         writeStandardSyncOperation(listOf(standardSyncOperation), ctx)
-        null
       }
     }
 
@@ -79,7 +97,6 @@ class OperationServiceJooqImpl
      * @return standard sync operations.
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listStandardSyncOperations(): List<StandardSyncOperation> = listStandardSyncOperationQuery(Optional.empty()).toList()
 
     /**
@@ -90,23 +107,17 @@ class OperationServiceJooqImpl
      * @param newOperationIds Set of all operationIds that should be associated to the connection
      * @throws IOException - exception while interacting with the db
      */
-    @Throws(IOException::class)
     override fun updateConnectionOperationIds(
       connectionId: UUID,
       newOperationIds: Set<UUID>,
     ) {
-      database.transaction<Any?> { ctx: DSLContext ->
-        val existingOperationIds =
-          ctx
-            .selectFrom(Tables.CONNECTION_OPERATION)
-            .where(Tables.CONNECTION_OPERATION.CONNECTION_ID.eq(connectionId))
-            .fetchSet(Tables.CONNECTION_OPERATION.OPERATION_ID)
-        val existingOperationIdsToKeep: Set<UUID?> =
-          Sets.intersection(existingOperationIds, newOperationIds)
+      transactions.executeWrite { status ->
+        val ctx = DSL.using(status.connection, org.jooq.SQLDialect.POSTGRES)
+        val existingOperationIds = WorkspaceWebhookConfigRepository.validateConnectionOperationUpdate(ctx, connectionId, newOperationIds)
+        val existingOperationIdsToKeep: Set<UUID?> = existingOperationIds.intersect(newOperationIds)
 
         // DELETE existing connection_operation records that aren't in the input list
-        val operationIdsToDelete: Set<UUID?> =
-          Sets.difference(existingOperationIds, existingOperationIdsToKeep)
+        val operationIdsToDelete: Set<UUID?> = existingOperationIds - existingOperationIdsToKeep
 
         ctx
           .deleteFrom(Tables.CONNECTION_OPERATION)
@@ -115,8 +126,7 @@ class OperationServiceJooqImpl
           .execute()
 
         // INSERT connection_operation records that are in the input list and don't yet exist
-        val operationIdsToAdd: Set<UUID> =
-          Sets.difference(newOperationIds, existingOperationIdsToKeep)
+        val operationIdsToAdd: Set<UUID?> = newOperationIds - existingOperationIdsToKeep
 
         operationIdsToAdd.forEach(
           Consumer { operationId: UUID ->
@@ -140,7 +150,6 @@ class OperationServiceJooqImpl
      * @param standardSyncOperationId standard sync operation id
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun deleteStandardSyncOperation(standardSyncOperationId: UUID) {
       database.transaction<Any?> { ctx: DSLContext ->
         ctx
@@ -159,7 +168,6 @@ class OperationServiceJooqImpl
       }
     }
 
-    @Throws(IOException::class)
     private fun listStandardSyncOperationQuery(configId: Optional<UUID>): Stream<StandardSyncOperation> {
       val result =
         database.query { ctx: DSLContext ->

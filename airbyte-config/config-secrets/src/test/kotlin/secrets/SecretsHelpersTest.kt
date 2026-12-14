@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets
@@ -25,8 +25,6 @@ import io.airbyte.domain.models.SecretReferenceId
 import io.airbyte.domain.models.SecretStorageId
 import io.airbyte.protocol.models.Jsons
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
-import io.kotlintest.matchers.string.shouldStartWith
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Assertions
@@ -35,7 +33,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
-import java.io.IOException
 import java.util.UUID
 import java.util.function.Consumer
 import java.util.regex.Pattern
@@ -48,9 +45,6 @@ internal class SecretsHelpersTest {
 
   @ParameterizedTest
   @MethodSource(PROVIDE_TEST_CASES)
-  @Throws(
-    JsonValidationException::class,
-  )
   fun validateTestCases(testCase: SecretsTestCase) {
     val validator = JsonSchemaValidator()
     val spec: JsonNode = testCase.spec.connectionSpecification
@@ -121,7 +115,10 @@ internal class SecretsHelpersTest {
     // check every key starts with the custom secret prefix
     splitConfig.getCoordinateToPayload().keys.forEach(
       Consumer { key: SecretCoordinate ->
-        key.fullCoordinate.shouldStartWith("airbyte_$customSecretPrefix${SecretsTestCase.WORKSPACE_ID}")
+        Assertions.assertTrue(
+          key.fullCoordinate.startsWith("airbyte_$customSecretPrefix${SecretsTestCase.WORKSPACE_ID}"),
+          key.fullCoordinate,
+        )
       },
     )
   }
@@ -405,9 +402,6 @@ internal class SecretsHelpersTest {
 
   @ParameterizedTest
   @MethodSource(PROVIDE_TEST_CASES)
-  @Throws(
-    IOException::class,
-  )
   fun testSecretPath(testCase: SecretsTestCase) {
     val spec: JsonNode = testCase.spec.connectionSpecification
     val secretsPaths: List<String> = SecretsHelpers.getSortedSecretPaths(spec)
@@ -818,7 +812,7 @@ internal class SecretsHelpersTest {
      * intended to let you treat most of the JSON involved in the tests as static files.
      */
     @JvmStatic
-    fun provideTestCases(): Stream<Arguments> =
+    fun provideTestCases() =
       Stream
         .of(
           OptionalPasswordTestCase(),
@@ -835,5 +829,18 @@ internal class SecretsHelpersTest {
             arguments,
           )
         }
+  }
+
+  @Test
+  fun `isSecretReference identifies secret reference objects`() {
+    val secretRef = Jsons.deserialize("""{"_secret":"secret-123"}""")
+    val secretRefId = Jsons.deserialize("""{"_secret_reference_id":"ref-456"}""")
+    val nonSecret = Jsons.deserialize("""{"value":"not-a-secret"}""")
+    val plainString = Jsons.deserialize(""""just-a-string"""")
+
+    Assertions.assertTrue(SecretsHelpers.isSecretReference(secretRef))
+    Assertions.assertTrue(SecretsHelpers.isSecretReference(secretRefId))
+    Assertions.assertFalse(SecretsHelpers.isSecretReference(nonSecret))
+    Assertions.assertFalse(SecretsHelpers.isSecretReference(plainString))
   }
 }

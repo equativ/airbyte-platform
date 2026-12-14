@@ -1,15 +1,15 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
 
-import io.airbyte.commons.json.Jsons
 import io.airbyte.config.ReplicationAttemptSummary
 import io.airbyte.config.ReplicationOutput
 import io.airbyte.config.StandardSyncSummary
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
 import io.airbyte.persistence.job.models.JobRunConfig
 import io.airbyte.persistence.job.models.ReplicationInput
@@ -81,15 +81,6 @@ internal class ReplicationJobOrchestratorTest {
       mockk<ReplicationOutput> {
         every { additionalProperties } returns emptyMap()
         every { getReplicationAttemptSummary() } returns replicationAttemptSummary
-        every { state } returns
-          mockk {
-            every { additionalProperties } returns emptyMap()
-            every { state } returns Jsons.deserialize("{}")
-          }
-        every { outputCatalog } returns
-          mockk {
-            every { streams } returns emptyList()
-          }
         every { failures } returns emptyList()
       }
     val replicationWorker =
@@ -119,7 +110,7 @@ internal class ReplicationJobOrchestratorTest {
     val replicationJobOrchestrator =
       ReplicationJobOrchestrator(
         replicationInput,
-        workloadId,
+        AirbyteContextConfig(workloadId = workloadId),
         jobPath,
         jobRunConfig,
         replicationWorker,
@@ -200,15 +191,6 @@ internal class ReplicationJobOrchestratorTest {
       mockk<ReplicationOutput> {
         every { additionalProperties } returns emptyMap()
         every { getReplicationAttemptSummary() } returns replicationAttemptSummary
-        every { state } returns
-          mockk {
-            every { additionalProperties } returns emptyMap()
-            every { state } returns Jsons.deserialize("{}")
-          }
-        every { outputCatalog } returns
-          mockk {
-            every { streams } returns emptyList()
-          }
         every { failures } returns emptyList()
       }
     val replicationWorker =
@@ -241,7 +223,7 @@ internal class ReplicationJobOrchestratorTest {
     val replicationJobOrchestrator =
       ReplicationJobOrchestrator(
         replicationInput,
-        workloadId,
+        AirbyteContextConfig(workloadId = workloadId),
         jobPath,
         jobRunConfig,
         replicationWorker,
@@ -323,15 +305,6 @@ internal class ReplicationJobOrchestratorTest {
       mockk<ReplicationOutput> {
         every { additionalProperties } returns emptyMap()
         every { getReplicationAttemptSummary() } returns replicationAttemptSummary
-        every { state } returns
-          mockk {
-            every { additionalProperties } returns emptyMap()
-            every { state } returns Jsons.deserialize("{}")
-          }
-        every { outputCatalog } returns
-          mockk {
-            every { streams } returns emptyList()
-          }
         every { failures } returns emptyList()
       }
     val replicationWorker =
@@ -362,7 +335,7 @@ internal class ReplicationJobOrchestratorTest {
     val replicationJobOrchestrator =
       ReplicationJobOrchestrator(
         replicationInput,
-        workloadId,
+        AirbyteContextConfig(workloadId = workloadId),
         workspacePath,
         jobRunConfig,
         replicationWorker,
@@ -446,15 +419,6 @@ internal class ReplicationJobOrchestratorTest {
       mockk<ReplicationOutput> {
         every { additionalProperties } returns emptyMap()
         every { getReplicationAttemptSummary() } returns replicationAttemptSummary
-        every { state } returns
-          mockk {
-            every { additionalProperties } returns emptyMap()
-            every { state } returns Jsons.deserialize("{}")
-          }
-        every { outputCatalog } returns
-          mockk {
-            every { streams } returns emptyList()
-          }
         every { failures } returns emptyList()
       }
     val replicationWorker =
@@ -485,7 +449,7 @@ internal class ReplicationJobOrchestratorTest {
     val replicationJobOrchestrator =
       ReplicationJobOrchestrator(
         replicationInput,
-        workloadId,
+        AirbyteContextConfig(workloadId = workloadId),
         workspacePath,
         jobRunConfig,
         replicationWorker,

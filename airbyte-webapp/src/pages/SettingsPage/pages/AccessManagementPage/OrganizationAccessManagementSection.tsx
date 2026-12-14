@@ -7,19 +7,17 @@ import { Box } from "components/ui/Box";
 import { Button } from "components/ui/Button";
 import { FlexContainer, FlexItem } from "components/ui/Flex";
 import { Heading } from "components/ui/Heading";
-import { Icon } from "components/ui/Icon";
 import { ExternalLink } from "components/ui/Link";
+import { Message } from "components/ui/Message";
 import { SearchInput } from "components/ui/SearchInput";
 import { Text } from "components/ui/Text";
 
-import { useCurrentOrganizationId } from "area/organization/utils/useCurrentOrganizationId";
-import { useListUserInvitations, useListUsersInOrganization, useOrganization } from "core/api";
+import { useCurrentOrganizationInfo, useListUserInvitations, useListUsersInOrganization } from "core/api";
 import { FeatureItem, useFeature } from "core/services/features";
+import { useModalService } from "core/services/Modal";
 import { useIsCloudApp } from "core/utils/app";
 import { links } from "core/utils/links";
 import { Intent, useGeneratedIntent } from "core/utils/rbac";
-import { useExperiment } from "hooks/services/Experiment";
-import { useModalService } from "hooks/services/Modal";
 
 import { AddUserModal } from "./components/AddUserModal";
 import { UnifiedUserModel, unifyOrganizationUserData } from "./components/util";
@@ -29,10 +27,14 @@ import { OrganizationUsersTable } from "./OrganizationUsersTable";
 const SEARCH_PARAM = "search";
 
 export const OrganizationAccessManagementSection: React.FC = () => {
-  const organizationId = useCurrentOrganizationId();
-  const organization = useOrganization(organizationId);
+  const organizationInfo = useCurrentOrganizationInfo();
+  const organizationId = organizationInfo?.organizationId ?? "";
+  const organizationName = organizationInfo?.organizationName ?? "";
+  const sso = organizationInfo?.sso;
+  const scim = organizationInfo?.scim;
   const canUpdateOrganizationPermissions = useGeneratedIntent(Intent.UpdateOrganizationPermissions);
   const allowExternalInvitations = useFeature(FeatureItem.ExternalInvitations);
+  const allowUpdateSsoConfig = useFeature(FeatureItem.AllowUpdateSSOConfig);
 
   const { openModal } = useModalService();
 
@@ -50,13 +52,12 @@ export const OrganizationAccessManagementSection: React.FC = () => {
   const [userFilter, setUserFilter] = React.useState(filterParam ?? "");
   const debouncedUserFilter = useDeferredValue(userFilter);
   const { formatMessage } = useIntl();
-  const allowOrganizationInvites = useExperiment("settings.organizationRbacImprovements");
-  const showInviteUsers = !organization?.ssoRealm && allowExternalInvitations && allowOrganizationInvites;
+  const showInviteUsers = !sso && !scim && allowExternalInvitations;
   const isCloud = useIsCloudApp();
 
   const onOpenInviteUsersModal = () =>
     openModal<void>({
-      title: formatMessage({ id: "userInvitations.create.modal.title" }, { scopeName: organization.organizationName }),
+      title: formatMessage({ id: "userInvitations.create.modal.title" }, { scopeName: organizationName }),
       content: ({ onComplete }) => <AddUserModal onSubmit={onComplete} scope="organization" />,
       size: "md",
     });
@@ -84,22 +85,27 @@ export const OrganizationAccessManagementSection: React.FC = () => {
           <FormattedMessage id="settings.accessManagement.members" />
         </Heading>
       </FlexContainer>
+      {scim && <Message type="warning" text={formatMessage({ id: "settings.accessManagement.scimManagedBanner" })} />}
       <FlexContainer justifyContent="space-between" alignItems="center">
         <FlexItem className={styles.searchInputWrapper}>
           <SearchInput value={userFilter} onChange={setUserFilter} />
         </FlexItem>
-        <FlexContainer alignItems="baseline">
-          {organization?.ssoRealm && (
-            <Badge variant="blue">
-              <FlexContainer gap="xs" alignItems="center">
-                <Icon type="check" size="xs" />
-                <Text size="sm">
-                  <FormattedMessage id="settings.accessManagement.ssoEnabled" />
-                </Text>
-              </FlexContainer>
+        <FlexContainer alignItems="center">
+          {sso && (
+            <Badge variant="blue" radius="2xs" uppercase={false}>
+              <Text size="sm">
+                <FormattedMessage id="settings.accessManagement.ssoEnabled" />
+              </Text>
             </Badge>
           )}
-          {!organization?.ssoRealm && isCloud && (
+          {scim && (
+            <Badge variant="teal" radius="2xs" uppercase={false}>
+              <Text size="sm">
+                <FormattedMessage id="settings.accessManagement.scimEnabled" />
+              </Text>
+            </Badge>
+          )}
+          {!sso && isCloud && !allowUpdateSsoConfig && (
             <ExternalLink href={links.contactSales}>
               <Text size="sm" color="blue">
                 <FormattedMessage id="settings.accessManagement.enableSso" />

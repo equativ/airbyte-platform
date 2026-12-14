@@ -1,15 +1,15 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
 import com.fasterxml.jackson.databind.JsonNode
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ConnectionState
-import io.airbyte.api.model.generated.ConnectionStateType
-import io.airbyte.api.model.generated.SaveAttemptSyncConfigRequestBody
-import io.airbyte.api.model.generated.SyncInput
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionState
+import io.airbyte.api.server.generated.models.ConnectionStateType
+import io.airbyte.api.server.generated.models.SaveAttemptSyncConfigRequestBody
+import io.airbyte.api.server.generated.models.SyncInput
 import io.airbyte.commons.constants.WorkerConstants
 import io.airbyte.commons.json.Jsons.emptyObject
 import io.airbyte.commons.json.Jsons.jsonNode
@@ -27,7 +27,6 @@ import io.airbyte.config.JobConfig
 import io.airbyte.config.JobResetConnectionConfig
 import io.airbyte.config.JobStatus
 import io.airbyte.config.JobSyncConfig
-import io.airbyte.config.MapperConfig
 import io.airbyte.config.SourceConnection
 import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
@@ -41,7 +40,6 @@ import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate
 import io.airbyte.config.secrets.SecretReferenceConfig
 import io.airbyte.config.secrets.toInlined
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.ScopedConfigurationService
@@ -50,12 +48,10 @@ import io.airbyte.domain.models.ActorId
 import io.airbyte.domain.models.WorkspaceId
 import io.airbyte.domain.services.secrets.SecretReferenceService
 import io.airbyte.featureflag.TestClient
-import io.airbyte.mappers.transformations.Mapper
 import io.airbyte.persistence.job.JobPersistence
 import io.airbyte.persistence.job.factory.OAuthConfigSupplier
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
 import io.airbyte.persistence.job.models.JobRunConfig
-import io.airbyte.validation.json.JsonValidationException
 import io.airbyte.workers.models.JobInput
 import io.mockk.every
 import io.mockk.mockk
@@ -63,9 +59,6 @@ import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.IOException
-import java.util.List
-import java.util.Map
 import java.util.UUID
 
 /**
@@ -77,7 +70,7 @@ internal class JobInputHandlerTest {
   private lateinit var jobInputHandler: JobInputHandler
   private lateinit var contextBuilder: ContextBuilder
   private lateinit var sourceService: SourceService
-  private lateinit var destinatinonService: DestinationService
+  private lateinit var destinationService: DestinationService
   private lateinit var connectionService: ConnectionService
   private lateinit var scopedConfigurationService: ScopedConfigurationService
   private lateinit var secretReferenceService: SecretReferenceService
@@ -87,10 +80,9 @@ internal class JobInputHandlerTest {
 
   private lateinit var actorDefinitionVersionHelper: ActorDefinitionVersionHelper
 
-  private val apiPojoConverters = ApiPojoConverters(CatalogConverter(FieldGenerator(), mutableListOf<Mapper<out MapperConfig>>()))
+  private val apiPojoConverters = ApiPojoConverters(CatalogConverter(FieldGenerator(), mutableListOf()))
 
   @BeforeEach
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun init() {
     jobPersistence = mockk()
     configInjector = mockk()
@@ -100,7 +92,7 @@ internal class JobInputHandlerTest {
     actorDefinitionVersionHelper = mockk()
     contextBuilder = mockk()
     sourceService = mockk()
-    destinatinonService = mockk()
+    destinationService = mockk()
     connectionService = mockk()
     scopedConfigurationService = mockk()
     secretReferenceService = mockk()
@@ -119,7 +111,7 @@ internal class JobInputHandlerTest {
         contextBuilder,
         connectionService,
         sourceService,
-        destinatinonService,
+        destinationService,
         apiPojoConverters,
         scopedConfigurationService,
         secretReferenceService,
@@ -138,12 +130,13 @@ internal class JobInputHandlerTest {
         .withDestinationDefinitionId(DESTINATION_DEFINITION_ID)
         .withConfiguration(DESTINATION_CONFIGURATION)
 
-    every { destinatinonService.getDestinationConnection(DESTINATION_ID) } returns destinationConnection
+    every { destinationService.getDestinationConnection(DESTINATION_ID) } returns destinationConnection
     val destinationDefinition =
       mockk<StandardDestinationDefinition> {
         every { resourceRequirements } returns null
+        every { name } returns "Destination"
       }
-    every { destinatinonService.getStandardDestinationDefinition(DESTINATION_DEFINITION_ID) } returns destinationDefinition
+    every { destinationService.getStandardDestinationDefinition(DESTINATION_DEFINITION_ID) } returns destinationDefinition
     every { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, WORKSPACE_ID, DESTINATION_ID) } returns
       mockk<ActorDefinitionVersion> {
         every { allowedHosts } returns null
@@ -152,6 +145,7 @@ internal class JobInputHandlerTest {
     val sourceDefinition =
       mockk<StandardSourceDefinition> {
         every { resourceRequirements } returns null
+        every { name } returns "Source"
       }
     every { sourceService.getStandardSourceDefinition(any()) } returns sourceDefinition
     every { actorDefinitionVersionHelper.getSourceVersion(any<StandardSourceDefinition>(), any(), any()) } returns
@@ -178,9 +172,8 @@ internal class JobInputHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testGetSyncWorkflowInput() {
-    val syncInput = SyncInput().jobId(JOB_ID).attemptNumber(ATTEMPT_NUMBER)
+    val syncInput = SyncInput(jobId = JOB_ID, attemptNumber = ATTEMPT_NUMBER)
 
     val sourceDefinitionId = UUID.randomUUID()
     val sourceConnection =
@@ -217,6 +210,7 @@ internal class JobInputHandlerTest {
     every { sourceService.getStandardSourceDefinition(sourceDefinitionId) } returns
       mockk<StandardSourceDefinition> {
         every { resourceRequirements } returns null
+        every { name } returns "Source"
       }
 
     every {
@@ -230,11 +224,12 @@ internal class JobInputHandlerTest {
         every { allowedHosts } returns null
       }
 
-    every { stateHandler.getState(ConnectionIdRequestBody().connectionId(CONNECTION_ID)) } returns
-      ConnectionState()
-        .stateType(ConnectionStateType.LEGACY)
-        .state(STATE.getState())
-        .connectionId(CONNECTION_ID)
+    every { stateHandler.getState(ConnectionIdRequestBody(connectionId = CONNECTION_ID)) } returns
+      ConnectionState(
+        stateType = ConnectionStateType.LEGACY,
+        state = STATE.state,
+        connectionId = CONNECTION_ID,
+      )
 
     val jobSyncConfig: JobSyncConfig =
       JobSyncConfig()
@@ -270,7 +265,7 @@ internal class JobInputHandlerTest {
     val expectedStandardSyncInput =
       StandardSyncInput()
         .withConnectionId(CONNECTION_ID)
-        .withWorkspaceId(jobSyncConfig.getWorkspaceId())
+        .withWorkspaceId(jobSyncConfig.workspaceId)
         .withSourceId(SOURCE_ID)
         .withDestinationId(DESTINATION_ID)
         .withSourceConfiguration(INLINED_SOURCE_CONFIG_WITH_REFS)
@@ -292,15 +287,17 @@ internal class JobInputHandlerTest {
         .withAttemptId(ATTEMPT_NUMBER.toLong())
         .withConnectionId(CONNECTION_ID)
         .withWorkspaceId(WORKSPACE_ID)
-        .withDockerImage(jobSyncConfig.getSourceDockerImage())
+        .withDockerImage(jobSyncConfig.sourceDockerImage)
+        .withConnectorDefinitionName("Source")
 
     val expectedDestinationLauncherConfig =
       IntegrationLauncherConfig()
         .withJobId(JOB_ID.toString())
         .withAttemptId(ATTEMPT_NUMBER.toLong())
         .withConnectionId(CONNECTION_ID)
-        .withWorkspaceId(jobSyncConfig.getWorkspaceId())
-        .withDockerImage(jobSyncConfig.getDestinationDockerImage())
+        .withWorkspaceId(jobSyncConfig.workspaceId)
+        .withDockerImage(jobSyncConfig.destinationDockerImage)
+        .withConnectorDefinitionName("Destination")
         .withAdditionalEnvironmentVariables(mutableMapOf<String?, String?>())
 
     val expectedJobInput =
@@ -340,24 +337,25 @@ internal class JobInputHandlerTest {
 
     verify {
       attemptHandler.saveSyncConfig(
-        SaveAttemptSyncConfigRequestBody()
-          .jobId(JOB_ID)
-          .attemptNumber(ATTEMPT_NUMBER)
-          .syncConfig(apiPojoConverters.attemptSyncConfigToApi(expectedAttemptSyncConfig, CONNECTION_ID)),
+        SaveAttemptSyncConfigRequestBody(
+          jobId = JOB_ID,
+          attemptNumber = ATTEMPT_NUMBER,
+          syncConfig = apiPojoConverters.attemptSyncConfigToApi(expectedAttemptSyncConfig, CONNECTION_ID)!!,
+        ),
       )
     }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetResetSyncWorkflowInput() {
-    val syncInput = SyncInput().jobId(JOB_ID).attemptNumber(ATTEMPT_NUMBER)
+    val syncInput = SyncInput(jobId = JOB_ID, attemptNumber = ATTEMPT_NUMBER)
 
-    every { stateHandler.getState(ConnectionIdRequestBody().connectionId(CONNECTION_ID)) } returns
-      ConnectionState()
-        .stateType(ConnectionStateType.LEGACY)
-        .state(STATE.getState())
-        .connectionId(CONNECTION_ID)
+    every { stateHandler.getState(ConnectionIdRequestBody(connectionId = CONNECTION_ID)) } returns
+      ConnectionState(
+        stateType = ConnectionStateType.LEGACY,
+        state = STATE.state,
+        connectionId = CONNECTION_ID,
+      )
 
     val jobResetConfig =
       JobResetConnectionConfig()
@@ -392,12 +390,12 @@ internal class JobInputHandlerTest {
     val expectedStandardSyncInput =
       StandardSyncInput()
         .withConnectionId(CONNECTION_ID)
-        .withWorkspaceId(jobResetConfig.getWorkspaceId())
+        .withWorkspaceId(jobResetConfig.workspaceId)
         .withSourceId(SOURCE_ID)
         .withDestinationId(DESTINATION_ID)
         .withSourceConfiguration(emptyObject())
         .withDestinationConfiguration(DESTINATION_CONFIG_WITH_OAUTH)
-        .withWebhookOperationConfigs(jobResetConfig.getWebhookOperationConfigs())
+        .withWebhookOperationConfigs(jobResetConfig.webhookOperationConfigs)
         .withIsReset(true)
         .withUseAsyncReplicate(true)
         .withUseAsyncActivities(true)
@@ -414,7 +412,7 @@ internal class JobInputHandlerTest {
         .withJobId(JOB_ID.toString())
         .withAttemptId(ATTEMPT_NUMBER.toLong())
         .withConnectionId(CONNECTION_ID)
-        .withWorkspaceId(jobResetConfig.getWorkspaceId())
+        .withWorkspaceId(jobResetConfig.workspaceId)
         .withDockerImage(WorkerConstants.RESET_JOB_SOURCE_DOCKER_IMAGE_STUB)
 
     val expectedDestinationLauncherConfig =
@@ -422,8 +420,9 @@ internal class JobInputHandlerTest {
         .withJobId(JOB_ID.toString())
         .withAttemptId(ATTEMPT_NUMBER.toLong())
         .withConnectionId(CONNECTION_ID)
-        .withWorkspaceId(jobResetConfig.getWorkspaceId())
-        .withDockerImage(jobResetConfig.getDestinationDockerImage())
+        .withWorkspaceId(jobResetConfig.workspaceId)
+        .withDockerImage(jobResetConfig.destinationDockerImage)
+        .withConnectorDefinitionName("Destination")
         .withAdditionalEnvironmentVariables(mutableMapOf<String?, String?>())
 
     val expectedJobInput =
@@ -454,10 +453,11 @@ internal class JobInputHandlerTest {
 
     verify {
       attemptHandler.saveSyncConfig(
-        SaveAttemptSyncConfigRequestBody()
-          .jobId(JOB_ID)
-          .attemptNumber(ATTEMPT_NUMBER)
-          .syncConfig(apiPojoConverters.attemptSyncConfigToApi(expectedAttemptSyncConfig, CONNECTION_ID)),
+        SaveAttemptSyncConfigRequestBody(
+          jobId = JOB_ID,
+          attemptNumber = ATTEMPT_NUMBER,
+          syncConfig = apiPojoConverters.attemptSyncConfigToApi(expectedAttemptSyncConfig, CONNECTION_ID)!!,
+        ),
       )
     }
   }
@@ -481,7 +481,7 @@ internal class JobInputHandlerTest {
       JobSyncConfig()
         .withConfiguredAirbyteCatalog(
           ConfiguredAirbyteCatalog().withStreams(
-            List.of<ConfiguredAirbyteStream>(
+            listOf(
               mockk<ConfiguredAirbyteStream> {
                 every { includeFiles } returns false
               },
@@ -506,7 +506,7 @@ internal class JobInputHandlerTest {
       JobSyncConfig()
         .withConfiguredAirbyteCatalog(
           ConfiguredAirbyteCatalog().withStreams(
-            List.of<ConfiguredAirbyteStream>(
+            listOf(
               mockk<ConfiguredAirbyteStream> {
                 every { includeFiles } returns false
               },
@@ -523,71 +523,57 @@ internal class JobInputHandlerTest {
     private val SECRET_REF_ID: UUID = UUID.randomUUID()
     private val SOURCE_CONFIGURATION =
       jsonNode(
-        Map.of<String?, Any?>(
-          "source_key",
-          "source_value",
-          "source_secret",
-          Map.of<String?, UUID?>("_secret_reference_id", SECRET_REF_ID),
+        mapOf(
+          "source_key" to "source_value",
+          "source_secret" to mapOf("_secret_reference_id" to SECRET_REF_ID),
         ),
       )
     private val SOURCE_CONFIG_WITH_OAUTH =
       jsonNode(
-        Map.of<String?, Any?>(
-          "source_key",
-          "source_value",
-          "source_secret",
-          Map.of<String?, UUID?>("_secret_reference_id", SECRET_REF_ID),
-          "oauth",
-          "oauth_value",
+        mapOf(
+          "source_key" to "source_value",
+          "source_secret" to mapOf("_secret_reference_id" to SECRET_REF_ID),
+          "oauth" to "oauth_value",
         ),
       )
     private val SOURCE_CONFIG_WITH_OAUTH_AND_INJECTED_CONFIG =
       jsonNode(
-        Map.of<String?, Any?>(
-          "source_key",
-          "source_value",
-          "source_secret",
-          Map.of<String?, UUID?>("_secret_reference_id", SECRET_REF_ID),
-          "oauth",
-          "oauth_value",
-          "injected",
-          "value",
+        mapOf(
+          "source_key" to "source_value",
+          "source_secret" to mapOf("_secret_reference_id" to SECRET_REF_ID),
+          "oauth" to "oauth_value",
+          "injected" to "value",
         ),
       )
     private val SOURCE_CONFIG_WITH_REFS =
       ConfigWithSecretReferences(
         SOURCE_CONFIG_WITH_OAUTH_AND_INJECTED_CONFIG,
-        Map.of<String, SecretReferenceConfig>("$.source_secret", SecretReferenceConfig(AirbyteManagedSecretCoordinate(), null, null)),
+        mapOf("$.source_secret" to SecretReferenceConfig(AirbyteManagedSecretCoordinate(), null, null)),
       )
 
     private val INLINED_SOURCE_CONFIG_WITH_REFS: JsonNode = SOURCE_CONFIG_WITH_REFS.toInlined().value
     private val DESTINATION_CONFIGURATION =
       jsonNode(
-        Map.of<String?, Any?>(
-          "destination_key",
-          "destination_value",
-          "destination_secret",
-          Map.of<String?, UUID?>("_secret_reference_id", SECRET_REF_ID),
+        mapOf(
+          "destination_key" to "destination_value",
+          "destination_secret" to mapOf("_secret_reference_id" to SECRET_REF_ID),
         ),
       )
     private val DESTINATION_CONFIG_WITH_OAUTH =
       jsonNode(
-        Map.of<String?, Any?>(
-          "destination_key",
-          "destination_value",
-          "destination_secret",
-          Map.of<String?, UUID?>("_secret_reference_id", SECRET_REF_ID),
-          "oauth",
-          "oauth_value",
+        mapOf(
+          "destination_key" to "destination_value",
+          "destination_secret" to mapOf("_secret_reference_id" to SECRET_REF_ID),
+          "oauth" to "oauth_value",
         ),
       )
     private val DESTINATION_CONFIG_WITH_REFS =
       ConfigWithSecretReferences(
         DESTINATION_CONFIG_WITH_OAUTH,
-        Map.of<String, SecretReferenceConfig>("$.destination_secret", SecretReferenceConfig(AirbyteManagedSecretCoordinate(), null, null)),
+        mapOf("$.destination_secret" to SecretReferenceConfig(AirbyteManagedSecretCoordinate(), null, null)),
       )
     private val INLINED_DESTINATION_CONFIG_WITH_REFS: JsonNode = DESTINATION_CONFIG_WITH_REFS.toInlined().value
-    private val STATE: State = State().withState(jsonNode<MutableMap<String?, String?>?>(Map.of<String?, String?>("state_key", "state_value")))
+    private val STATE: State = State().withState(jsonNode(mapOf("state_key" to "state_value")))
 
     private val WORKSPACE_ID: UUID = UUID.randomUUID()
     private const val JOB_ID: Long = 1

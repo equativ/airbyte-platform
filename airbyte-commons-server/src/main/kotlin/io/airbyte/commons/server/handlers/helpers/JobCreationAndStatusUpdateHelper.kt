@@ -1,16 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Preconditions
-import io.airbyte.api.model.generated.JobFailureRequest
-import io.airbyte.api.model.generated.JobSuccessWithAttemptNumberRequest
+import io.airbyte.api.server.generated.models.JobFailureRequest
+import io.airbyte.api.server.generated.models.JobSuccessWithAttemptNumberRequest
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.server.JobStatus
-import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.Attempt
 import io.airbyte.config.Attempt.Companion.isAttemptInTerminalState
 import io.airbyte.config.AttemptFailureSummary
@@ -21,6 +19,7 @@ import io.airbyte.config.Metadata
 import io.airbyte.config.ReleaseStage
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectionService
+import io.airbyte.domain.services.dataworker.DataWorkerUsageService
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
@@ -39,7 +38,6 @@ import io.micronaut.core.util.CollectionUtils
 import jakarta.inject.Singleton
 import java.io.IOException
 import java.util.Locale
-import java.util.Objects
 import java.util.Optional
 import java.util.UUID
 import java.util.stream.Stream
@@ -56,6 +54,7 @@ class JobCreationAndStatusUpdateHelper(
   private val jobTracker: JobTracker,
   private val connectionTimelineEventHelper: ConnectionTimelineEventHelper,
   private val metricClient: MetricClient,
+  private val dataWorkerUsageService: DataWorkerUsageService,
 ) {
   fun findPreviousJob(
     jobs: List<Job>,
@@ -81,7 +80,6 @@ class JobCreationAndStatusUpdateHelper(
 
   fun didJobSucceed(job: Job): Boolean = job.status == io.airbyte.config.JobStatus.SUCCEEDED
 
-  @Throws(IOException::class)
   fun failNonTerminalJobs(connectionId: UUID) {
     val jobs =
       jobPersistence.listJobsForConnectionWithStatuses(
@@ -97,20 +95,25 @@ class JobCreationAndStatusUpdateHelper(
           continue
         }
 
-        val attemptNumber = attempt.getAttemptNumber()
-        log.info("Failing non-terminal attempt {} for non-terminal job {}", attemptNumber, jobId)
+        val attemptNumber = attempt.attemptNumber
+        log.info { "Failing non-terminal attempt $attemptNumber for non-terminal job $jobId" }
         jobPersistence.failAttempt(jobId, attemptNumber)
         jobPersistence.writeAttemptFailureSummary(jobId, attemptNumber, failureSummaryForTemporalCleaningJobState(jobId, attemptNumber))
       }
 
-      log.info("Failing non-terminal job {}", jobId)
+      log.info { "Failing non-terminal job $jobId" }
       jobPersistence.failJob(jobId)
 
       val attemptStats: MutableList<JobPersistence.AttemptStats> = ArrayList()
       for (attempt in attempts) {
-        attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.getAttemptNumber()))
+        attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.attemptNumber))
       }
       val failedJob = jobPersistence.getJob(jobId)
+      try {
+        dataWorkerUsageService.releaseReservedUsageForJob(jobId)
+      } catch (e: Exception) {
+        log.error(e) { "Failed to release reserved usage for job $jobId during non-terminal cleanup" }
+      }
       jobNotifier.failJob(failedJob, attemptStats)
       // log failure events in connection timeline
       connectionTimelineEventHelper.logJobFailureEventInConnectionTimeline(failedJob, connectionId, attemptStats)
@@ -119,7 +122,7 @@ class JobCreationAndStatusUpdateHelper(
   }
 
   private fun parseIsJobRunningOnCustomConnectorForMetrics(job: Job): String {
-    if (job.config == null || job.config.sync == null) {
+    if (job.config.sync == null) {
       return "null"
     }
     if (job.config.sync.isSourceCustomConnector == null ||
@@ -130,7 +133,6 @@ class JobCreationAndStatusUpdateHelper(
     return (job.config.sync.isSourceCustomConnector || job.config.sync.isDestinationCustomConnector).toString()
   }
 
-  @Throws(IOException::class)
   private fun emitAttemptEvent(
     metric: OssMetricsRegistry,
     job: Job,
@@ -143,10 +145,7 @@ class JobCreationAndStatusUpdateHelper(
     val dataplaneGroupName = connectionService.getDataplaneGroupNameForConnection(connectionId)
     val parsedAttemptNumber = parseAttemptNumberOrNull(attemptNumber)
 
-    val baseMetricAttributes: MutableList<MetricAttribute> = ArrayList()
-    if (dataplaneGroupName != null) {
-      baseMetricAttributes.add(MetricAttribute(MetricTags.GEOGRAPHY, dataplaneGroupName))
-    }
+    val baseMetricAttributes = mutableListOf(MetricAttribute(MetricTags.GEOGRAPHY, dataplaneGroupName))
     if (parsedAttemptNumber != null) {
       baseMetricAttributes.add(MetricAttribute(MetricTags.ATTEMPT_NUMBER, parsedAttemptNumber))
     }
@@ -166,7 +165,6 @@ class JobCreationAndStatusUpdateHelper(
     metricClient.count(metric, 1L, *allMetricAttributes)
   }
 
-  @Throws(IOException::class)
   fun emitAttemptCreatedEvent(
     job: Job,
     attemptNumber: Int,
@@ -179,89 +177,76 @@ class JobCreationAndStatusUpdateHelper(
     attempt: Attempt,
   ) {
     val failureOrigin =
-      attempt.getFailureSummary().flatMap { summary: AttemptFailureSummary ->
-        summary.failures
-          .stream()
-          .map { obj: FailureReason -> obj.failureOrigin }
-          .filter { obj: FailureReason.FailureOrigin? -> Objects.nonNull(obj) }
-          .map { obj: FailureReason.FailureOrigin -> obj.name }
-          .findFirst()
-      }
+      attempt.failureSummary
+        ?.failures
+        ?.mapNotNull { it.failureOrigin }
+        ?.map { it.name }
+        ?.firstOrNull()
 
     val failureType =
-      attempt.getFailureSummary().flatMap<String> { summary: AttemptFailureSummary ->
-        summary.failures
-          .stream()
-          .map<FailureReason.FailureType> { obj: FailureReason -> obj.failureType }
-          .filter { obj: FailureReason.FailureType? -> Objects.nonNull(obj) }
-          .map<String> { obj: FailureReason.FailureType -> getFailureType(obj) }
-          .findFirst()
-      }
+      attempt.failureSummary
+        ?.failures
+        ?.mapNotNull { it.failureType }
+        ?.map { getFailureType(it) }
+        ?.firstOrNull()
 
     val externalMsg =
-      attempt.getFailureSummary().flatMap { summary: AttemptFailureSummary ->
-        summary.failures
-          .stream()
-          .map { obj: FailureReason -> obj.externalMessage }
-          // For DD, we get 200 characters between the key and value, so we keep it relatively short here.
-          .filter { obj: String? -> Objects.nonNull(obj) }
-          .map { s: String? -> this.abbreviate(s) }
-          .findFirst()
-      }
+      attempt.failureSummary
+        ?.failures
+        ?.mapNotNull { it.externalMessage }
+        // For DD, we get 200 characters between the key and value, so we keep it relatively short here.
+        ?.map { this.abbreviate(it) }
+        ?.firstOrNull()
 
     val internalMsg =
-      attempt.getFailureSummary().flatMap { summary: AttemptFailureSummary ->
-        summary.failures
-          .stream()
-          .map { obj: FailureReason -> obj.internalMessage }
-          // For DD, we get 200 characters between the key and value, so we keep it relatively short here.
-          .filter { obj: String? -> Objects.nonNull(obj) }
-          .map { s: String? -> this.abbreviate(s) }
-          .findFirst()
-      }
+      attempt.failureSummary
+        ?.failures
+        ?.mapNotNull { it.internalMessage }
+        ?.map { this.abbreviate(it) }
+        ?.firstOrNull()
 
     val additionalAttributes: MutableList<MetricAttribute> = ArrayList()
     additionalAttributes.add(MetricAttribute(MetricTags.ATTEMPT_OUTCOME, attempt.status.toString()))
-    failureOrigin.ifPresent { o: String? ->
+    failureOrigin?.let { o: String ->
       additionalAttributes.add(
         MetricAttribute(
           MetricTags.FAILURE_ORIGIN,
-          o!!,
+          o,
         ),
       )
     }
-    failureType.ifPresent { t: String? ->
+    failureType?.let { t: String ->
       additionalAttributes.add(
         MetricAttribute(
           MetricTags.FAILURE_TYPE,
-          t!!,
+          t,
         ),
       )
     }
     if (attempt.processingTaskQueue != null) {
       additionalAttributes.add(MetricAttribute(MetricTags.ATTEMPT_QUEUE, attempt.processingTaskQueue!!))
     }
-    externalMsg.ifPresent { e: String? ->
+    externalMsg?.let { e: String ->
       additionalAttributes.add(
         MetricAttribute(
           MetricTags.EXTERNAL_MESSAGE,
-          e!!,
+          e,
         ),
       )
     }
-    internalMsg.ifPresent { i: String? ->
+    internalMsg?.let { i: String ->
       additionalAttributes.add(
         MetricAttribute(
           MetricTags.INTERNAL_MESSAGE,
-          i!!,
+          i,
         ),
       )
     }
 
     try {
-      emitAttemptEvent(OssMetricsRegistry.ATTEMPTS_COMPLETED, job, attempt.getAttemptNumber(), additionalAttributes)
-    } catch (e: IOException) {
-      log.info("Failed to record attempt completed metric for attempt {} of job {}", attempt.getAttemptNumber(), job.id)
+      emitAttemptEvent(OssMetricsRegistry.ATTEMPTS_COMPLETED, job, attempt.attemptNumber, additionalAttributes)
+    } catch (_: IOException) {
+      log.info { "Failed to record attempt completed metric for attempt ${attempt.attemptNumber} of job ${job.id}" }
     }
   }
 
@@ -272,7 +257,7 @@ class JobCreationAndStatusUpdateHelper(
       return s
     }
 
-    return s.substring(0, length - 3) + "..."
+    return s.take(length - 3) + "..."
   }
 
   /**
@@ -291,9 +276,7 @@ class JobCreationAndStatusUpdateHelper(
       attrs.add(MetricAttribute(MetricTags.WORKSPACE_ID, config.workspaceId.toString()))
     }
 
-    if (job.scope != null) {
-      attrs.add(MetricAttribute(MetricTags.CONNECTION_ID, job.scope))
-    }
+    attrs.add(MetricAttribute(MetricTags.CONNECTION_ID, job.scope))
 
     return attrs
   }
@@ -322,8 +305,7 @@ class JobCreationAndStatusUpdateHelper(
     return attrs
   }
 
-  @VisibleForTesting
-  @Throws(IOException::class)
+  @InternalForTesting
   fun getJobToReleaseStages(job: Job?): List<ReleaseStage> {
     if (job?.config == null || job.config.configType == null) {
       return emptyList()
@@ -344,12 +326,9 @@ class JobCreationAndStatusUpdateHelper(
 
     return actorDefinitionService
       .getActorDefinitionVersions(actorDefVersionIds)
-      .stream()
-      .map { obj: ActorDefinitionVersion -> obj.releaseStage }
-      .toList()
+      .mapNotNull { it.releaseStage }
   }
 
-  @Throws(IOException::class)
   fun emitJobToReleaseStagesMetric(
     metric: OssMetricsRegistry,
     job: Job,
@@ -357,7 +336,6 @@ class JobCreationAndStatusUpdateHelper(
     emitToReleaseStagesMetricHelper(metric, job, emptyList())
   }
 
-  @Throws(IOException::class)
   fun emitJobToReleaseStagesMetric(
     metric: OssMetricsRegistry,
     job: Job,
@@ -378,7 +356,6 @@ class JobCreationAndStatusUpdateHelper(
     emitToReleaseStagesMetricHelper(metric, job, additionalAttributes)
   }
 
-  @Throws(IOException::class)
   fun emitJobToReleaseStagesMetric(
     metric: OssMetricsRegistry,
     job: Job,
@@ -394,7 +371,7 @@ class JobCreationAndStatusUpdateHelper(
       additionalAttributes.addAll(imageAttrsFromJob(job))
       job
         .getLastAttempt()
-        .flatMap { obj: Attempt -> obj.getFailureSummary() }
+        .flatMap { obj: Attempt -> Optional.ofNullable(obj.failureSummary) }
         .ifPresent { attemptFailureSummary: AttemptFailureSummary ->
           for (failureReason in attemptFailureSummary.failures) {
             val metricTag = getFailureType(failureReason.failureType)
@@ -413,7 +390,6 @@ class JobCreationAndStatusUpdateHelper(
     emitToReleaseStagesMetricHelper(metric, job, additionalAttributes)
   }
 
-  @Throws(IOException::class)
   private fun emitToReleaseStagesMetricHelper(
     metric: OssMetricsRegistry,
     job: Job,
@@ -425,17 +401,15 @@ class JobCreationAndStatusUpdateHelper(
     }
 
     for (stage in releaseStages) {
-      if (stage != null) {
-        val attributes: MutableList<MetricAttribute> = ArrayList()
-        attributes.add(MetricAttribute(MetricTags.RELEASE_STAGE, getReleaseStage(stage)))
-        attributes.addAll(additionalAttributes)
-
-        metricClient.count(metric, 1L, *attributes.toTypedArray<MetricAttribute>())
-      }
+      val attributes: List<MetricAttribute> =
+        buildList {
+          add(MetricAttribute(MetricTags.RELEASE_STAGE, getReleaseStage(stage)))
+          addAll(additionalAttributes)
+        }
+      metricClient.count(metric, 1L, *attributes.toTypedArray<MetricAttribute>())
     }
   }
 
-  @Throws(IOException::class)
   fun trackCompletion(
     job: Job,
     status: JobStatus,
@@ -483,21 +457,17 @@ class JobCreationAndStatusUpdateHelper(
     if (failureSummary != null) {
       if (CollectionUtils.isNotEmpty(failureSummary.failures)) {
         addTagsToTrace(
-          java.util.Map.of<String?, String>(
-            FAILURE_TYPES_KEY,
-            failureSummary.failures.joinToString(",") { getFailureType(it.failureType) },
-            FAILURE_ORIGINS_KEY,
-            failureSummary.failures.joinToString(",") { it.failureOrigin.name },
+          mapOf(
+            FAILURE_TYPES_KEY to failureSummary.failures.joinToString(",") { getFailureType(it.failureType) },
+            FAILURE_ORIGINS_KEY to failureSummary.failures.joinToString(",") { it.failureOrigin.name },
           ),
         )
       }
     } else {
       addTagsToTrace(
-        java.util.Map.of<String?, String?>(
-          FAILURE_TYPES_KEY,
-          getFailureType(null),
-          FAILURE_ORIGINS_KEY,
-          FailureReason.FailureOrigin.UNKNOWN.value(),
+        mapOf(
+          FAILURE_TYPES_KEY to getFailureType(null),
+          FAILURE_ORIGINS_KEY to FailureReason.FailureOrigin.UNKNOWN.value(),
         ),
       )
     }
@@ -554,10 +524,40 @@ class JobCreationAndStatusUpdateHelper(
   /**
    * Report a job as started.
    */
-  @Throws(IOException::class)
   fun reportJobStart(jobId: Long) {
     val job = jobPersistence.getJob(jobId)
     jobTracker.trackSync(job, JobTracker.JobState.STARTED)
+  }
+
+  /**
+   * Set a job status to QUEUED when waiting for Data Worker capacity.
+   */
+  fun setJobQueued(jobId: Long) {
+    if (jobPersistence.queueJob(jobId)) {
+      jobNotifier.queuedJob(jobPersistence.getJob(jobId))
+    }
+  }
+
+  /**
+   * Cancel a job that is still queued while waiting for capacity.
+   *
+   * A queued job may already hold a Data Worker usage reservation: capacity is reserved while the
+   * job is still QUEUED and the job only leaves QUEUED once its attempt is created. Cancelling in
+   * that window makes the job terminal, so [failNonTerminalJobs] will never sweep it and the
+   * reservation must be released here. The release is gated on the cancellation actually taking
+   * effect — releasing a job that is still active would drop it from the capacity sum while it
+   * continues to run.
+   */
+  fun cancelQueuedJob(jobId: Long) {
+    if (!jobPersistence.cancelQueuedJob(jobId)) {
+      return
+    }
+
+    try {
+      dataWorkerUsageService.releaseReservedUsageForJob(jobId)
+    } catch (e: Exception) {
+      log.error(e) { "Failed to release reserved usage for cancelled queued job $jobId" }
+    }
   }
 
   companion object {
@@ -568,29 +568,20 @@ class JobCreationAndStatusUpdateHelper(
 
     private const val MAX_ATTEMPTS = 3
     private val RELEASE_STAGE_ORDER: Map<ReleaseStage, Int> =
-      java.util.Map.of(
-        ReleaseStage.CUSTOM,
-        1,
-        ReleaseStage.ALPHA,
-        2,
-        ReleaseStage.BETA,
-        3,
-        ReleaseStage.GENERALLY_AVAILABLE,
-        4,
+      mapOf(
+        ReleaseStage.CUSTOM to 1,
+        ReleaseStage.ALPHA to 2,
+        ReleaseStage.BETA to 3,
+        ReleaseStage.GENERALLY_AVAILABLE to 4,
       )
     private val RELEASE_STAGE_COMPARATOR: Comparator<ReleaseStage> = Comparator.comparingInt { key: ReleaseStage -> RELEASE_STAGE_ORDER[key]!! }
 
     @JvmField
-    val SYNC_CONFIG_SET: Set<ConfigType> = java.util.Set.of(ConfigType.SYNC, ConfigType.REFRESH)
+    val SYNC_CONFIG_SET: Set<ConfigType> = setOf(ConfigType.SYNC, ConfigType.REFRESH)
 
     @JvmStatic
-    @VisibleForTesting
-    fun orderByReleaseStageAsc(releaseStages: List<ReleaseStage>): List<ReleaseStage> =
-      releaseStages
-        .stream()
-        .filter { stage: ReleaseStage? -> stage != null }
-        .sorted(RELEASE_STAGE_COMPARATOR)
-        .toList()
+    @InternalForTesting
+    fun orderByReleaseStageAsc(releaseStages: List<ReleaseStage>): List<ReleaseStage> = releaseStages.sortedWith(RELEASE_STAGE_COMPARATOR)
 
     /**
      * Extract the attempt number from an attempt. If the number is anonymous (not 0,1,2,3) for some
@@ -617,14 +608,12 @@ class JobCreationAndStatusUpdateHelper(
     private fun <T> getOrNull(
       list: List<T>,
       index: Int,
-    ): T? {
-      Preconditions.checkNotNull(list)
-      return if (list.size > index) {
+    ): T? =
+      if (list.size > index) {
         list[index]
       } else {
         null
       }
-    }
 
     private fun jobAndAttemptMetadata(
       jobId: Long,

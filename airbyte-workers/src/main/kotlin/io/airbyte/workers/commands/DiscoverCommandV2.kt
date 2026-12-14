@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.commands
@@ -66,6 +66,7 @@ class DiscoverCommandV2(
                 .withStacktrace(it.stacktrace)
                 .withInternalMessage(it.internalMessage)
                 .withFailureOrigin(failureConverter.getFailureOrigin(it.failureOrigin))
+                .withTimestamp(it.timestamp)
             },
           )
       }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config;
@@ -13,6 +13,7 @@ import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import jakarta.annotation.Generated;
 import java.io.Serializable;
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -25,6 +26,7 @@ import java.util.Objects;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonPropertyOrder({
+  "additionalStats",
   "bytesCommitted",
   "bytesEmitted",
   "destinationStateMessagesEmitted",
@@ -173,6 +175,11 @@ public class SyncStats implements Serializable {
   @JsonProperty("recordsRejected")
   @JsonPropertyDescription("The total number of records rejected by the destination")
   private Long recordsRejected;
+
+  @JsonProperty("additionalStats")
+  @JsonPropertyDescription("Additional stats for this state message. The values are defined as a big decimal to account for integer overflows, and the values should always have a decimal point for proper serialization.")
+  private Map<String, BigDecimal> additionalStats = new HashMap<>();
+
   @JsonIgnore
   private Map<String, Object> additionalProperties = new HashMap<String, Object>();
   private final static long serialVersionUID = 3634698207438746288L;
@@ -646,6 +653,27 @@ public class SyncStats implements Serializable {
     return this;
   }
 
+  /**
+   * The additional stats
+   */
+  @JsonProperty("additionalStats")
+  public Map<String, BigDecimal> getAdditionalStats() {
+    return this.additionalStats;
+  }
+
+  /**
+   * The additional stats
+   */
+  @JsonProperty("additionalStats")
+  public void setAdditionalStats(Map<String, BigDecimal> additionalStats) {
+    this.additionalStats = additionalStats;
+  }
+
+  public SyncStats withAdditionalStats(Map<String, BigDecimal> additionalStats) {
+    this.additionalStats = additionalStats;
+    return this;
+  }
+
   @JsonAnyGetter
   public Map<String, Object> getAdditionalProperties() {
     return this.additionalProperties;
@@ -757,6 +785,10 @@ public class SyncStats implements Serializable {
     sb.append('=');
     sb.append(((this.recordsRejected == null) ? "<null>" : this.recordsRejected));
     sb.append(',');
+    sb.append("additionalStats");
+    sb.append('=');
+    sb.append(((this.additionalStats == null) ? "<null>" : this.additionalStats));
+    sb.append(',');
     sb.append("additionalProperties");
     sb.append('=');
     sb.append(((this.additionalProperties == null) ? "<null>" : this.additionalProperties));
@@ -799,6 +831,7 @@ public class SyncStats implements Serializable {
     result = ((result * 31) + ((this.discoverSchemaStartTime == null) ? 0 : this.discoverSchemaStartTime.hashCode()));
     result = ((result * 31) + ((this.bytesFilteredOut == null) ? 0 : this.bytesFilteredOut.hashCode()));
     result = ((result * 31) + ((this.replicationStartTime == null) ? 0 : this.replicationStartTime.hashCode()));
+    result = ((result * 31) + ((this.additionalStats == null) ? 0 : this.additionalStats.hashCode()));
     result = ((result * 31) + ((this.additionalProperties == null) ? 0 : this.additionalProperties.hashCode()));
     return result;
   }
@@ -860,6 +893,7 @@ public class SyncStats implements Serializable {
             || ((this.bytesFilteredOut != null) && this.bytesFilteredOut.equals(rhs.bytesFilteredOut))))
         && ((Objects.equals(this.replicationStartTime, rhs.replicationStartTime))
             || ((this.replicationStartTime != null) && this.replicationStartTime.equals(rhs.replicationStartTime))))
+        && (Objects.equals(this.additionalStats, rhs.additionalStats))
         && (Objects.equals(this.additionalProperties, rhs.additionalProperties)));
   }
 

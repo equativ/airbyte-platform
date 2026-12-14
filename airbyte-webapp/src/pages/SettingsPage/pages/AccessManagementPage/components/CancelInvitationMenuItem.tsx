@@ -3,9 +3,8 @@ import { FormattedMessage } from "react-intl";
 import { Box } from "components/ui/Box";
 import { Text } from "components/ui/Text";
 
-import { useCurrentOrganizationId } from "area/organization/utils";
-import { useCancelUserInvitation, useCurrentWorkspaceOrUndefined, useOrganization } from "core/api";
-import { useConfirmationModalService } from "hooks/services/ConfirmationModal";
+import { useCancelUserInvitation, useCurrentOrganizationInfo, useCurrentWorkspaceOrUndefined } from "core/api";
+import { useConfirmationModalService } from "core/services/ConfirmationModal";
 
 import styles from "./RemoveRoleMenuItem.module.scss";
 import { UnifiedUserModel } from "./util";
@@ -18,8 +17,7 @@ export const CancelInvitationMenuItem: React.FC<CancelInvitationMenuItemProps> =
   const { openConfirmationModal, closeConfirmationModal } = useConfirmationModalService();
 
   const workspaceName = useCurrentWorkspaceOrUndefined()?.name;
-  const organizationId = useCurrentOrganizationId();
-  const { organizationName } = useOrganization(organizationId);
+  const organizationName = useCurrentOrganizationInfo()?.organizationName;
 
   const { mutateAsync: cancelInvitation } = useCancelUserInvitation();
 
@@ -45,7 +43,7 @@ export const CancelInvitationMenuItem: React.FC<CancelInvitationMenuItemProps> =
       title: <FormattedMessage id="userInvitations.cancel.confirm.title" />,
       submitButtonText: "userInvitations.cancel.confirm.title",
       onSubmit: async () => {
-        await cancelInvitation({ inviteCode: user.id });
+        await cancelInvitation({ id: user.id });
         closeConfirmationModal();
       },
       submitButtonDataId: "cancel-invite",

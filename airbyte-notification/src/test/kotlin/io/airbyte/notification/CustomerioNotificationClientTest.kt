@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.notification
@@ -7,13 +7,13 @@ package io.airbyte.notification
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.FieldTransform
-import io.airbyte.api.model.generated.StreamAttributePrimaryKeyUpdate
-import io.airbyte.api.model.generated.StreamAttributeTransform
-import io.airbyte.api.model.generated.StreamDescriptor
-import io.airbyte.api.model.generated.StreamTransform
-import io.airbyte.api.model.generated.StreamTransformUpdateStream
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.FieldTransform
+import io.airbyte.api.server.generated.models.StreamAttributePrimaryKeyUpdate
+import io.airbyte.api.server.generated.models.StreamAttributeTransform
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamTransform
+import io.airbyte.api.server.generated.models.StreamTransformUpdateStream
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.resources.Resources
 import io.airbyte.commons.version.Version
@@ -52,7 +52,6 @@ internal class CustomerioNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testSendNotifyRequest() {
     mockWebServer.enqueue(MockResponse())
 
@@ -63,8 +62,8 @@ internal class CustomerioNotificationClientTest {
 
     val recordedRequest = mockWebServer.takeRequest()
     Assertions.assertEquals("POST", recordedRequest.method)
-    Assertions.assertEquals("/" + API_ENDPOINT, recordedRequest.path)
-    Assertions.assertEquals("Bearer " + API_KEY, recordedRequest.getHeader(HttpHeaders.AUTHORIZATION))
+    Assertions.assertEquals("/$API_ENDPOINT", recordedRequest.path)
+    Assertions.assertEquals("Bearer $API_KEY", recordedRequest.getHeader(HttpHeaders.AUTHORIZATION))
     Assertions.assertEquals("application/json; charset=utf-8", recordedRequest.getHeader(HttpHeaders.CONTENT_TYPE))
     Assertions.assertEquals("{}", recordedRequest.body.readUtf8())
   }
@@ -78,16 +77,15 @@ internal class CustomerioNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifyByEmailBroadcast() {
     mockWebServer.enqueue(MockResponse())
 
-    val result = customerioNotificationClient.notifyByEmailBroadcast("123", EMAIL_LIST, java.util.Map.of("key", "value"))
+    val result = customerioNotificationClient.notifyByEmailBroadcast("123", EMAIL_LIST, mapOf("key" to "value"))
     Assertions.assertTrue(result)
 
     val recordedRequest = mockWebServer.takeRequest()
     Assertions.assertEquals("/v1/campaigns/123/triggers", recordedRequest.path)
-    Assertions.assertEquals("Bearer " + API_KEY, recordedRequest.getHeader(HttpHeaders.AUTHORIZATION))
+    Assertions.assertEquals("Bearer $API_KEY", recordedRequest.getHeader(HttpHeaders.AUTHORIZATION))
 
     val reqBody = Jsons.deserialize(recordedRequest.body.readUtf8())
     reqBody["emails"].forEach(
@@ -104,7 +102,6 @@ internal class CustomerioNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifyBreakingChangeWarning() {
     mockWebServer.enqueue(MockResponse())
 
@@ -123,19 +120,13 @@ internal class CustomerioNotificationClientTest {
     Assertions.assertEquals("/v1/campaigns/32/triggers", recordedRequest.path)
 
     val expectedData =
-      java.util.Map.of(
-        "connector_type",
-        "source",
-        "connector_name",
-        connectorName,
-        "connector_version_new",
-        breakingChange.version.serialize(),
-        "connector_version_change_description",
-        "<p>my <strong>breaking</strong> change message <a href=\"https://airbyte.io/\">link</a></p>\n",
-        "connector_version_upgrade_deadline",
-        "January 1, 2021",
-        "connector_version_migration_url",
-        breakingChange.migrationDocumentationUrl,
+      mapOf(
+        "connector_type" to "source",
+        "connector_name" to connectorName,
+        "connector_version_new" to breakingChange.version.serialize(),
+        "connector_version_change_description" to "<p>my <strong>breaking</strong> change message <a href=\"https://airbyte.io/\">link</a></p>\n",
+        "connector_version_upgrade_deadline" to "January 1, 2021",
+        "connector_version_migration_url" to breakingChange.migrationDocumentationUrl,
       )
 
     val reqBody = Jsons.deserialize(recordedRequest.body.readUtf8())
@@ -146,7 +137,6 @@ internal class CustomerioNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifyBreakingChangeSyncsDisabled() {
     mockWebServer.enqueue(MockResponse().setResponseCode(429))
     mockWebServer.enqueue(MockResponse().setResponseCode(429))
@@ -168,17 +158,12 @@ internal class CustomerioNotificationClientTest {
     Assertions.assertEquals("/v1/campaigns/33/triggers", recordedRequest.path)
 
     val expectedData =
-      java.util.Map.of(
-        "connector_type",
-        "destination",
-        "connector_name",
-        connectorName,
-        "connector_version_new",
-        breakingChange.version.serialize(),
-        "connector_version_change_description",
-        "<p>my breaking change message</p>\n",
-        "connector_version_migration_url",
-        breakingChange.migrationDocumentationUrl,
+      mapOf(
+        "connector_type" to "destination",
+        "connector_name" to connectorName,
+        "connector_version_new" to breakingChange.version.serialize(),
+        "connector_version_change_description" to "<p>my breaking change message</p>\n",
+        "connector_version_migration_url" to breakingChange.migrationDocumentationUrl,
       )
 
     val reqBody = Jsons.deserialize(recordedRequest.body.readUtf8())
@@ -192,7 +177,6 @@ internal class CustomerioNotificationClientTest {
   // correct URI
   // this test does _not_ check the body of the request.
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifyConnectionDisabled() {
     mockWebServer.enqueue(MockResponse())
 
@@ -223,7 +207,46 @@ internal class CustomerioNotificationClientTest {
 
     val recordedRequest = mockWebServer.takeRequest()
     Assertions.assertEquals("/v1/send/email", recordedRequest.path)
-    Assertions.assertEquals("Bearer " + API_KEY, recordedRequest.getHeader(HttpHeaders.AUTHORIZATION))
+    Assertions.assertEquals("Bearer $API_KEY", recordedRequest.getHeader(HttpHeaders.AUTHORIZATION))
+  }
+
+  @Test
+  fun testNotifyJobQueued() {
+    mockWebServer.enqueue(MockResponse())
+
+    val summary =
+      SyncSummary(
+        WorkspaceInfo(WORKSPACE_ID, "workspace", "http://workspace"),
+        ConnectionInfo(CONNECTION_ID, "connection", "http://connection"),
+        SourceInfo(SOURCE_ID, "source", "http://source"),
+        DestinationInfo(DESTINATION_ID, "destination", "http://destination"),
+        10L,
+        false,
+        null,
+        null,
+        0L,
+        0L,
+        0,
+        0,
+        0L,
+        0L,
+        null,
+        null,
+        null,
+      )
+
+    val result = customerioNotificationClient.notifyJobQueued(summary, WORKSPACE.email)
+
+    Assertions.assertTrue(result)
+
+    val recordedRequest = mockWebServer.takeRequest()
+    Assertions.assertEquals("/v1/send/email", recordedRequest.path)
+    val reqBody = Jsons.deserialize(recordedRequest.body.readUtf8())
+    Assertions.assertEquals("6", reqBody["transactional_message_id"].asText())
+    Assertions.assertEquals("Sync queued - waiting for capacity", reqBody["subject"].asText())
+    Assertions.assertEquals("Sync queued - waiting for capacity", reqBody["message_data"]["email_title"].asText())
+    Assertions.assertTrue(reqBody["message_data"]["email_body"].asText().contains("Job ID: 10"))
+    Assertions.assertTrue(reqBody["message_data"]["email_body"].asText().contains("Connection URL: http://connection"))
   }
 
   @Test
@@ -235,42 +258,51 @@ internal class CustomerioNotificationClientTest {
     val sourceId = UUID.randomUUID()
     val sourceName = "facebook marketing"
     val diff =
-      CatalogDiff()
-        .addTransformsItem(
-          StreamTransform()
-            .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-            .streamDescriptor(StreamDescriptor().name("updatedStream"))
-            .updateStream(
-              StreamTransformUpdateStream().addFieldTransformsItem(
-                FieldTransform()
-                  .transformType(
-                    FieldTransform.TransformTypeEnum.REMOVE_FIELD,
-                  ).breaking(true),
-              ),
-            ),
-        ).addTransformsItem(
-          StreamTransform().transformType(StreamTransform.TransformTypeEnum.ADD_STREAM).streamDescriptor(StreamDescriptor().name("foo")),
-        ).addTransformsItem(
-          StreamTransform()
-            .transformType(StreamTransform.TransformTypeEnum.REMOVE_STREAM)
-            .streamDescriptor(StreamDescriptor().name("removed")),
-        ).addTransformsItem(
-          StreamTransform()
-            .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-            .updateStream(
-              StreamTransformUpdateStream()
-                .streamAttributeTransforms(
-                  listOf(
-                    StreamAttributeTransform()
-                      .transformType(StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY)
-                      .updatePrimaryKey(
-                        StreamAttributePrimaryKeyUpdate()
-                          .newPrimaryKey(listOf(listOf("new_pk"))),
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "updatedStream"),
+              updateStream =
+                StreamTransformUpdateStream(
+                  fieldTransforms =
+                    listOf(
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.REMOVE_FIELD,
+                        fieldName = emptyList(),
+                        breaking = true,
                       ),
-                  ),
+                    ),
+                  streamAttributeTransforms = emptyList(),
                 ),
-            ).streamDescriptor(StreamDescriptor().name("stream_with_added_pk")),
-        )
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.ADD_STREAM,
+              streamDescriptor = StreamDescriptor(name = "foo"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.REMOVE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "removed"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              updateStream =
+                StreamTransformUpdateStream(
+                  fieldTransforms = emptyList(),
+                  streamAttributeTransforms =
+                    listOf(
+                      StreamAttributeTransform(
+                        transformType = StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY,
+                        breaking = false,
+                        updatePrimaryKey = StreamAttributePrimaryKeyUpdate(newPrimaryKey = listOf(listOf("new_pk"))),
+                      ),
+                    ),
+                ),
+              streamDescriptor = StreamDescriptor(name = "stream_with_added_pk"),
+            ),
+          ),
+      )
     val recipient = "airbyte@airbyte.io"
     val transactionMessageId = "455"
     val notification =
@@ -300,7 +332,6 @@ internal class CustomerioNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testBuildJobSuccessNotificationMessageData() {
     val workspaceId = UUID.fromString("a39591af-6872-41e3-836d-984e35554324")
     val workspaceName = "workspace-name"

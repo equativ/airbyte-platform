@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.handler
@@ -19,7 +19,14 @@ import java.util.UUID
  */
 @Transactional
 interface WorkloadHandler {
+  fun getActiveWorkloads(
+    dataplaneIds: List<String>?,
+    statuses: List<ApiWorkloadStatus>?,
+  ): List<ApiWorkloadSummary>
+
   fun getWorkload(workloadId: String): ApiWorkload
+
+  fun getWorkloadOrganizationId(workloadId: String): UUID?
 
   fun getWorkloads(
     dataplaneId: List<String>?,
@@ -55,6 +62,7 @@ interface WorkloadHandler {
     workloadId: String,
     dataplaneId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   ): Boolean
 
   fun cancelWorkload(
@@ -67,23 +75,30 @@ interface WorkloadHandler {
     workloadId: String,
     source: String?,
     reason: String?,
+    dataplaneVersion: String?,
   )
 
-  fun succeedWorkload(workloadId: String)
+  fun succeedWorkload(
+    workloadId: String,
+    dataplaneVersion: String?,
+  )
 
   fun setWorkloadStatusToRunning(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   )
 
   fun setWorkloadStatusToLaunched(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   )
 
   fun heartbeat(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   )
 
   fun getWorkloadsRunningCreatedBefore(

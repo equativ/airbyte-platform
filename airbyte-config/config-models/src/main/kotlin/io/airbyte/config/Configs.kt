@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config
@@ -20,9 +20,6 @@ import java.nio.file.Path
 interface Configs {
   // CORE
   // General
-
-  /** Distinguishes internal Airbyte deployments. Internal-use only. */
-  fun getAirbyteRole(): String?
 
   /** Defines the deployed edition of Airbyte. */
   fun getAirbyteEdition(): String?
@@ -91,6 +88,5 @@ interface Configs {
   enum class AirbyteEdition {
     CLOUD,
     COMMUNITY,
-    ENTERPRISE,
   }
 }

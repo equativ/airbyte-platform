@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.helpers
@@ -24,19 +24,17 @@ import io.airbyte.data.services.shared.ActorWorkspaceOrganizationIds
 import io.airbyte.data.services.shared.ConfigScopeMapWithId
 import io.airbyte.data.services.shared.ConnectorUpdate
 import io.airbyte.data.services.shared.ConnectorVersionKey
-import io.airbyte.featureflag.ANONYMOUS
-import io.airbyte.featureflag.TestClient
-import io.airbyte.featureflag.UseBreakingChangeScopes
-import io.airbyte.featureflag.Workspace
 import io.mockk.Runs
 import io.mockk.clearAllMocks
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.slot
+import io.mockk.spyk
 import io.mockk.verify
 import io.mockk.verifyAll
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -48,17 +46,14 @@ import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.util.Optional
 import java.util.UUID
-import java.util.stream.Stream
 
 internal class ActorDefinitionVersionUpdaterTest {
   private val connectionService = mockk<ConnectionService>()
   private val actorDefinitionService = mockk<ActorDefinitionService>(relaxed = true)
   private val scopedConfigurationService = mockk<ScopedConfigurationService>(relaxed = true)
-  private val featureFlagClient = mockk<TestClient>()
   private val connectionTimelineEventService = mockk<ConnectionTimelineEventService>()
   private val actorDefinitionVersionUpdater =
     ActorDefinitionVersionUpdater(
-      featureFlagClient,
       connectionService,
       actorDefinitionService,
       scopedConfigurationService,
@@ -91,8 +86,8 @@ internal class ActorDefinitionVersionUpdaterTest {
         )
 
     @JvmStatic
-    fun getBreakingChangesForUpgradeMethodSource(): Stream<Arguments> =
-      Stream.of(
+    fun getBreakingChangesForUpgradeMethodSource() =
+      listOf(
         // Version increases
         Arguments.of("0.0.1", "2.0.0", listOf("1.0.0", "2.0.0")),
         Arguments.of("1.0.0", "1.0.1", listOf<String>()),
@@ -135,10 +130,6 @@ internal class ActorDefinitionVersionUpdaterTest {
   @ValueSource(booleans = [true, false])
   fun testScopedImpactAffectsBreakingChangeImpact(actorIsInBreakingChangeScope: Boolean) {
     every {
-      featureFlagClient.boolVariation(UseBreakingChangeScopes, Workspace(ANONYMOUS))
-    } returns true
-
-    every {
       actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID)
     } returns Optional.of(DEFAULT_VERSION)
 
@@ -166,7 +157,6 @@ internal class ActorDefinitionVersionUpdaterTest {
     )
 
     verifyAll {
-      featureFlagClient.boolVariation(UseBreakingChangeScopes, Workspace(ANONYMOUS))
       actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID)
       actorDefinitionService.getActorIdsForDefinition(ACTOR_DEFINITION_ID)
       connectionService.actorSyncsAnyListedStream(actorId, listOf("affected_stream"))
@@ -217,13 +207,8 @@ internal class ActorDefinitionVersionUpdaterTest {
     }
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = [true, false])
-  fun testGetActorsAffectedByBreakingChange(useBreakingChangeScopes: Boolean) {
-    every {
-      featureFlagClient.boolVariation(UseBreakingChangeScopes, Workspace(ANONYMOUS))
-    } returns useBreakingChangeScopes
-
+  @Test
+  fun testGetActorsAffectedByBreakingChange() {
     val actorSyncingAffectedStreamId = UUID.randomUUID()
     val actorNotSyncingAffectedStreamId = UUID.randomUUID()
 
@@ -241,13 +226,7 @@ internal class ActorDefinitionVersionUpdaterTest {
         STREAM_SCOPED_BREAKING_CHANGE,
       )
 
-    if (useBreakingChangeScopes) {
-      // Affected actors depend on scopes
-      assertEquals(setOf(actorSyncingAffectedStreamId), actorsAffectedByBreakingChange)
-    } else {
-      // All actors are affected by breaking change
-      assertEquals(setOf(actorSyncingAffectedStreamId, actorNotSyncingAffectedStreamId), actorsAffectedByBreakingChange)
-    }
+    assertEquals(setOf(actorSyncingAffectedStreamId), actorsAffectedByBreakingChange)
   }
 
   @ParameterizedTest
@@ -420,10 +399,6 @@ internal class ActorDefinitionVersionUpdaterTest {
 
   @Test
   fun testProcessBreakingChangesForUpgrade() {
-    every {
-      featureFlagClient.boolVariation(UseBreakingChangeScopes, Workspace(ANONYMOUS))
-    } returns true
-
     val pinnedActorId = UUID.randomUUID()
     val withImpactedStreamActorId = UUID.randomUUID()
     val noImpactedStreamActorId = UUID.randomUUID()
@@ -763,42 +738,524 @@ internal class ActorDefinitionVersionUpdaterTest {
   }
 
   @Test
-  fun testMigrateReleaseCandidatePins() {
+  fun testGetActorsPinnedByRollouts() {
+    val actorDefinitionId = UUID.randomUUID()
+    val origins = listOf("origin1", "origin2")
+    val actorIds = listOf(UUID.randomUUID(), UUID.randomUUID())
+    val scopedConfigurations =
+      actorIds.mapIndexed { index, actorId ->
+        ScopedConfiguration()
+          .withId(UUID.randomUUID())
+          .withKey(ConnectorVersionKey.key)
+          .withValue(UUID.randomUUID().toString())
+          .withResourceType(ConfigResourceType.ACTOR_DEFINITION)
+          .withResourceId(actorDefinitionId)
+          .withScopeType(ConfigScopeType.ACTOR)
+          .withScopeId(actorId)
+          .withOriginType(ConfigOriginType.CONNECTOR_ROLLOUT)
+          .withOrigin(origins[index])
+      }
+
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        actorDefinitionId,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        origins,
+      )
+    } returns scopedConfigurations
+
+    val result = actorDefinitionVersionUpdater.getActorsPinnedByRollouts(actorDefinitionId, origins)
+
+    assertEquals(actorIds.toSet(), result)
+    verify {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        actorDefinitionId,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        origins,
+      )
+    }
+  }
+
+  @Test
+  fun testGetActorsPinnedByRolloutsWithNoPins() {
+    val actorDefinitionId = UUID.randomUUID()
+    val origins = listOf("origin1")
+
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        actorDefinitionId,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        origins,
+      )
+    } returns emptyList()
+
+    assertEquals(emptySet<UUID>(), actorDefinitionVersionUpdater.getActorsPinnedByRollouts(actorDefinitionId, origins))
+  }
+
+  @Test
+  fun testMigrateReleaseCandidatePinsForActors() {
     val actorDefinitionId = UUID.randomUUID()
     val origins = listOf("origin1", "origin2")
     val newOrigin = "origin3"
     val newReleaseCandidateVersionId = UUID.randomUUID()
+    val actorToMigrate = UUID.randomUUID()
+    val actorToKeep = UUID.randomUUID()
+    val scopedConfigurationToMigrate =
+      ScopedConfiguration()
+        .withId(UUID.randomUUID())
+        .withKey(ConnectorVersionKey.key)
+        .withValue(UUID.randomUUID().toString())
+        .withResourceType(ConfigResourceType.ACTOR_DEFINITION)
+        .withResourceId(actorDefinitionId)
+        .withScopeType(ConfigScopeType.ACTOR)
+        .withScopeId(actorToMigrate)
+        .withOriginType(ConfigOriginType.CONNECTOR_ROLLOUT)
+        .withOrigin(origins.first())
+    val scopedConfigurationToExclude =
+      ScopedConfiguration()
+        .withId(UUID.randomUUID())
+        .withKey(ConnectorVersionKey.key)
+        .withValue(UUID.randomUUID().toString())
+        .withResourceType(ConfigResourceType.ACTOR_DEFINITION)
+        .withResourceId(actorDefinitionId)
+        .withScopeType(ConfigScopeType.ACTOR)
+        .withScopeId(actorToKeep)
+        .withOriginType(ConfigOriginType.CONNECTOR_ROLLOUT)
+        .withOrigin(origins.last())
+    val scopedConfigurations = listOf(scopedConfigurationToMigrate, scopedConfigurationToExclude)
 
     every {
-      scopedConfigurationService.updateScopedConfigurationsOriginAndValuesForOriginInList(
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
         ConnectorVersionKey.key,
         ConfigResourceType.ACTOR_DEFINITION,
         actorDefinitionId,
         ConfigOriginType.CONNECTOR_ROLLOUT,
         origins,
-        newOrigin,
-        newReleaseCandidateVersionId.toString(),
       )
-    } just Runs
+    } returns scopedConfigurations
+    every { scopedConfigurationService.upsertScopedConfigurations(any()) } just Runs
 
-    actorDefinitionVersionUpdater.migrateReleaseCandidatePins(
+    actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(
       actorDefinitionId,
       origins,
+      setOf(actorToMigrate),
       newOrigin,
       newReleaseCandidateVersionId,
     )
 
+    val configsSlot = slot<List<ScopedConfiguration>>()
     verify {
-      scopedConfigurationService.updateScopedConfigurationsOriginAndValuesForOriginInList(
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
         ConnectorVersionKey.key,
         ConfigResourceType.ACTOR_DEFINITION,
         actorDefinitionId,
         ConfigOriginType.CONNECTOR_ROLLOUT,
         origins,
-        newOrigin,
-        newReleaseCandidateVersionId.toString(),
       )
+      scopedConfigurationService.upsertScopedConfigurations(capture(configsSlot))
     }
+    assertEquals(1, configsSlot.captured.size)
+    assertEquals(scopedConfigurationToMigrate.id, configsSlot.captured.single().id)
+    assertEquals(actorToMigrate, configsSlot.captured.single().scopeId)
+    assertEquals(newOrigin, configsSlot.captured.single().origin)
+    assertEquals(newReleaseCandidateVersionId.toString(), configsSlot.captured.single().value)
+  }
+
+  @Test
+  fun testMigrateReleaseCandidatePinsForActorsWithNoMatchingPins() {
+    val actorDefinitionId = UUID.randomUUID()
+    val origins = listOf("origin1")
+    val pinnedActorId = UUID.randomUUID()
+
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        actorDefinitionId,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        origins,
+      )
+    } returns listOf(buildReleaseCandidateScopedConfig(pinnedActorId, DEFAULT_VERSION.versionId, UUID.randomUUID()))
+
+    actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(
+      actorDefinitionId,
+      origins,
+      setOf(UUID.randomUUID()),
+      "new-origin",
+      UUID.randomUUID(),
+    )
+
+    verify(exactly = 0) {
+      scopedConfigurationService.upsertScopedConfigurations(any())
+    }
+  }
+
+  @Test
+  fun testMigrateReleaseCandidatePinsForActorsWithNoActors() {
+    val actorDefinitionId = UUID.randomUUID()
+    val origins = listOf("origin1")
+
+    actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(
+      actorDefinitionId,
+      origins,
+      emptySet(),
+      "new-origin",
+      UUID.randomUUID(),
+    )
+
+    verify(exactly = 0) {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(any(), any(), any(), any(), any())
+    }
+    verify(exactly = 0) {
+      scopedConfigurationService.upsertScopedConfigurations(any())
+    }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins deletes older stable pins and resolves each version once`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val pinnedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("1.0.0")
+    val actorIds = listOf(UUID.randomUUID(), UUID.randomUUID())
+    val rolloutPins = actorIds.map { buildRolloutPin(it, pinnedVersion.versionId) }
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every { actorDefinitionService.getActorDefinitionVersion(pinnedVersion.versionId) } returns pinnedVersion
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns Optional.empty()
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns rolloutPins
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify(exactly = 1) { actorDefinitionService.getActorDefinitionVersion(pinnedVersion.versionId) }
+    verify { scopedConfigurationService.deleteScopedConfigurations(rolloutPins.map { it.id }) }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins keeps promoted version pin`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val promotedPin = buildRolloutPin(UUID.randomUUID(), promotedVersion.versionId)
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns listOf(promotedPin)
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins keeps newer stable pin`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val newerVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("3.0.0")
+    val newerPin = buildRolloutPin(UUID.randomUUID(), newerVersion.versionId)
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every { actorDefinitionService.getActorDefinitionVersion(newerVersion.versionId) } returns newerVersion
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns Optional.empty()
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns listOf(newerPin)
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins keeps non stable pin`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val prereleaseVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.6.46-rc.1")
+    val prereleasePin = buildRolloutPin(UUID.randomUUID(), prereleaseVersion.versionId)
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every { actorDefinitionService.getActorDefinitionVersion(prereleaseVersion.versionId) } returns prereleaseVersion
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns listOf(prereleasePin)
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins converts stale pin across breaking change`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val pinnedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("1.0.0")
+    val safeVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("1.4.0")
+    val breakingChange = MockData.actorDefinitionBreakingChange("1.5.0")!!.withActorDefinitionId(ACTOR_DEFINITION_ID)
+    val pin = buildRolloutPin(UUID.randomUUID(), pinnedVersion.versionId)
+    val upsertedConfigs = slot<List<ScopedConfiguration>>()
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every { actorDefinitionService.getActorDefinitionVersion(pinnedVersion.versionId) } returns pinnedVersion
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns Optional.of(promotedVersion)
+    every { actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID) } returns listOf(breakingChange)
+    every { actorDefinitionService.listActorDefinitionVersionsForDefinition(ACTOR_DEFINITION_ID) } returns listOf(pinnedVersion, safeVersion)
+    every { scopedConfigurationService.upsertScopedConfigurations(capture(upsertedConfigs)) } just Runs
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns listOf(pin)
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify { scopedConfigurationService.upsertScopedConfigurations(any()) }
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfigurations(any()) }
+    assertEquals(ConfigOriginType.BREAKING_CHANGE, upsertedConfigs.captured.single().originType)
+    assertEquals(pin.scopeId, upsertedConfigs.captured.single().scopeId)
+    assertEquals(
+      safeVersion.versionId,
+      upsertedConfigs.captured
+        .single()
+        .value
+        .let(UUID::fromString),
+    )
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins with no rollout pins does not delete`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns emptyList()
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins skips unresolvable version and deletes other stale pins`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val unresolvableVersionId = UUID.randomUUID()
+    val pinnedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("1.0.0")
+    val unresolvablePin = buildRolloutPin(UUID.randomUUID(), unresolvableVersionId)
+    val pinnedPin = buildRolloutPin(UUID.randomUUID(), pinnedVersion.versionId)
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every {
+      actorDefinitionService.getActorDefinitionVersion(unresolvableVersionId)
+    } throws IllegalStateException("version not found")
+    every { actorDefinitionService.getActorDefinitionVersion(pinnedVersion.versionId) } returns pinnedVersion
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns Optional.empty()
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns listOf(unresolvablePin, pinnedPin)
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify { scopedConfigurationService.deleteScopedConfigurations(listOf(pinnedPin.id)) }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins skips non UUID version`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val pin = buildRolloutPin(UUID.randomUUID(), UUID.randomUUID()).withValue("not-a-uuid")
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns listOf(pin)
+
+    actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test removeObsoleteReleaseCandidatePins preserves pin when breaking change conversion fails`() {
+    val promotedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("2.0.0")
+    val firstPinnedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("1.0.0")
+    val secondPinnedVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("1.1.0")
+    val firstPin = buildRolloutPin(UUID.randomUUID(), firstPinnedVersion.versionId)
+    val secondPin = buildRolloutPin(UUID.randomUUID(), secondPinnedVersion.versionId)
+    val updater = spyk(actorDefinitionVersionUpdater)
+
+    every { actorDefinitionService.getActorDefinitionVersion(promotedVersion.versionId) } returns promotedVersion
+    every { actorDefinitionService.getActorDefinitionVersion(firstPinnedVersion.versionId) } returns firstPinnedVersion
+    every { actorDefinitionService.getActorDefinitionVersion(secondPinnedVersion.versionId) } returns secondPinnedVersion
+    every {
+      scopedConfigurationService.listScopedConfigurationsWithOrigins(
+        ConnectorVersionKey.key,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        ConfigOriginType.CONNECTOR_ROLLOUT,
+        listOf("rollout"),
+      )
+    } returns listOf(firstPin, secondPin)
+    every {
+      updater.createBreakingChangePinIfNeeded(ACTOR_DEFINITION_ID, firstPinnedVersion.versionId, firstPin.scopeId)
+    } throws IllegalStateException("conversion failed")
+    every {
+      updater.createBreakingChangePinIfNeeded(ACTOR_DEFINITION_ID, secondPinnedVersion.versionId, secondPin.scopeId)
+    } returns false
+
+    updater.removeObsoleteReleaseCandidatePins(
+      ACTOR_DEFINITION_ID,
+      listOf("rollout"),
+      promotedVersion.versionId,
+    )
+
+    verify { scopedConfigurationService.deleteScopedConfigurations(listOf(secondPin.id)) }
   }
 
   @ParameterizedTest
@@ -886,6 +1343,258 @@ internal class ActorDefinitionVersionUpdaterTest {
     }
   }
 
+  @Test
+  fun `test createBreakingChangePinIfNeeded returns false when no breaking changes`() {
+    val actorId = UUID.randomUUID()
+    val currentVersionId = UUID.randomUUID()
+
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns Optional.of(DEFAULT_VERSION)
+    every { actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID) } returns emptyList()
+
+    val result = actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(ACTOR_DEFINITION_ID, currentVersionId, actorId)
+
+    assertEquals(false, result)
+    verify(exactly = 0) { scopedConfigurationService.upsertScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test createBreakingChangePinIfNeeded creates pin when breaking change exists`() {
+    val actorId = UUID.randomUUID()
+    val currentVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("0.5.0")
+
+    val safeVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("0.9.0")
+
+    val breakingChange = MockData.actorDefinitionBreakingChange("1.0.0")!!.withActorDefinitionId(ACTOR_DEFINITION_ID)
+
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns
+      Optional.of(
+        ActorDefinitionVersion()
+          .withVersionId(UUID.randomUUID())
+          .withActorDefinitionId(ACTOR_DEFINITION_ID)
+          .withDockerImageTag("2.0.0"),
+      )
+    every { actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID) } returns listOf(breakingChange)
+    every { actorDefinitionService.getActorDefinitionVersion(currentVersion.versionId) } returns currentVersion
+    every { actorDefinitionService.listActorDefinitionVersionsForDefinition(ACTOR_DEFINITION_ID) } returns
+      listOf(currentVersion, safeVersion)
+    every { scopedConfigurationService.upsertScopedConfigurations(any()) } just Runs
+
+    val result = actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(ACTOR_DEFINITION_ID, currentVersion.versionId, actorId)
+
+    assertEquals(true, result)
+    verify { scopedConfigurationService.upsertScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test createBreakingChangePinsForScopeIfNeeded creates pins for unprotected actors`() {
+    val workspaceId = UUID.randomUUID()
+    val actorId1 = UUID.randomUUID()
+    val actorId2 = UUID.randomUUID()
+    val orgId = UUID.randomUUID()
+    val currentVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("0.5.0")
+
+    val safeVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("0.9.0")
+
+    val breakingChange = MockData.actorDefinitionBreakingChange("1.0.0")!!.withActorDefinitionId(ACTOR_DEFINITION_ID)
+
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns
+      Optional.of(
+        ActorDefinitionVersion()
+          .withVersionId(UUID.randomUUID())
+          .withActorDefinitionId(ACTOR_DEFINITION_ID)
+          .withDockerImageTag("2.0.0"),
+      )
+    every { actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID) } returns listOf(breakingChange)
+    every { actorDefinitionService.getActorDefinitionVersion(currentVersion.versionId) } returns currentVersion
+    every { actorDefinitionService.listActorDefinitionVersionsForDefinition(ACTOR_DEFINITION_ID) } returns
+      listOf(currentVersion, safeVersion)
+    every { actorDefinitionService.getActorIdsForDefinition(ACTOR_DEFINITION_ID) } returns
+      listOf(
+        ActorWorkspaceOrganizationIds(actorId1, workspaceId, orgId),
+        ActorWorkspaceOrganizationIds(actorId2, workspaceId, orgId),
+      )
+    // Actor 1 already has a pin, Actor 2 does not
+    every {
+      scopedConfigurationService.getScopedConfigurations(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        any(),
+      )
+    } returns mapOf(actorId1 to ScopedConfiguration().withId(UUID.randomUUID()))
+    every { scopedConfigurationService.upsertScopedConfigurations(any()) } just Runs
+
+    val result =
+      actorDefinitionVersionUpdater.createBreakingChangePinsForScopeIfNeeded(
+        ACTOR_DEFINITION_ID,
+        currentVersion.versionId,
+        ConfigScopeType.WORKSPACE,
+        workspaceId,
+      )
+
+    assertEquals(true, result)
+
+    val configsSlot = slot<List<ScopedConfiguration>>()
+    verify { scopedConfigurationService.upsertScopedConfigurations(capture(configsSlot)) }
+    // Only actor 2 should get a pin since actor 1 already has one
+    assertEquals(1, configsSlot.captured.size)
+    assertEquals(actorId2, configsSlot.captured[0].scopeId)
+  }
+
+  @Test
+  fun `test createBreakingChangePinsForScopeIfNeeded returns false when no actors in scope`() {
+    val workspaceId = UUID.randomUUID()
+    val currentVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("0.5.0")
+
+    val breakingChange = MockData.actorDefinitionBreakingChange("1.0.0")!!.withActorDefinitionId(ACTOR_DEFINITION_ID)
+
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns
+      Optional.of(
+        ActorDefinitionVersion()
+          .withVersionId(UUID.randomUUID())
+          .withActorDefinitionId(ACTOR_DEFINITION_ID)
+          .withDockerImageTag("2.0.0"),
+      )
+    every { actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID) } returns listOf(breakingChange)
+    every { actorDefinitionService.getActorDefinitionVersion(currentVersion.versionId) } returns currentVersion
+    every { actorDefinitionService.listActorDefinitionVersionsForDefinition(ACTOR_DEFINITION_ID) } returns listOf(currentVersion)
+    every { actorDefinitionService.getActorIdsForDefinition(ACTOR_DEFINITION_ID) } returns emptyList()
+
+    val result =
+      actorDefinitionVersionUpdater.createBreakingChangePinsForScopeIfNeeded(
+        ACTOR_DEFINITION_ID,
+        currentVersion.versionId,
+        ConfigScopeType.WORKSPACE,
+        workspaceId,
+      )
+
+    assertEquals(false, result)
+    verify(exactly = 0) { scopedConfigurationService.upsertScopedConfigurations(any()) }
+  }
+
+  @Test
+  fun `test findSafeVersionBeforeBreakingChange returns null when no default version`() {
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns Optional.empty()
+
+    val result = actorDefinitionVersionUpdater.findSafeVersionBeforeBreakingChange(ACTOR_DEFINITION_ID, UUID.randomUUID())
+
+    assertEquals(null, result)
+  }
+
+  @Test
+  fun `test findSafeVersionBeforeBreakingChange returns safe version and breaking change`() {
+    val currentVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("0.5.0")
+
+    val safeVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("0.9.0")
+
+    val breakingChange = MockData.actorDefinitionBreakingChange("1.0.0")!!.withActorDefinitionId(ACTOR_DEFINITION_ID)
+
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns
+      Optional.of(
+        ActorDefinitionVersion()
+          .withVersionId(UUID.randomUUID())
+          .withActorDefinitionId(ACTOR_DEFINITION_ID)
+          .withDockerImageTag("2.0.0"),
+      )
+    every { actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID) } returns listOf(breakingChange)
+    every { actorDefinitionService.getActorDefinitionVersion(currentVersion.versionId) } returns currentVersion
+    every { actorDefinitionService.listActorDefinitionVersionsForDefinition(ACTOR_DEFINITION_ID) } returns
+      listOf(currentVersion, safeVersion)
+
+    val result = actorDefinitionVersionUpdater.findSafeVersionBeforeBreakingChange(ACTOR_DEFINITION_ID, currentVersion.versionId)
+
+    assertNotNull(result)
+    assertEquals(safeVersion, result!!.first)
+    assertEquals(breakingChange, result.second)
+  }
+
+  @Test
+  fun `test findSafeVersionBeforeBreakingChange excludes prerelease versions`() {
+    val currentVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("4.0.0")
+
+    val stableVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("4.2.1")
+
+    val previewVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("4.3.0-preview.7e48e9b")
+
+    val releaseCandidateVersion =
+      ActorDefinitionVersion()
+        .withVersionId(UUID.randomUUID())
+        .withActorDefinitionId(ACTOR_DEFINITION_ID)
+        .withDockerImageTag("4.4.0-rc.1")
+
+    val breakingChange = MockData.actorDefinitionBreakingChange("5.0.0")!!.withActorDefinitionId(ACTOR_DEFINITION_ID)
+
+    every { actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(ACTOR_DEFINITION_ID) } returns
+      Optional.of(
+        ActorDefinitionVersion()
+          .withVersionId(UUID.randomUUID())
+          .withActorDefinitionId(ACTOR_DEFINITION_ID)
+          .withDockerImageTag("6.0.0"),
+      )
+    every { actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID) } returns listOf(breakingChange)
+    every { actorDefinitionService.getActorDefinitionVersion(currentVersion.versionId) } returns currentVersion
+    every { actorDefinitionService.listActorDefinitionVersionsForDefinition(ACTOR_DEFINITION_ID) } returns
+      listOf(currentVersion, stableVersion, previewVersion, releaseCandidateVersion)
+
+    val result = actorDefinitionVersionUpdater.findSafeVersionBeforeBreakingChange(ACTOR_DEFINITION_ID, currentVersion.versionId)
+
+    assertNotNull(result)
+    assertEquals(stableVersion, result!!.first)
+    assertEquals(breakingChange, result.second)
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = ["4.2.1", "0.1.0", "10.20.30"])
+  fun `test stable version tag check allows plain semver tags`(dockerImageTag: String) {
+    assertTrue(actorDefinitionVersionUpdater.isStableVersionTag(dockerImageTag))
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = ["4.3.0-preview.7e48e9b", "4.4.0-rc.1", "4.4.0-rc1", "4.2.1-alpha.1", "4.2.1-beta.1", "4.2", "dev", "latest"])
+  fun `test stable version tag check excludes tags with any suffix or non-semver format`(dockerImageTag: String) {
+    assertFalse(actorDefinitionVersionUpdater.isStableVersionTag(dockerImageTag))
+  }
+
   private fun buildBreakingChangeScopedConfig(
     actorId: UUID,
     breakingChange: ActorDefinitionBreakingChange,
@@ -914,6 +1623,21 @@ internal class ActorDefinitionVersionUpdaterTest {
       .withScopeId(actorId)
       .withOriginType(ConfigOriginType.CONNECTOR_ROLLOUT)
       .withOrigin(defaultVersionId.toString())
+
+  private fun buildRolloutPin(
+    actorId: UUID,
+    versionId: UUID,
+  ): ScopedConfiguration =
+    ScopedConfiguration()
+      .withId(UUID.randomUUID())
+      .withKey(ConnectorVersionKey.key)
+      .withValue(versionId.toString())
+      .withResourceType(ConfigResourceType.ACTOR_DEFINITION)
+      .withResourceId(ACTOR_DEFINITION_ID)
+      .withScopeType(ConfigScopeType.ACTOR)
+      .withScopeId(actorId)
+      .withOriginType(ConfigOriginType.CONNECTOR_ROLLOUT)
+      .withOrigin("rollout")
 
   private fun idsToConfigScopeMap(awoIds: ActorWorkspaceOrganizationIds): ConfigScopeMapWithId =
     ConfigScopeMapWithId(

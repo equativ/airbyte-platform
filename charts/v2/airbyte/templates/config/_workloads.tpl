@@ -24,6 +24,24 @@ Renders the workloads.containerOrchestrator.secretName environment variable
 {{- end }}
 
 {{/*
+Renders the global.workloads.containerOrchestrator.secretMountPath value
+*/}}
+{{- define "airbyte.workloads.containerOrchestrator.secretMountPath" }}
+    {{- .Values.global.workloads.containerOrchestrator.secretMountPath | default "/secrets/gcp-creds" }}
+{{- end }}
+
+{{/*
+Renders the workloads.containerOrchestrator.secretMountPath environment variable
+*/}}
+{{- define "airbyte.workloads.containerOrchestrator.secretMountPath.env" }}
+- name: CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH
+{{- end }}
+
+{{/*
 Renders the global.workloads.containerOrchestrator.dataPlane.secretMountPath value
 */}}
 {{- define "airbyte.workloads.containerOrchestrator.dataPlane.secretMountPath" }}
@@ -81,7 +99,7 @@ Renders the workloads.containerOrchestrator.dataPlane.secretKey environment vari
 Renders the global.workloads.containerOrchestrator.javaOpts value
 */}}
 {{- define "airbyte.workloads.containerOrchestrator.javaOpts" }}
-    {{- .Values.global.workloads.containerOrchestrator.javaOpts | default "-XX:+ExitOnOutOfMemoryError -XX:MaxRAMPercentage=75.0 -javaagent:/app/dd-java-agent.jar -Ddd.profiling.enabled=true -XX:FlightRecorderOptions=stackdepth=256 -Ddd.trace.sample.rate=0.5 -Ddd.trace.request_header.tags=User-Agent:http.useragent" }}
+    {{- .Values.global.workloads.containerOrchestrator.javaOpts | default "-XX:+ExitOnOutOfMemoryError -XX:MaxRAMPercentage=75.0" }}
 {{- end }}
 
 {{/*
@@ -93,24 +111,6 @@ Renders the workloads.containerOrchestrator.javaOpts environment variable
     configMapKeyRef:
       name: {{ .Release.Name }}-airbyte-env
       key: CONTAINER_ORCHESTRATOR_JAVA_OPTS
-{{- end }}
-
-{{/*
-Renders the global.workloads.containerOrchestrator.secretMountPath value
-*/}}
-{{- define "airbyte.workloads.containerOrchestrator.secretMountPath" }}
-    {{- .Values.global.workloads.containerOrchestrator.secretMountPath | default "/secrets/gcp-creds" }}
-{{- end }}
-
-{{/*
-Renders the workloads.containerOrchestrator.secretMountPath environment variable
-*/}}
-{{- define "airbyte.workloads.containerOrchestrator.secretMountPath.env" }}
-- name: CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH
-  valueFrom:
-    configMapKeyRef:
-      name: {{ .Release.Name }}-airbyte-env
-      key: CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH
 {{- end }}
 
 {{/*
@@ -194,11 +194,11 @@ Renders the set of all workloads environment variables
 */}}
 {{- define "airbyte.workloads.envs" }}
 {{- include "airbyte.workloads.containerOrchestrator.secretName.env" . }}
+{{- include "airbyte.workloads.containerOrchestrator.secretMountPath.env" . }}
 {{- include "airbyte.workloads.containerOrchestrator.dataPlane.secretMountPath.env" . }}
 {{- include "airbyte.workloads.containerOrchestrator.dataPlane.secretName.env" . }}
 {{- include "airbyte.workloads.containerOrchestrator.dataPlane.secretKey.env" . }}
 {{- include "airbyte.workloads.containerOrchestrator.javaOpts.env" . }}
-{{- include "airbyte.workloads.containerOrchestrator.secretMountPath.env" . }}
 {{- include "airbyte.workloads.kubernetesClientMaxIdleConnections.env" . }}
 {{- include "airbyte.workloads.kuberentesClientMaxRetries.env" . }}
 {{- include "airbyte.workloads.pubSub.enabled.env" . }}
@@ -210,11 +210,11 @@ Renders the set of all workloads config map variables
 */}}
 {{- define "airbyte.workloads.configVars" }}
 CONTAINER_ORCHESTRATOR_SECRET_NAME: {{ include "airbyte.workloads.containerOrchestrator.secretName" . | quote }}
+CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH: {{ include "airbyte.workloads.containerOrchestrator.secretMountPath" . | quote }}
 CONTAINER_ORCHESTRATOR_DATA_PLANE_CREDS_SECRET_MOUNT_PATH: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretMountPath" . | quote }}
 CONTAINER_ORCHESTRATOR_DATA_PLANE_CREDS_SECRET_NAME: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" . | quote }}
 CONTAINER_ORCHESTRATOR_DATA_PLANE_CREDS_SECRET_KEY: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretKey" . | quote }}
 CONTAINER_ORCHESTRATOR_JAVA_OPTS: {{ include "airbyte.workloads.containerOrchestrator.javaOpts" . | quote }}
-CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH: {{ include "airbyte.workloads.containerOrchestrator.secretMountPath" . | quote }}
 KUBERNETES_CLIENT_MAX_IDLE_CONNECTIONS: {{ include "airbyte.workloads.kubernetesClientMaxIdleConnections" . | quote }}
 KUBERNETES_CLIENT_MAX_RETRIES: {{ include "airbyte.workloads.kuberentesClientMaxRetries" . | quote }}
 PUB_SUB_ENABLED: {{ include "airbyte.workloads.pubSub.enabled" . | quote }}
@@ -319,7 +319,7 @@ Renders the workloads.resources.useConnectorResourceDefaults environment variabl
 Renders the global.workloads.resources.mainContainer.cpu.limit value
 */}}
 {{- define "airbyte.workloads.resources.mainContainer.cpu.limit" }}
-    {{- .Values.global.workloads.resources.mainContainer.cpu.limit | default "" }}
+    {{- dig "mainContainer" "cpu" "limit" "" (dig "workloads" "resources" dict .Values.global) | default (dig "jobs" "resources" "limits" "cpu" "" .Values.global) }}
 {{- end }}
 
 {{/*
@@ -337,7 +337,7 @@ Renders the workloads.resources.mainContainer.cpu.limit environment variable
 Renders the global.workloads.resources.mainContainer.cpu.request value
 */}}
 {{- define "airbyte.workloads.resources.mainContainer.cpu.request" }}
-    {{- .Values.global.workloads.resources.mainContainer.cpu.request | default "" }}
+    {{- dig "mainContainer" "cpu" "request" "" (dig "workloads" "resources" dict .Values.global) | default (dig "jobs" "resources" "requests" "cpu" "" .Values.global) }}
 {{- end }}
 
 {{/*
@@ -355,7 +355,7 @@ Renders the workloads.resources.mainContainer.cpu.request environment variable
 Renders the global.workloads.resources.mainContainer.memory.limit value
 */}}
 {{- define "airbyte.workloads.resources.mainContainer.memory.limit" }}
-    {{- .Values.global.workloads.resources.mainContainer.memory.limit | default "" }}
+    {{- dig "mainContainer" "memory" "limit" "" (dig "workloads" "resources" dict .Values.global) | default (dig "jobs" "resources" "limits" "memory" "" .Values.global) }}
 {{- end }}
 
 {{/*
@@ -373,7 +373,7 @@ Renders the workloads.resources.mainContainer.memory.limit environment variable
 Renders the global.workloads.resources.mainContainer.memory.request value
 */}}
 {{- define "airbyte.workloads.resources.mainContainer.memory.request" }}
-    {{- .Values.global.workloads.resources.mainContainer.memory.request | default "" }}
+    {{- dig "mainContainer" "memory" "request" "" (dig "workloads" "resources" dict .Values.global) | default (dig "jobs" "resources" "requests" "memory" "" .Values.global) }}
 {{- end }}
 
 {{/*

@@ -1,29 +1,23 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.repository
 
 import io.airbyte.workload.repository.domain.Workload
 import io.airbyte.workload.repository.domain.WorkloadStatus
+import io.airbyte.workload.repository.domain.WorkloadSummaryDTO
 import io.airbyte.workload.repository.domain.WorkloadType
 import io.micronaut.data.annotation.Expandable
 import io.micronaut.data.annotation.Id
-import io.micronaut.data.annotation.Join
 import io.micronaut.data.annotation.Query
 import io.micronaut.data.jdbc.annotation.JdbcRepository
 import io.micronaut.data.model.query.builder.sql.Dialect
 import io.micronaut.data.repository.PageableRepository
 import java.time.OffsetDateTime
-import java.util.Optional
 
 @JdbcRepository(dialect = Dialect.POSTGRES, dataSource = "config")
 interface WorkloadRepository : PageableRepository<Workload, String> {
-  @Join(value = "workloadLabels", type = Join.Type.LEFT_FETCH)
-  override fun findById(
-    @Id id: String,
-  ): Optional<Workload>
-
   @Query(
     """
       SELECT * FROM workload
@@ -37,6 +31,25 @@ interface WorkloadRepository : PageableRepository<Workload, String> {
     @Expandable statuses: List<WorkloadStatus>?,
     updatedBefore: OffsetDateTime?,
   ): List<Workload>
+
+  /**
+   * Search for active workloads.
+   *
+   * Active workloads in this context have the expectation that the deadline is not null. This is to leverage the deadline index to avoid a
+   * full table scan to find active workloads.
+   */
+  @Query(
+    """
+      SELECT id, status, deadline, auto_id FROM workload
+      WHERE ((:dataplaneIds) IS NULL OR dataplane_id IN (:dataplaneIds))
+      AND ((:statuses) IS NULL OR status = ANY(CAST(ARRAY[:statuses] AS workload_status[])))
+      AND (deadline IS NOT NULL)
+    """,
+  )
+  fun searchActive(
+    @Expandable dataplaneIds: List<String>?,
+    @Expandable statuses: List<WorkloadStatus>? = null,
+  ): List<WorkloadSummaryDTO>
 
   @Query(
     """
@@ -71,6 +84,46 @@ interface WorkloadRepository : PageableRepository<Workload, String> {
     @Expandable statuses: List<WorkloadStatus>?,
     @Expandable types: List<WorkloadType>?,
     createdBefore: OffsetDateTime?,
+  ): List<Workload>
+
+  @Query(
+    """
+      SELECT * FROM workload
+      WHERE deadline IS NOT NULL
+      AND ((:dataplaneIds) IS NULL OR dataplane_id IN (:dataplaneIds))
+      AND ((:statuses) IS NULL OR status = ANY(CAST(ARRAY[:statuses] AS workload_status[])))
+      AND ((:types) IS NULL OR type = ANY(CAST(ARRAY[:types] AS workload_type[])))
+      AND (CAST(:createdBefore AS timestamptz) IS NULL OR created_at < CAST(:createdBefore AS timestamptz))
+      """,
+  )
+  fun searchByTypeStatusAndCreationDateWithDeadline(
+    @Expandable dataplaneIds: List<String>?,
+    @Expandable statuses: List<WorkloadStatus>?,
+    @Expandable types: List<WorkloadType>?,
+    createdBefore: OffsetDateTime?,
+  ): List<Workload>
+
+  /**
+   * Find workloads by connection ID and statuses.
+   * Filters using the labels JSONB column.
+   * Used for administrative operations like force cleanup.
+   *
+   * IMPORTANT: This method is NOT optimized for high-frequency production use.
+   * The connection_id filtering is not indexed (no GIN index on labels JSONB column),
+   * which means queries will perform JSONB extraction on all rows matching the status filter.
+   * This is acceptable for infrequent administrative/break-glass operations but would
+   * degrade performance if used in high-volume production code paths.
+   */
+  @Query(
+    """
+      SELECT DISTINCT w.* FROM workload w
+      WHERE ((:statuses) IS NULL OR w.status = ANY(CAST(ARRAY[:statuses] AS workload_status[])))
+      AND (w.labels->>'connection_id' = :connectionId)
+    """,
+  )
+  fun findByConnectionIdAndStatuses(
+    connectionId: String,
+    @Expandable statuses: List<WorkloadStatus>?,
   ): List<Workload>
 
   /**
@@ -145,25 +198,24 @@ interface WorkloadRepository : PageableRepository<Workload, String> {
   ): Workload?
 
   /**
-   * Heartbeat transitions a workload into a running state if the workload was claimed, launched or running and updates last heartbeat.
-   * Succeed returns the workload if the status is running.
+   * Heartbeat updates last heartbeat for a workload already in running state.
+   * Does NOT change status - callers must call running() first to transition to running state.
+   * Returns the number of rows updated (1 if successful, 0 if workload not found or not in running state).
    */
   @Query(
     """
       UPDATE workload
       SET
-       status = 'running',
        deadline = :deadline,
        last_heartbeat_at = now(),
        updated_at = now()
-      WHERE id = :id AND status in ('claimed', 'launched', 'running')
-      RETURNING *
+      WHERE id = :id AND status = 'running'
     """,
   )
   fun heartbeat(
     @Id id: String,
     deadline: OffsetDateTime,
-  ): Workload?
+  ): Int
 
   /**
    * Launch transitions a workload into a launched state if the workload was claimed or launched.

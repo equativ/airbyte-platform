@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.repositories
 
-import com.google.common.base.CaseFormat
+import io.airbyte.commons.text.lowerUnderscoreToLowerCamel
 import io.airbyte.db.instance.jobs.jooq.generated.Tables
 import io.airbyte.db.instance.jobs.jooq.generated.enums.JobStreamStatusJobType
 import io.airbyte.server.repositories.domain.StreamStatus
@@ -115,6 +115,41 @@ abstract class StreamStatusesRepository :
   )
   abstract fun findAllPerRunStateByConnectionId(connectionId: UUID): List<StreamStatus>
 
+  /**
+   * Returns the latest stream status per run state (and job type) for a connection,
+   * limited to recent jobs for better performance on high-volume connections.
+   *
+   * This is the same logic as findAllPerRunStateByConnectionId but with a recency filter
+   * that limits processing to the last N jobs, reducing query time from 2+ minutes to ~18 seconds
+   * for connections with millions of stream_statuses.
+   */
+  @Query(
+    """
+    SELECT DISTINCT ON (ss.stream_name, ss.stream_namespace, 1 /* computed run_state */, 2 /* computed incomplete_run_cause */, ss.job_type)
+      $STREAM_STATUS_WITH_FALLBACKS
+      FROM stream_statuses ss
+      JOIN jobs j on j.id = ss.job_id
+      WHERE ss.connection_id = :connectionId
+        AND ss.job_id >= (
+          SELECT COALESCE(MIN(id), 0)
+          FROM (
+            SELECT id FROM jobs
+            WHERE scope = CAST(:connectionId AS VARCHAR)
+              AND config_type IN ('sync', 'refresh')
+            ORDER BY id DESC
+            LIMIT :recentJobsLimit
+          ) recent_jobs
+        )
+      ORDER BY
+        ss.job_type, ss.stream_name, ss.stream_namespace,
+        1 /* computed run_state */,2 /* computed incomplete_run_cause */, ss.transitioned_at desc
+      """,
+  )
+  abstract fun findAllPerRunStateByConnectionIdWithRecentJobsFilter(
+    connectionId: UUID,
+    recentJobsLimit: Int,
+  ): List<StreamStatus>
+
   @Query(
     """
            SELECT
@@ -179,7 +214,7 @@ abstract class StreamStatusesRepository :
      * Jooq holds onto the names of the columns in snake_case, so we have to convert to lower camelCase
      * for the JpaSpecificationExecutor to do predicate filtering.
      */
-    fun formatJooqColumnName(jooqColumn: TableField<*, *>): String = CaseFormat.LOWER_UNDERSCORE.to(CaseFormat.LOWER_CAMEL, jooqColumn.name)
+    fun formatJooqColumnName(jooqColumn: TableField<*, *>): String = jooqColumn.name.lowerUnderscoreToLowerCamel()
 
     fun <U> columnEquals(
       columnName: String,

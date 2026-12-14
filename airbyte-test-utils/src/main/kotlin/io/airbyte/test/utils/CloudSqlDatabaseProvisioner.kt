@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.test.utils
@@ -12,10 +12,9 @@ import com.google.api.services.sqladmin.model.Database
 import com.google.api.services.sqladmin.model.Operation
 import com.google.auth.http.HttpCredentialsAdapter
 import com.google.auth.oauth2.GoogleCredentials
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.apache.http.HttpStatus
-import java.io.IOException
 import java.util.concurrent.Callable
 
 /**
@@ -26,7 +25,7 @@ class CloudSqlDatabaseProvisioner {
   private val maxPollAttempts: Int
   private val maxApiCallAttempts: Int
 
-  @VisibleForTesting
+  @InternalForTesting
   internal constructor(sqlAdmin: SQLAdmin, maxPollAttempts: Int, maxApiCallAttempts: Int) {
     this.sqlAdmin = sqlAdmin
     this.maxPollAttempts = maxPollAttempts
@@ -48,7 +47,6 @@ class CloudSqlDatabaseProvisioner {
   }
 
   @Synchronized
-  @Throws(IOException::class, InterruptedException::class)
   fun createDatabase(
     projectId: String?,
     instanceId: String?,
@@ -65,7 +63,6 @@ class CloudSqlDatabaseProvisioner {
   }
 
   @Synchronized
-  @Throws(IOException::class, InterruptedException::class)
   fun deleteDatabase(
     projectId: String?,
     instanceId: String?,
@@ -81,8 +78,7 @@ class CloudSqlDatabaseProvisioner {
   /**
    * Database operations are asynchronous. This method polls the operation until it is done.
    */
-  @VisibleForTesting
-  @Throws(IOException::class, InterruptedException::class)
+  @InternalForTesting
   fun pollOperation(
     projectId: String?,
     operationName: String,
@@ -104,8 +100,7 @@ class CloudSqlDatabaseProvisioner {
    * If there's another operation already in progress in one same cloudsql instance then the api will
    * return a 409 error. This method will retry api calls that return a 409 error.
    */
-  @VisibleForTesting
-  @Throws(InterruptedException::class)
+  @InternalForTesting
   fun runWithRetry(callable: Callable<Operation>): Operation {
     var attempts = 0
     while (attempts < maxApiCallAttempts) {
@@ -115,7 +110,7 @@ class CloudSqlDatabaseProvisioner {
         if (e.statusCode == HttpStatus.SC_CONFLICT) {
           attempts++
           log.info { "Attempt $attempts failed with 409 error" }
-          log.info("Exception thrown by API: " + e.message)
+          log.info { "Exception thrown by API: " + e.message }
           Thread.sleep(1000)
         }
       } catch (e: Exception) {

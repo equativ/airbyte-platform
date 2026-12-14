@@ -1,4 +1,7 @@
-import { useCurrentWorkspaceOrUndefined, useListPermissions } from "core/api";
+// Deliberately a deep import: importing from the area/organization/utils barrel creates an import cycle (barrel → useScimSettingsAccess → core/utils/rbac → this file)
+import { useCurrentOrganizationId } from "area/organization/utils/useCurrentOrganizationId";
+import { useCurrentWorkspaceId } from "area/workspace/utils";
+import { useListPermissions } from "core/api";
 import { PermissionType } from "core/api/types/AirbyteClient";
 import { useCurrentUser } from "core/services/auth";
 import { assertNever } from "core/utils/asserts";
@@ -11,14 +14,15 @@ interface MetaOverride {
 }
 
 export const useGeneratedIntent = (intentName: Intent, metaOverride?: MetaOverride) => {
-  const workspace = useCurrentWorkspaceOrUndefined();
+  const currentOrganizationId = useCurrentOrganizationId();
+  const currentWorkspaceId = useCurrentWorkspaceId();
   const { userId } = useCurrentUser();
   const { permissions } = useListPermissions(userId);
   const intent = INTENTS[intentName];
 
   // If metaOverride is provided, use those values instead of workspace values
-  const organizationId = metaOverride?.organizationId || workspace?.organizationId;
-  const workspaceId = metaOverride?.workspaceId || workspace?.workspaceId;
+  const organizationId = metaOverride?.organizationId || currentOrganizationId;
+  const workspaceId = metaOverride?.workspaceId || currentWorkspaceId;
 
   // If we don't have either an organization ID or workspace ID, return false
   if (!organizationId && !workspaceId) {
@@ -37,6 +41,8 @@ export const useGeneratedIntent = (intentName: Intent, metaOverride?: MetaOverri
         case "workspace_owner":
         case "workspace_admin":
         case "workspace_editor":
+        case "workspace_source_editor":
+        case "workspace_destination_editor":
         case "workspace_runner":
         case "workspace_reader":
           return permission.permissionType === role && permission.workspaceId === workspaceId;

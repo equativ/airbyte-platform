@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.featureflag.tests
@@ -17,7 +17,7 @@ class TestFlagsSetter(
 ) {
   private val basePath = "/api/v1/feature-flags"
   private val httpClient = OkHttpClient().newBuilder().build()
-  private val urlPrefix = if (baseUrl.endsWith("/")) "${baseUrl.trimEnd('/')}$basePath" else "$baseUrl$basePath"
+  private val urlPrefix = "${baseUrl.removeSuffix("/")}$basePath"
 
   class FlagOverride<T>(
     private val flag: Flag<T>,
@@ -102,7 +102,7 @@ class TestFlagsSetter(
             .put(Jsons.serialize(requestFlag).toRequestBody("application/json".toMediaType()))
             .build(),
         ).execute()
-    assert(response.code == 200) { "Failed to update the feature flag ${requestFlag.key}, error: ${response.code}: ${response.body?.string()}" }
+    assert(response.code == 200) { "Failed to update the feature flag ${requestFlag.key}, error: ${response.code}: ${response.body.string()}" }
   }
 
   fun <T> getFlag(flag: Flag<T>): String? =
@@ -114,7 +114,7 @@ class TestFlagsSetter(
           .build(),
       ).execute()
       .body
-      ?.string()
+      .string()
 
   fun <T> evalFlag(
     flag: Flag<T>,
@@ -128,7 +128,7 @@ class TestFlagsSetter(
           .build(),
       ).execute()
       .body
-      ?.string()
+      .string()
 
   fun <T> setRule(
     flag: Flag<T>,
@@ -149,7 +149,7 @@ class TestFlagsSetter(
             .post(Jsons.serialize(requestRule).toRequestBody("application/json".toMediaType()))
             .build(),
         ).execute()
-    assert(response.code == 200) { "Failed to update the feature flag ${flag.key}, error: ${response.code}: ${response.body?.string()}" }
+    assert(response.code == 200) { "Failed to update the feature flag ${flag.key}, error: ${response.code}: ${response.body.string()}" }
   }
 
   fun <T> deleteRule(

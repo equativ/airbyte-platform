@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.hydration
@@ -13,9 +13,8 @@ import io.airbyte.api.client.model.generated.SecretStorageIdRequestBody
 import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.SecretsHelpers
 import io.airbyte.config.secrets.SecretsRepositoryReader
-import io.airbyte.config.secrets.persistence.RuntimeSecretPersistence
+import io.airbyte.config.secrets.persistence.RuntimeSecretPersistenceFactory
 import io.airbyte.config.secrets.persistence.SecretPersistence
-import io.airbyte.metrics.MetricClient
 import io.airbyte.workers.helper.toConfigModel
 import io.airbyte.workers.helper.toModel
 import java.io.IOException
@@ -29,16 +28,23 @@ class ConnectorSecretsHydrator(
   private val airbyteApiClient: AirbyteApiClient,
   private val useRuntimeSecretPersistence: Boolean,
   private val environmentSecretPersistence: SecretPersistence,
-  private val metricClient: MetricClient,
+  private val runtimeSecretPersistenceFactory: RuntimeSecretPersistenceFactory,
 ) {
-  private fun getPersistenceByStorageId(secretStorageId: UUID): SecretPersistence {
+  fun getPersistenceByStorageId(secretStorageId: UUID): SecretPersistence {
     val secretStorageRead = airbyteApiClient.secretStorageApi.getSecretStorage(SecretStorageIdRequestBody(secretStorageId))
     // TODO: Check if the secret storage on the environment actually corresponds to the secret storage we're requesting.
     // https://github.com/airbytehq/airbyte-internal-issues/issues/13689
     return if (secretStorageRead.isConfiguredFromEnvironment) {
       environmentSecretPersistence
     } else {
-      RuntimeSecretPersistence(secretStorageRead.toConfigModel(), metricClient)
+      runtimeSecretPersistenceFactory.create(secretStorageRead.toConfigModel())
+    }
+  }
+
+  // Closes a persistence that getPersistenceByStorageId built for one store. The environment one is shared, so it stays open.
+  fun release(persistence: SecretPersistence) {
+    if (persistence !== environmentSecretPersistence) {
+      (persistence as? AutoCloseable)?.close()
     }
   }
 
@@ -53,7 +59,7 @@ class ConnectorSecretsHydrator(
       throw RuntimeException(e)
     }
 
-    return RuntimeSecretPersistence(secretPersistenceConfig.toModel(), metricClient)
+    return runtimeSecretPersistenceFactory.create(secretPersistenceConfig.toModel())
   }
 
   private fun getPersistenceMap(

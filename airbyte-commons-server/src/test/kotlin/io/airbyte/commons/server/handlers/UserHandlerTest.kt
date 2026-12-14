@@ -1,35 +1,34 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ListWorkspacesInOrganizationRequestBody
-import io.airbyte.api.model.generated.OrganizationIdRequestBody
-import io.airbyte.api.model.generated.OrganizationUserRead
-import io.airbyte.api.model.generated.OrganizationUserReadList
-import io.airbyte.api.model.generated.PermissionRead
-import io.airbyte.api.model.generated.PermissionType
-import io.airbyte.api.model.generated.UserAuthIdRequestBody
-import io.airbyte.api.model.generated.UserGetOrCreateByAuthIdResponse
-import io.airbyte.api.model.generated.UserWithPermissionInfoRead
-import io.airbyte.api.model.generated.UserWithPermissionInfoReadList
-import io.airbyte.api.model.generated.WorkspaceCreateWithId
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
-import io.airbyte.api.model.generated.WorkspaceRead
-import io.airbyte.api.model.generated.WorkspaceReadList
-import io.airbyte.api.model.generated.WorkspaceUserAccessInfoRead
-import io.airbyte.api.model.generated.WorkspaceUserAccessInfoReadList
 import io.airbyte.api.problems.throwable.generated.SSORequiredProblem
 import io.airbyte.api.problems.throwable.generated.UserAlreadyExistsProblem
+import io.airbyte.api.server.generated.models.ListWorkspacesInOrganizationRequestBody
+import io.airbyte.api.server.generated.models.OrganizationIdRequestBody
+import io.airbyte.api.server.generated.models.OrganizationUserRead
+import io.airbyte.api.server.generated.models.OrganizationUserReadList
+import io.airbyte.api.server.generated.models.PermissionRead
+import io.airbyte.api.server.generated.models.PermissionType
+import io.airbyte.api.server.generated.models.UserAuthIdRequestBody
+import io.airbyte.api.server.generated.models.UserGetOrCreateByAuthIdResponse
+import io.airbyte.api.server.generated.models.UserWithPermissionInfoRead
+import io.airbyte.api.server.generated.models.UserWithPermissionInfoReadList
+import io.airbyte.api.server.generated.models.WorkspaceCreateWithId
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.api.server.generated.models.WorkspaceRead
+import io.airbyte.api.server.generated.models.WorkspaceReadList
+import io.airbyte.api.server.generated.models.WorkspaceUserAccessInfoRead
+import io.airbyte.api.server.generated.models.WorkspaceUserAccessInfoReadList
 import io.airbyte.commons.DEFAULT_USER_ID
 import io.airbyte.commons.auth.config.InitialUserConfig
 import io.airbyte.commons.auth.support.JwtUserAuthenticationResolver
+import io.airbyte.commons.entitlements.models.EntitlementResult
+import io.airbyte.commons.entitlements.models.RbacRolesEntitlement
 import io.airbyte.commons.enums.convertTo
-import io.airbyte.commons.server.handlers.OrganizationsHandler
-import io.airbyte.commons.server.handlers.PermissionHandler
-import io.airbyte.commons.server.handlers.ResourceBootstrapHandler
-import io.airbyte.commons.server.handlers.WorkspacesHandler
+import io.airbyte.commons.server.errors.OperationNotAllowedException
 import io.airbyte.config.Application
 import io.airbyte.config.AuthProvider
 import io.airbyte.config.AuthUser
@@ -43,20 +42,32 @@ import io.airbyte.config.UserPermission
 import io.airbyte.config.WorkspaceUserAccessInfo
 import io.airbyte.config.helpers.AuthenticatedUserConverter
 import io.airbyte.config.helpers.AuthenticatedUserConverter.toUser
-import io.airbyte.config.persistence.ConfigNotFoundException
-import io.airbyte.config.persistence.OrganizationPersistence
 import io.airbyte.config.persistence.UserPersistence
 import io.airbyte.data.services.ApplicationService
 import io.airbyte.data.services.ExternalUserService
 import io.airbyte.data.services.OrganizationEmailDomainService
-import io.airbyte.data.services.PermissionRedundantException
+import io.airbyte.data.services.OrganizationService
+import io.airbyte.data.services.SsoConfigService
+import io.airbyte.domain.models.OrganizationId
+import io.airbyte.domain.services.scim.ScimFirstLoginAttachmentResult
+import io.airbyte.domain.services.scim.ScimFirstLoginService
+import io.airbyte.domain.services.sso.SsoRbacEntitlementChecker
+import io.airbyte.featureflag.BypassSsoDomainValidationEnforcement
+import io.airbyte.featureflag.ConfigurableSsoDefaultRole
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.RestrictLoginsForSSODomains
 import io.airbyte.featureflag.TestClient
-import io.airbyte.validation.json.JsonValidationException
+import io.micronaut.transaction.TransactionCallback
+import io.micronaut.transaction.TransactionDefinition
+import io.micronaut.transaction.TransactionOperations
+import io.micronaut.transaction.TransactionStatus
+import io.mockk.Called
+import io.mockk.Runs
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
-import jakarta.validation.Valid
+import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
@@ -69,19 +80,14 @@ import org.junit.jupiter.params.provider.ArgumentsSource
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
-import org.mockito.InOrder
-import org.mockito.Mockito
-import org.mockito.kotlin.any
-import org.mockito.kotlin.argThat
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.whenever
-import java.io.IOException
-import java.util.Arrays
+import org.junit.jupiter.params.provider.NullSource
+import org.junit.jupiter.params.provider.ValueSource
+import java.sql.Connection
 import java.util.Optional
 import java.util.UUID
 import java.util.function.Supplier
 import java.util.stream.Stream
+import io.airbyte.featureflag.Organization as FeatureFlagOrganization
 
 class UserHandlerTest {
   private lateinit var uuidSupplier: Supplier<UUID>
@@ -90,7 +96,8 @@ class UserHandlerTest {
 
   lateinit var permissionHandler: PermissionHandler
   lateinit var workspacesHandler: WorkspacesHandler
-  lateinit var organizationPersistence: OrganizationPersistence
+  lateinit var organizationService: OrganizationService
+  lateinit var ssoConfigService: SsoConfigService
   lateinit var organizationEmailDomainService: OrganizationEmailDomainService
   lateinit var organizationsHandler: OrganizationsHandler
   lateinit var jwtUserAuthenticationResolver: JwtUserAuthenticationResolver
@@ -98,6 +105,29 @@ class UserHandlerTest {
   lateinit var externalUserService: ExternalUserService
   lateinit var applicationService: ApplicationService
   lateinit var featureFlagClient: FeatureFlagClient
+  lateinit var ssoRbacEntitlementChecker: SsoRbacEntitlementChecker
+  lateinit var scimFirstLoginService: ScimFirstLoginService
+  private var transactionCallbackActive = false
+  private val transactionOperations =
+    object : TransactionOperations<Connection> {
+      override fun getConnection(): Connection = mockk()
+
+      override fun hasConnection(): Boolean = false
+
+      override fun findTransactionStatus(): Optional<out TransactionStatus<*>> = Optional.empty()
+
+      override fun <R> execute(
+        definition: TransactionDefinition,
+        callback: TransactionCallback<Connection, R>,
+      ): R {
+        transactionCallbackActive = true
+        return try {
+          callback.call(mockk())
+        } finally {
+          transactionCallbackActive = false
+        }
+      }
+    }
 
   private val user: AuthenticatedUser =
     AuthenticatedUser()
@@ -111,28 +141,75 @@ class UserHandlerTest {
 
   @BeforeEach
   fun setUp() {
-    userPersistence = mock()
-    permissionHandler = mock()
-    workspacesHandler = mock()
-    organizationPersistence = mock()
-    organizationEmailDomainService = mock()
-    organizationsHandler = mock()
-    uuidSupplier = mock()
-    jwtUserAuthenticationResolver = mock()
+    userPersistence = mockk()
+    permissionHandler = mockk()
+    workspacesHandler = mockk()
+    organizationService = mockk()
+    ssoConfigService = mockk()
+    organizationEmailDomainService = mockk()
+    organizationsHandler = mockk()
+    uuidSupplier = mockk()
+    jwtUserAuthenticationResolver = mockk()
     initialUserConfig = mockk(relaxed = true)
-    resourceBootstrapHandler = mock()
-    externalUserService = mock()
-    applicationService = mock()
-    featureFlagClient = mock<TestClient>()
+    resourceBootstrapHandler = mockk()
+    externalUserService = mockk()
+    applicationService = mockk()
+    featureFlagClient = mockk<TestClient>()
+    ssoRbacEntitlementChecker = mockk()
+    scimFirstLoginService = mockk()
 
-    whenever(featureFlagClient.boolVariation(eq(RestrictLoginsForSSODomains), any()))
-      .thenReturn(true)
+    every { featureFlagClient.boolVariation(any(), any()) } returns false
+    every { jwtUserAuthenticationResolver.resolveRealm() } returns null
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns null
+    every { organizationEmailDomainService.findByEmailDomain(any()) } returns emptyList()
+    every { organizationService.getOrganizationBySsoConfigRealm(any()) } returns Optional.empty()
+    every { ssoConfigService.getSsoConfig(any()) } returns null
+    every { scimFirstLoginService.isScimManagedUser(any()) } returns false
+    every { userPersistence.getUser(any()) } returns Optional.empty()
+    every { userPersistence.getUserByAuthId(any()) } returns Optional.empty()
+    every { userPersistence.getUserByEmail(any()) } returns Optional.empty()
+    every { userPersistence.listAuthUsersForUser(any()) } returns emptyList()
+    every { applicationService.deletesApplicationsTransactionally() } returns false
+    every { userPersistence.writeUser(any<User>()) } just Runs
+    every { userPersistence.writeAuthenticatedUser(any<AuthenticatedUser>()) } just Runs
+    every { permissionHandler.createPermission(any()) } returns Permission()
+    every { permissionHandler.grantInstanceAdmin(any()) } just Runs
+    every { permissionHandler.listPermissionsForUser(any()) } returns emptyList()
+    every { externalUserService.deleteUserByExternalId(any(), any()) } just Runs
+    every { externalUserService.deleteUserByEmailOnOtherRealms(any(), any()) } just Runs
+    every { applicationService.listApplicationsByUser(any()) } returns emptyList()
+    every { applicationService.deleteApplication(any(), any()) } returns Application()
+    every { featureFlagClient.boolVariation(RestrictLoginsForSSODomains, any()) } returns true
+    // ConfigurableSsoDefaultRole defaults ON in tests so existing assertions exercise the configured
+    // role; prod default is OFF (dark launch). Flag-off behavior is covered explicitly below.
+    every { featureFlagClient.boolVariation(ConfigurableSsoDefaultRole, any()) } returns true
+    every { ssoRbacEntitlementChecker.check(any()) } returns EntitlementResult(RbacRolesEntitlement.featureId, true)
+    every { featureFlagClient.boolVariation(BypassSsoDomainValidationEnforcement, any()) } returns true
+
+    // SEC-14: Most tests use an org without claimed domains and the bypass enabled above, preserving
+    // their pre-enforcement behavior. Domain-enforcement tests override both inputs explicitly.
+    every { organizationEmailDomainService.findByOrganizationId(any()) } returns emptyList()
+    every {
+      scimFirstLoginService.attachIfPreProvisioned(
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+      )
+    } returns ScimFirstLoginAttachmentResult.NoMatch
+    every { userPersistence.createAuthenticatedUserIfNoScimMapping(any()) } returns true
+    every { userPersistence.writeAuthUser(any(), any(), any()) } returns true
+    every { userPersistence.replaceAuthUserForUserId(any(), any(), any()) } returns true
+    every { userPersistence.enableAgenticUser(any(), any()) } answers { secondArg() }
 
     userHandler =
       UserHandler(
         userPersistence,
         externalUserService,
-        organizationPersistence,
+        organizationService,
+        ssoConfigService,
         organizationEmailDomainService,
         Optional.of(applicationService),
         permissionHandler,
@@ -142,11 +219,291 @@ class UserHandlerTest {
         Optional.of(initialUserConfig),
         resourceBootstrapHandler,
         featureFlagClient,
+        ssoRbacEntitlementChecker,
+        scimFirstLoginService,
+        transactionOperations,
       )
   }
 
   @Test
-  @Throws(Exception::class)
+  fun `verified current SCIM mapping attaches login to the mapped User without bootstrap side effects`() {
+    val authUserId = "first-login-auth-user"
+    val mappedUserId = UUID.randomUUID()
+    val currentMappingEmail = "current-mapping@example.com"
+    val staleGlobalEmail = "stale-global@example.com"
+    val incomingUser =
+      AuthenticatedUser()
+        .withEmail(currentMappingEmail)
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    val attachedUser =
+      AuthenticatedUser()
+        .withUserId(mappedUserId)
+        .withEmail(staleGlobalEmail)
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns currentMappingEmail
+    every { userPersistence.getUserByAuthId(authUserId) } returnsMany listOf(Optional.empty(), Optional.of(attachedUser))
+    every {
+      scimFirstLoginService.attachIfPreProvisioned(
+        currentMappingEmail,
+        currentMappingEmail,
+        authUserId,
+        AuthProvider.KEYCLOAK,
+        null,
+      )
+    } returns ScimFirstLoginAttachmentResult.Attached(mappedUserId)
+
+    val result = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = authUserId))
+
+    Assertions.assertEquals(false, result.newUserCreated)
+    Assertions.assertEquals(mappedUserId, result.userRead.userId)
+    Assertions.assertEquals(staleGlobalEmail, result.userRead.email)
+    verify(exactly = 0) { userPersistence.getUserByEmail(any()) }
+    verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+    verify(exactly = 0) { userPersistence.replaceAuthUserForUserId(any(), any(), any()) }
+    verify { resourceBootstrapHandler wasNot Called }
+  }
+
+  @Test
+  fun `new SCIM attachment upgrades the mapped User when agentic login is requested`() {
+    val authUserId = "agentic-first-login-auth-user"
+    val mappedUserId = UUID.randomUUID()
+    val email = "agentic-mapped@example.com"
+    val incomingUser =
+      AuthenticatedUser()
+        .withEmail(email)
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    val attachedUser =
+      AuthenticatedUser()
+        .withUserId(mappedUserId)
+        .withEmail("stale-global@example.com")
+        .withName("Mapped User")
+        .withStatus(User.Status.INVITED)
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns email
+    every { userPersistence.getUserByAuthId(authUserId) } returnsMany listOf(Optional.empty(), Optional.of(attachedUser))
+    every {
+      scimFirstLoginService.attachIfPreProvisioned(
+        email,
+        email,
+        authUserId,
+        AuthProvider.KEYCLOAK,
+        null,
+      )
+    } returns ScimFirstLoginAttachmentResult.Attached(mappedUserId)
+
+    val result =
+      userHandler.getOrCreateUserByAuthId(
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = true),
+      )
+
+    Assertions.assertEquals(false, result.newUserCreated)
+    Assertions.assertEquals(mappedUserId, result.userRead.userId)
+    Assertions.assertNotNull(result.userRead.agenticEnabledAt)
+    verify(exactly = 1) { userPersistence.enableAgenticUser(mappedUserId, result.userRead.agenticEnabledAt!!) }
+    verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+    verify(exactly = 0) { userPersistence.getUserByEmail(any()) }
+    verify {
+      permissionHandler wasNot Called
+      workspacesHandler wasNot Called
+      resourceBootstrapHandler wasNot Called
+    }
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(booleans = [false])
+  fun `new SCIM attachment preserves non-agentic mapped User without bootstrap side effects`(isAgenticUser: Boolean?) {
+    val authUserId = "non-agentic-first-login-auth-user"
+    val mappedUserId = UUID.randomUUID()
+    val email = "non-agentic-mapped@example.com"
+    val incomingUser =
+      AuthenticatedUser()
+        .withEmail(email)
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    val attachedUser =
+      AuthenticatedUser()
+        .withUserId(mappedUserId)
+        .withEmail("stale-global@example.com")
+        .withName("Mapped User")
+        .withStatus(User.Status.INVITED)
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns email
+    every { userPersistence.getUserByAuthId(authUserId) } returnsMany listOf(Optional.empty(), Optional.of(attachedUser))
+    every {
+      scimFirstLoginService.attachIfPreProvisioned(
+        email,
+        email,
+        authUserId,
+        AuthProvider.KEYCLOAK,
+        null,
+      )
+    } returns ScimFirstLoginAttachmentResult.Attached(mappedUserId)
+    val request = UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = isAgenticUser)
+
+    val result = userHandler.getOrCreateUserByAuthId(request)
+
+    Assertions.assertEquals(false, result.newUserCreated)
+    Assertions.assertEquals(mappedUserId, result.userRead.userId)
+    Assertions.assertEquals(io.airbyte.api.server.generated.models.UserStatus.INVITED, result.userRead.status)
+    Assertions.assertNull(result.userRead.agenticEnabledAt)
+    verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+    verify(exactly = 0) { userPersistence.getUserByEmail(any()) }
+    verify {
+      permissionHandler wasNot Called
+      workspacesHandler wasNot Called
+      resourceBootstrapHandler wasNot Called
+    }
+  }
+
+  @Test
+  fun `agentic upgrade for an already linked identity bypasses SCIM and broad persistence`() {
+    val authUserId = "existing-mapped-auth-user"
+    val mappedUserId = UUID.randomUUID()
+    val persistedAgenticEnabledAt = java.time.OffsetDateTime.parse("2026-07-29T12:00:00Z")
+    val email = "mapped-existing@example.com"
+    val incomingUser =
+      AuthenticatedUser()
+        .withEmail(email)
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    val existingUser =
+      AuthenticatedUser()
+        .withUserId(mappedUserId)
+        .withEmail("stale-global@example.com")
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns email
+    every { userPersistence.getUserByAuthId(authUserId) } returns Optional.of(existingUser)
+    every { userPersistence.enableAgenticUser(mappedUserId, any()) } returns persistedAgenticEnabledAt
+
+    val result =
+      userHandler.getOrCreateUserByAuthId(
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = true),
+      )
+
+    Assertions.assertEquals(false, result.newUserCreated)
+    Assertions.assertEquals(mappedUserId, result.userRead.userId)
+    Assertions.assertEquals(persistedAgenticEnabledAt, result.userRead.agenticEnabledAt)
+    verify { scimFirstLoginService wasNot Called }
+    verify(exactly = 0) { userPersistence.getUserByEmail(any()) }
+    verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+    verify(exactly = 1) { userPersistence.enableAgenticUser(mappedUserId, any()) }
+    verify(exactly = 0) { userPersistence.replaceAuthUserForUserId(any(), any(), any()) }
+  }
+
+  @Test
+  fun `matching SCIM mapping with unverified email fails before duplicate User creation`() {
+    val authUserId = "unverified-first-login"
+    val email = "mapped@example.com"
+    val incomingUser =
+      AuthenticatedUser()
+        .withEmail(email)
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns null
+    every { userPersistence.getUserByAuthId(authUserId) } returns Optional.empty()
+    every {
+      scimFirstLoginService.attachIfPreProvisioned(
+        email,
+        null,
+        authUserId,
+        AuthProvider.KEYCLOAK,
+        null,
+      )
+    } returns ScimFirstLoginAttachmentResult.EmailNotVerified
+
+    Assertions.assertThrows(UserAlreadyExistsProblem::class.java) {
+      userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = authUserId))
+    }
+
+    verify(exactly = 0) { userPersistence.getUserByEmail(any()) }
+    verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+    verify(exactly = 0) { userPersistence.replaceAuthUserForUserId(any(), any(), any()) }
+  }
+
+  @Test
+  fun `ambiguous raw-subject ownership remains on the fail-closed attachment path`() {
+    val authUserId = "ambiguous-first-login"
+    val email = "ambiguous@example.com"
+    val incomingUser =
+      AuthenticatedUser()
+        .withEmail(email)
+        .withName("Ambiguous User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns email
+    every { userPersistence.getUserByAuthId(authUserId) } returns Optional.empty()
+    every {
+      scimFirstLoginService.attachIfPreProvisioned(
+        email,
+        email,
+        authUserId,
+        AuthProvider.KEYCLOAK,
+        null,
+      )
+    } returns ScimFirstLoginAttachmentResult.AmbiguousIdentity
+
+    Assertions.assertThrows(UserAlreadyExistsProblem::class.java) {
+      userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = authUserId))
+    }
+
+    verify(exactly = 0) { userPersistence.getUserByEmail(any()) }
+    verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+    verify(exactly = 0) { userPersistence.replaceAuthUserForUserId(any(), any(), any()) }
+  }
+
+  @Test
+  fun `conflicting SCIM first-login resolution fails without normal login writes`() {
+    val authUserId = "conflicting-first-login"
+    val email = "mapped@example.com"
+    val incomingUser =
+      AuthenticatedUser()
+        .withEmail(email)
+        .withName("Mapped User")
+        .withAuthUserId(authUserId)
+        .withAuthProvider(AuthProvider.KEYCLOAK)
+    every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+    every { jwtUserAuthenticationResolver.resolveVerifiedEmail() } returns email
+    every { userPersistence.getUserByAuthId(authUserId) } returns Optional.empty()
+    every {
+      scimFirstLoginService.attachIfPreProvisioned(
+        email,
+        email,
+        authUserId,
+        AuthProvider.KEYCLOAK,
+        null,
+      )
+    } returns ScimFirstLoginAttachmentResult.Conflict
+
+    Assertions.assertThrows(UserAlreadyExistsProblem::class.java) {
+      userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = authUserId))
+    }
+
+    verify(exactly = 0) { userPersistence.getUserByEmail(any()) }
+    verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+    verify(exactly = 0) { userPersistence.replaceAuthUserForUserId(any(), any(), any()) }
+  }
+
+  @Test
   fun testListUsersInOrg() {
     val organizationId = UUID.randomUUID()
     val userID = UUID.randomUUID()
@@ -162,59 +519,59 @@ class UserHandlerTest {
         .withUser(User().withName(USER_NAME).withUserId(userID).withEmail(USER_EMAIL))
         .withPermission(Permission().withPermissionId(permission1Id).withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN))
 
-    whenever(permissionHandler.listUsersInOrganization(organizationId))
-      .thenReturn(listOf<UserPermission>(defaultUserPermission, realUserPermission))
+    every { permissionHandler.listUsersInOrganization(organizationId) } returns listOf<UserPermission>(defaultUserPermission, realUserPermission)
 
     // no default user present
     val expectedListResult =
-      OrganizationUserReadList().users(
-        listOf<@Valid OrganizationUserRead?>(
-          OrganizationUserRead()
-            .name(USER_NAME)
-            .userId(userID)
-            .email(USER_EMAIL)
-            .organizationId(organizationId)
-            .permissionId(permission1Id)
-            .permissionType(PermissionType.ORGANIZATION_ADMIN),
-        ),
+      OrganizationUserReadList(
+        users =
+          listOf<OrganizationUserRead>(
+            OrganizationUserRead(
+              name = USER_NAME,
+              userId = userID,
+              email = USER_EMAIL,
+              organizationId = organizationId,
+              permissionId = permission1Id,
+              permissionType = PermissionType.ORGANIZATION_ADMIN,
+            ),
+          ),
       )
 
-    val result = userHandler.listUsersInOrganization(OrganizationIdRequestBody().organizationId(organizationId))
+    val result = userHandler.listUsersInOrganization(OrganizationIdRequestBody(organizationId = organizationId))
     Assertions.assertEquals(expectedListResult, result)
   }
 
   @Test
-  @Throws(Exception::class)
   fun testListInstanceAdminUser() {
-    whenever(permissionHandler.listInstanceAdminUsers()).thenReturn(
+    every { permissionHandler.listInstanceAdminUsers() } returns
       listOf<UserPermission>(
         UserPermission()
           .withUser(
             User().withName(USER_NAME).withUserId(userId).withEmail(USER_EMAIL),
           ).withPermission(Permission().withPermissionId(permission1Id).withPermissionType(Permission.PermissionType.INSTANCE_ADMIN)),
-      ),
-    )
+      )
 
     val result = userHandler.listInstanceAdminUsers()
 
     val expectedResult =
-      UserWithPermissionInfoReadList().users(
-        listOf<@Valid UserWithPermissionInfoRead?>(
-          UserWithPermissionInfoRead()
-            .name(USER_NAME)
-            .userId(userId)
-            .email(USER_EMAIL)
-            .permissionId(permission1Id),
-        ),
+      UserWithPermissionInfoReadList(
+        users =
+          listOf<UserWithPermissionInfoRead>(
+            UserWithPermissionInfoRead(
+              name = USER_NAME,
+              userId = userId,
+              email = USER_EMAIL,
+              permissionId = permission1Id,
+            ),
+          ),
       )
     Assertions.assertEquals(expectedResult, result)
   }
 
   @Test
-  @Throws(Exception::class)
   fun testListAccessInfoByWorkspaceId() {
     val workspaceId = UUID.randomUUID()
-    whenever(userPersistence.listWorkspaceUserAccessInfo(workspaceId)).thenReturn(
+    every { userPersistence.listWorkspaceUserAccessInfo(workspaceId) } returns
       listOf<WorkspaceUserAccessInfo>(
         WorkspaceUserAccessInfo()
           .withUserId(DEFAULT_USER_ID), // expect the default user to be filtered out.
@@ -230,27 +587,28 @@ class UserHandlerTest {
               .withUserId(userId)
               .withWorkspaceId(workspaceId),
           ),
-      ),
-    )
+      )
 
-    val result = userHandler.listAccessInfoByWorkspaceId(WorkspaceIdRequestBody().workspaceId(workspaceId))
+    val result = userHandler.listAccessInfoByWorkspaceId(WorkspaceIdRequestBody(workspaceId = workspaceId))
 
     val expected =
-      WorkspaceUserAccessInfoReadList().usersWithAccess(
-        listOf<@Valid WorkspaceUserAccessInfoRead?>(
-          WorkspaceUserAccessInfoRead()
-            .userId(userId)
-            .userName(USER_NAME)
-            .userEmail(USER_EMAIL)
-            .workspaceId(workspaceId)
-            .workspacePermission(
-              PermissionRead()
-                .permissionId(permission1Id)
-                .permissionType(PermissionType.WORKSPACE_ADMIN)
-                .userId(userId)
-                .workspaceId(workspaceId),
+      WorkspaceUserAccessInfoReadList(
+        usersWithAccess =
+          listOf<WorkspaceUserAccessInfoRead>(
+            WorkspaceUserAccessInfoRead(
+              userId = userId,
+              userName = USER_NAME,
+              userEmail = USER_EMAIL,
+              workspaceId = workspaceId,
+              workspacePermission =
+                PermissionRead(
+                  permissionId = permission1Id,
+                  permissionType = PermissionType.WORKSPACE_ADMIN,
+                  userId = userId,
+                  workspaceId = workspaceId,
+                ),
             ),
-        ),
+          ),
       )
 
     Assertions.assertEquals(expected, result)
@@ -258,29 +616,283 @@ class UserHandlerTest {
 
   @Nested
   internal inner class GetOrCreateUserByAuthIdTest {
+    @Test
+    fun testAgenticFeaturesEnabledDuringUserCreation() {
+      val authUserId = "test-auth-user-id"
+      val newUserId = UUID.randomUUID()
+
+      val jwtUser =
+        AuthenticatedUser()
+          .withEmail("agentic@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns jwtUser
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.empty()
+      every { uuidSupplier.get() } returns newUserId
+
+      val createdUser =
+        User()
+          .withUserId(newUserId)
+          .withEmail("agentic@test.com")
+          .withAgenticEnabledAt(java.time.OffsetDateTime.now())
+      every { userPersistence.getUser(newUserId) } returns Optional.of(createdUser)
+
+      val defaultWorkspace = testWorkspaceRead(UUID.randomUUID())
+      every { resourceBootstrapHandler.bootStrapWorkspaceForCurrentUser(any()) } returns defaultWorkspace
+
+      val requestBody =
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = true)
+
+      userHandler.getOrCreateUserByAuthId(requestBody)
+
+      // Verify that the user was written with agenticEnabledAt set to a timestamp
+      verify(exactly = 1) {
+        userPersistence.createAuthenticatedUserIfNoScimMapping(
+          match { user: AuthenticatedUser? ->
+            user!!.agenticEnabledAt != null
+          },
+        )
+      }
+    }
+
+    @Test
+    fun testNewUserWithoutAgenticFlagCreatesNonAgenticUser() {
+      val authUserId = "test-auth-user-id"
+      val newUserId = UUID.randomUUID()
+
+      val jwtUser =
+        AuthenticatedUser()
+          .withEmail("nonagentic@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns jwtUser
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.empty()
+      every { uuidSupplier.get() } returns newUserId
+
+      val createdUser =
+        User()
+          .withUserId(newUserId)
+          .withEmail("nonagentic@test.com")
+          .withAgenticEnabledAt(null)
+      every { userPersistence.getUser(newUserId) } returns Optional.of(createdUser)
+
+      val defaultWorkspace = testWorkspaceRead(UUID.randomUUID())
+      every { resourceBootstrapHandler.bootStrapWorkspaceForCurrentUser(any()) } returns defaultWorkspace
+
+      val requestBody =
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = false)
+
+      userHandler.getOrCreateUserByAuthId(requestBody)
+
+      // Verify that the user was written with agenticEnabledAt = null
+      verify(exactly = 1) {
+        userPersistence.createAuthenticatedUserIfNoScimMapping(
+          match { user: AuthenticatedUser? ->
+            user!!.agenticEnabledAt == null
+          },
+        )
+      }
+    }
+
+    @Test
+    fun testExistingNonAgenticUserUpgradedWhenFlagIsTrue() {
+      val authUserId = "test-auth-user-id"
+      val userId = UUID.randomUUID()
+      val originalTimestamp = java.time.OffsetDateTime.now()
+
+      val jwtUser =
+        AuthenticatedUser()
+          .withEmail("upgrade@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+
+      val existingNonAgenticUser =
+        AuthenticatedUser()
+          .withUserId(userId)
+          .withEmail("upgrade@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+          .withAgenticEnabledAt(null) // Non-agentic user
+
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns jwtUser
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.of(existingNonAgenticUser)
+
+      val requestBody =
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = true) // Request to upgrade
+
+      val response = userHandler.getOrCreateUserByAuthId(requestBody)
+
+      verify(exactly = 1) { userPersistence.enableAgenticUser(userId, response.userRead.agenticEnabledAt!!) }
+      verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+
+      // Verify response indicates existing user (not new)
+      Assertions.assertEquals(false, response.newUserCreated)
+    }
+
+    @Test
+    fun testExistingNonAgenticUserStaysNonAgenticWhenFlagIsFalse() {
+      val authUserId = "test-auth-user-id"
+      val userId = UUID.randomUUID()
+
+      val jwtUser =
+        AuthenticatedUser()
+          .withEmail("stay@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+
+      val existingNonAgenticUser =
+        AuthenticatedUser()
+          .withUserId(userId)
+          .withEmail("stay@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+          .withAgenticEnabledAt(null)
+
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns jwtUser
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.of(existingNonAgenticUser)
+
+      val requestBody =
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = false)
+
+      val response = userHandler.getOrCreateUserByAuthId(requestBody)
+
+      // Verify that writeAuthenticatedUser was NOT called (no upgrade)
+      verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+
+      // Verify user returned is non-agentic
+      Assertions.assertNull(response.userRead.agenticEnabledAt)
+    }
+
+    @Test
+    fun testExistingAgenticUserPreservesTimestampWhenFlagIsTrue() {
+      val authUserId = "test-auth-user-id"
+      val userId = UUID.randomUUID()
+      val originalTimestamp = java.time.OffsetDateTime.of(2024, 1, 15, 10, 0, 0, 0, java.time.ZoneOffset.UTC)
+
+      val jwtUser =
+        AuthenticatedUser()
+          .withEmail("preserve@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+
+      val existingAgenticUser =
+        AuthenticatedUser()
+          .withUserId(userId)
+          .withEmail("preserve@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+          .withAgenticEnabledAt(originalTimestamp) // Already agentic
+
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns jwtUser
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.of(existingAgenticUser)
+
+      val requestBody =
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = true)
+
+      val response = userHandler.getOrCreateUserByAuthId(requestBody)
+
+      // Verify that writeAuthenticatedUser was NOT called (timestamp immutable)
+      verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+
+      // Verify original timestamp preserved
+      Assertions.assertEquals(originalTimestamp, response.userRead.agenticEnabledAt)
+    }
+
+    @Test
+    fun testExistingAgenticUserCannotBeDowngraded() {
+      val authUserId = "test-auth-user-id"
+      val userId = UUID.randomUUID()
+      val originalTimestamp = java.time.OffsetDateTime.of(2024, 1, 15, 10, 0, 0, 0, java.time.ZoneOffset.UTC)
+
+      val jwtUser =
+        AuthenticatedUser()
+          .withEmail("nodowngrade@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+
+      val existingAgenticUser =
+        AuthenticatedUser()
+          .withUserId(userId)
+          .withEmail("nodowngrade@test.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+          .withAgenticEnabledAt(originalTimestamp)
+
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns jwtUser
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.of(existingAgenticUser)
+
+      val requestBody =
+        UserAuthIdRequestBody(authUserId = authUserId, isAgenticUser = false) // Attempt to downgrade
+
+      val response = userHandler.getOrCreateUserByAuthId(requestBody)
+
+      // Verify that writeAuthenticatedUser was NOT called (cannot downgrade)
+      verify(exactly = 0) { userPersistence.writeAuthenticatedUser(any()) }
+
+      // Verify timestamp still present (downgrade rejected)
+      Assertions.assertEquals(originalTimestamp, response.userRead.agenticEnabledAt)
+    }
+
     @ParameterizedTest
     @EnumSource(AuthProvider::class)
-    @Throws(Exception::class)
     fun authIdExists(authProvider: AuthProvider) {
       // set the auth provider for the existing user to match the test case
-      user.setAuthProvider(authProvider)
+      user.authProvider = authProvider
 
       // authUserId is for the existing user
-      val authUserId = user.getAuthUserId()
+      val authUserId = user.authUserId
       val apiAuthProvider =
-        authProvider.convertTo<io.airbyte.api.model.generated.AuthProvider>()
+        authProvider.convertTo<io.airbyte.api.server.generated.models.AuthProvider>()
 
-      whenever(jwtUserAuthenticationResolver.resolveUser(authUserId)).thenReturn(user)
-      whenever(userPersistence.getUserByAuthId(authUserId))
-        .thenReturn(Optional.of<AuthenticatedUser>(user))
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns user
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.of<AuthenticatedUser>(user)
 
-      val response = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody().authUserId(authUserId))
-      val userRead = response.getUserRead()
+      val response = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = authUserId))
+      val userRead = response.userRead
 
-      Assertions.assertEquals(userRead.getUserId(), userId)
-      Assertions.assertEquals(userRead.getEmail(), USER_EMAIL)
-      Assertions.assertEquals(response.getAuthUserId(), authUserId)
-      Assertions.assertEquals(response.getAuthProvider(), apiAuthProvider)
+      Assertions.assertEquals(userRead.userId, userId)
+      Assertions.assertEquals(userRead.email, USER_EMAIL)
+      Assertions.assertEquals(response.authUserId, authUserId)
+      Assertions.assertEquals(response.authProvider, apiAuthProvider)
+    }
+
+    @Test
+    fun `existing identity resolves previous Keycloak users after the initial transaction`() {
+      val authUserId = "current-auth-user"
+      val previousAuthUserId = "previous-auth-user"
+      val existingUserId = UUID.randomUUID()
+      val incomingUser =
+        AuthenticatedUser()
+          .withUserId(existingUserId)
+          .withEmail("existing@example.com")
+          .withAuthUserId(authUserId)
+          .withAuthProvider(AuthProvider.KEYCLOAK)
+      val authUsers =
+        listOf(
+          AuthUser()
+            .withUserId(existingUserId)
+            .withAuthUserId(authUserId)
+            .withAuthProvider(AuthProvider.KEYCLOAK),
+          AuthUser()
+            .withUserId(existingUserId)
+            .withAuthUserId(previousAuthUserId)
+            .withAuthProvider(AuthProvider.KEYCLOAK),
+        )
+      every { jwtUserAuthenticationResolver.resolveUser(authUserId) } returns incomingUser
+      every { userPersistence.getUserByAuthId(authUserId) } returns Optional.of(incomingUser)
+      every { userPersistence.listAuthUsersForUser(existingUserId) } returns authUsers
+      every { externalUserService.getRealmByAuthUserId(previousAuthUserId) } answers {
+        Assertions.assertFalse(transactionCallbackActive)
+        null
+      }
+
+      val response = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = authUserId))
+
+      Assertions.assertEquals(false, response.newUserCreated)
+      Assertions.assertEquals(existingUserId, response.userRead.userId)
+      verify(exactly = 1) { userPersistence.replaceAuthUserForUserId(existingUserId, authUserId, AuthProvider.KEYCLOAK) }
     }
 
     @Nested
@@ -294,40 +906,41 @@ class UserHandlerTest {
         existingUser = User().withUserId(existingUserId).withEmail(email)
       }
 
+      // the user persisted for the incoming JWT; unlike the JWT user it has a user id
+      private fun persistedJwtUser(): AuthenticatedUser =
+        AuthenticatedUser()
+          .withUserId(existingUserId)
+          .withEmail(jwtUser!!.email)
+          .withAuthUserId(jwtUser!!.authUserId)
+          .withAuthProvider(jwtUser!!.authProvider)
+
       @ParameterizedTest
       @CsvSource("true", "false")
-      @Throws(Exception::class)
       fun testNonSSOSignInEmailExistsThrowsError(isExistingUserSSO: Boolean) {
-        whenever(jwtUserAuthenticationResolver.resolveUser(newAuthUserId)).thenReturn(jwtUser)
-        whenever(userPersistence.getUserByAuthId(newAuthUserId))
-          .thenReturn(Optional.empty<AuthenticatedUser>())
-        whenever(userPersistence.getUserByEmail(email)).thenReturn(Optional.of<User>(existingUser!!))
-        whenever(userPersistence.listAuthUsersForUser(existingUserId))
-          .thenReturn(listOf<AuthUser>(AuthUser().withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK)))
-        whenever(externalUserService.getRealmByAuthUserId(existingAuthUserId)).thenReturn(realm)
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.empty<AuthenticatedUser>()
+        every { userPersistence.getUserByEmail(email) } returns Optional.of<User>(existingUser!!)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returns
+          listOf<AuthUser>(AuthUser().withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK))
+        every { externalUserService.getRealmByAuthUserId(existingAuthUserId) } returns realm
 
         if (isExistingUserSSO) {
-          whenever(organizationPersistence.getSsoConfigByRealmName(realm)).thenReturn(
-            Optional.of<SsoConfig>(
-              SsoConfig(),
-            ),
-          )
+          every { ssoConfigService.getSsoConfigByRealmName(realm) } returns SsoConfig()
         }
 
         Assertions.assertThrows(
           UserAlreadyExistsProblem::class.java,
-        ) { userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody().authUserId(newAuthUserId)) }
+        ) { userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId)) }
       }
 
       @Test
-      @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class, PermissionRedundantException::class)
       fun testExistingDefaultUserWithEmailUpdatesDefault() {
-        whenever(jwtUserAuthenticationResolver.resolveUser(newAuthUserId)).thenReturn(jwtUser)
-        whenever(userPersistence.getUserByAuthId(newAuthUserId))
-          .thenReturn(Optional.empty<AuthenticatedUser>())
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.empty<AuthenticatedUser>()
 
-        val defaultUser = User().withUserId(DEFAULT_USER_ID).withEmail(email)
-        whenever(userPersistence.getUserByEmail(email)).thenReturn(Optional.of(defaultUser))
+        // A separate UUID object, like one loaded from the database.
+        val defaultUser = User().withUserId(UUID.fromString(DEFAULT_USER_ID.toString())).withEmail(email)
+        every { userPersistence.getUserByEmail(email) } returns Optional.of(defaultUser)
 
         val newUser =
           AuthenticatedUser()
@@ -335,145 +948,500 @@ class UserHandlerTest {
             .withEmail(email)
             .withAuthUserId(newAuthUserId)
             .withDefaultWorkspaceId(UUID.randomUUID())
-        whenever(uuidSupplier.get()).thenReturn(newUser.getUserId())
-        whenever(userPersistence.getUser(newUser.getUserId())).thenReturn(Optional.of<User>(toUser(newUser)))
+        every { uuidSupplier.get() } returns newUser.userId
+        every { userPersistence.getUser(newUser.userId) } returns Optional.of<User>(toUser(newUser))
 
-        val res = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody().authUserId(newAuthUserId))
-        Assertions.assertTrue(res.getNewUserCreated())
-        Assertions.assertEquals(res.getUserRead().getUserId(), newUser.getUserId())
-        Assertions.assertEquals(res.getUserRead().getEmail(), email)
-        Assertions.assertEquals(res.getAuthUserId(), newAuthUserId)
+        val res = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        Assertions.assertEquals(true, res.newUserCreated)
+        Assertions.assertEquals(res.userRead.userId, newUser.userId)
+        Assertions.assertEquals(res.userRead.email, email)
+        Assertions.assertEquals(res.authUserId, newAuthUserId)
 
-        Mockito.verify(userPersistence).writeUser(defaultUser.withEmail(""))
-        Mockito
-          .verify(userPersistence)
-          .writeAuthenticatedUser(
-            argThat { user: AuthenticatedUser? ->
-              user!!.getEmail() ==
-                jwtUser!!.getEmail() &&
-                user.getAuthUserId() == jwtUser!!.getAuthUserId()
+        verify(exactly = 1) { userPersistence.writeUser(defaultUser.withEmail("")) }
+        verify(exactly = 1) {
+          userPersistence.createAuthenticatedUserIfNoScimMapping(
+            match { user: AuthenticatedUser? ->
+              user!!.email ==
+                jwtUser!!.email &&
+                user.authUserId == jwtUser!!.authUserId
             },
           )
+        }
       }
 
       @Test
-      @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class, PermissionRedundantException::class)
       fun testRelinkOrphanedUser() {
         // Auth user in JWT is not linked to any user in the database
-        whenever(jwtUserAuthenticationResolver.resolveUser(newAuthUserId)).thenReturn(jwtUser)
-        whenever(userPersistence.getUserByAuthId(newAuthUserId))
-          .thenReturn(Optional.empty<AuthenticatedUser>())
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.empty<AuthenticatedUser>()
 
         // A user with the same email exists in the database
-        whenever(userPersistence.getUserByEmail(email)).thenReturn(Optional.of<User>(existingUser!!))
-        whenever(userPersistence.getUser(existingUserId)).thenReturn(Optional.of<User>(existingUser!!))
+        every { userPersistence.getUserByEmail(email) } returns Optional.of<User>(existingUser!!)
+        every { userPersistence.getUser(existingUserId) } returns Optional.of<User>(existingUser!!)
 
         // None of the auth users configured for the existing user actually exist in the external user
         // service
-        whenever(userPersistence.listAuthUsersForUser(existingUserId))
-          .thenReturn(listOf<AuthUser>(AuthUser().withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK)))
-        whenever(externalUserService.getRealmByAuthUserId(existingAuthUserId)).thenReturn(null)
+        val existingAuthUsers =
+          listOf(
+            AuthUser()
+              .withUserId(existingUserId)
+              .withAuthUserId(existingAuthUserId)
+              .withAuthProvider(AuthProvider.KEYCLOAK),
+          )
+        val pendingRelinkAuthUsers =
+          existingAuthUsers +
+            AuthUser()
+              .withUserId(existingUserId)
+              .withAuthUserId(newAuthUserId)
+              .withAuthProvider(AuthProvider.KEYCLOAK)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returnsMany
+          listOf(existingAuthUsers, existingAuthUsers, pendingRelinkAuthUsers)
+        every { externalUserService.getRealmByAuthUserId(existingAuthUserId) } answers {
+          Assertions.assertFalse(transactionCallbackActive)
+          null
+        }
 
-        val res = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody().authUserId(newAuthUserId))
-        Assertions.assertFalse(res.getNewUserCreated())
-        Assertions.assertEquals(res.getUserRead().getUserId(), existingUserId)
+        val res = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        Assertions.assertEquals(false, res.newUserCreated)
+        Assertions.assertEquals(res.userRead.userId, existingUserId)
 
-        // verify auth user is replaced
-        Mockito.verify(userPersistence).replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK)
+        // Verify the incoming identity is staged before the old identity is removed.
+        verify(exactly = 1) { userPersistence.writeAuthUser(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
+        verify(exactly = 1) { userPersistence.replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
+        // Only the default user's email gets cleared on first login.
+        verify(exactly = 0) { userPersistence.writeUser(match { user: User? -> user?.email == "" }) }
+      }
+
+      @Test
+      fun testRelinkOrphanedUserRejectsAuthenticationIdentityOwnedByAnotherUser() {
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.empty<AuthenticatedUser>()
+        every { userPersistence.getUserByEmail(email) } returns Optional.of<User>(existingUser!!)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returns
+          listOf(AuthUser().withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK))
+        every { externalUserService.getRealmByAuthUserId(existingAuthUserId) } returns null
+        every {
+          scimFirstLoginService.attachIfPreProvisioned(
+            email,
+            null,
+            newAuthUserId,
+            AuthProvider.KEYCLOAK,
+            null,
+            null,
+          )
+        } returns ScimFirstLoginAttachmentResult.NoMatch
+        every {
+          scimFirstLoginService.attachIfPreProvisioned(
+            email,
+            null,
+            newAuthUserId,
+            AuthProvider.KEYCLOAK,
+            null,
+            existingUserId,
+          )
+        } returns ScimFirstLoginAttachmentResult.ExistingIdentity(UUID.randomUUID())
+
+        Assertions.assertThrows(UserAlreadyExistsProblem::class.java) {
+          userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        }
+
+        verify(exactly = 0) { userPersistence.getUser(existingUserId) }
+      }
+
+      @Test
+      fun `email match fails closed when authentication identities change during realm resolution`() {
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.empty<AuthenticatedUser>()
+        every { userPersistence.getUserByEmail(email) } returns Optional.of(existingUser!!)
+        every { userPersistence.getUser(existingUserId) } returns Optional.of(existingUser!!)
+
+        val existingAuthUser =
+          AuthUser()
+            .withUserId(existingUserId)
+            .withAuthUserId(existingAuthUserId)
+            .withAuthProvider(AuthProvider.KEYCLOAK)
+        val concurrentAuthUser =
+          AuthUser()
+            .withUserId(existingUserId)
+            .withAuthUserId("concurrent-auth-user")
+            .withAuthProvider(AuthProvider.KEYCLOAK)
+        val incomingAuthUser =
+          AuthUser()
+            .withUserId(existingUserId)
+            .withAuthUserId(newAuthUserId)
+            .withAuthProvider(AuthProvider.KEYCLOAK)
+        var authUserListReads = 0
+        every { userPersistence.listAuthUsersForUser(existingUserId) } answers {
+          authUserListReads += 1
+          when (authUserListReads) {
+            1 -> listOf(existingAuthUser)
+            2, 3 -> listOf(existingAuthUser, concurrentAuthUser)
+            else -> listOf(existingAuthUser, concurrentAuthUser, incomingAuthUser)
+          }
+        }
+        every { externalUserService.getRealmByAuthUserId(existingAuthUserId) } returns null
+
+        Assertions.assertThrows(IllegalStateException::class.java) {
+          userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        }
+
+        verify(exactly = 0) { userPersistence.writeAuthUser(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
+        verify(exactly = 0) { userPersistence.replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
       }
 
       @ParameterizedTest
       @MethodSource("io.airbyte.commons.server.handlers.UserHandlerTest#ssoSignInArgsProvider")
-      @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class, PermissionRedundantException::class)
       fun testSSOSignInEmailExistsMigratesAuthUser(
         isExistingUserSSO: Boolean,
         doesExistingUserHaveOrgPermission: Boolean,
       ) {
-        whenever(organizationPersistence.getOrganizationBySsoConfigRealm(ssoRealm)).thenReturn(
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns
           Optional.of<Organization>(
             organization,
-          ),
-        )
+          )
+        // SEC-14: The email domain must be claimed by the SSO org for migration to proceed
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns
+          listOf(
+            OrganizationEmailDomain()
+              .withOrganizationId(organization.organizationId)
+              .withEmailDomain("airbyte.io"),
+          )
 
-        whenever(jwtUserAuthenticationResolver.resolveUser(newAuthUserId)).thenReturn(jwtUser)
-        whenever(userPersistence.getUserByAuthId(newAuthUserId))
-          .thenReturn(Optional.empty<AuthenticatedUser>())
-        whenever(userPersistence.getUserByEmail(email)).thenReturn(Optional.of<User>(existingUser!!))
-        whenever(userPersistence.getUser(existingUserId)).thenReturn(Optional.of<User>(existingUser!!))
-        whenever(userPersistence.listAuthUsersForUser(existingUserId))
-          .thenReturn(listOf<AuthUser>(AuthUser().withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK)))
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.empty<AuthenticatedUser>()
+        every { userPersistence.getUserByEmail(email) } returns Optional.of<User>(existingUser!!)
+        every { userPersistence.getUser(existingUserId) } returns Optional.of<User>(existingUser!!)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returns
+          listOf<AuthUser>(AuthUser().withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK))
 
         if (isExistingUserSSO) {
-          whenever(externalUserService.getRealmByAuthUserId(existingAuthUserId)).thenReturn(ssoRealm)
-          whenever(organizationPersistence.getSsoConfigByRealmName(ssoRealm)).thenReturn(
-            Optional.of<SsoConfig>(
-              SsoConfig(),
-            ),
-          )
+          every { externalUserService.getRealmByAuthUserId(existingAuthUserId) } returns ssoRealm
+          every { ssoConfigService.getSsoConfigByRealmName(ssoRealm) } returns SsoConfig()
 
           Assertions.assertThrows(
             UserAlreadyExistsProblem::class.java,
-          ) { userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody().authUserId(newAuthUserId)) }
+          ) { userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId)) }
           return
         }
 
-        whenever(externalUserService.getRealmByAuthUserId(existingAuthUserId)).thenReturn(realm)
-        whenever(organizationPersistence.getSsoConfigByRealmName(realm)).thenReturn(Optional.empty<SsoConfig>())
+        every { externalUserService.getRealmByAuthUserId(existingAuthUserId) } returns realm
+        every { ssoConfigService.getSsoConfigByRealmName(realm) } returns null
 
-        whenever(userPersistence.listAuthUsersForUser(existingUserId))
-          .thenReturn(listOf<AuthUser>(AuthUser().withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK)))
+        val existingAuthUsers =
+          listOf(
+            AuthUser()
+              .withUserId(existingUserId)
+              .withAuthUserId(existingAuthUserId)
+              .withAuthProvider(AuthProvider.KEYCLOAK),
+          )
+        val pendingMigrationAuthUsers =
+          existingAuthUsers +
+            AuthUser()
+              .withUserId(existingUserId)
+              .withAuthUserId(newAuthUserId)
+              .withAuthProvider(AuthProvider.KEYCLOAK)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returnsMany
+          listOf(existingAuthUsers, existingAuthUsers, pendingMigrationAuthUsers)
 
         val existingAuthedUser =
           AuthenticatedUserConverter.toAuthenticatedUser(existingUser!!, existingAuthUserId, AuthProvider.KEYCLOAK)
 
-        whenever(applicationService.listApplicationsByUser(existingAuthedUser)).thenReturn(
+        every { applicationService.listApplicationsByUser(existingAuthedUser) } returns
           listOf<Application>(
             Application().withId("app_id"),
-          ),
-        )
-        Mockito.`when`<String?>(jwtUserAuthenticationResolver.resolveRealm()).thenReturn(ssoRealm)
-        Mockito
-          .`when`(
-            workspacesHandler
-              .listWorkspacesInOrganization(ListWorkspacesInOrganizationRequestBody().organizationId(organization.getOrganizationId())),
-          ).thenReturn(WorkspaceReadList().workspaces(listOf<@Valid WorkspaceRead?>(WorkspaceRead().workspaceId(UUID.randomUUID()))))
+          )
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every {
+          workspacesHandler
+            .listWorkspacesInOrganization(ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId))
+        } returns
+          WorkspaceReadList(
+            workspaces = listOf(testWorkspaceRead(UUID.randomUUID())),
+          )
 
         if (doesExistingUserHaveOrgPermission) {
-          Mockito
-            .`when`(permissionHandler.listPermissionsForOrganization(organization.getOrganizationId()))
-            .thenReturn(listOf<UserPermission>(UserPermission().withUser(existingUser)))
+          every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+            listOf<UserPermission>(UserPermission().withUser(existingUser))
         } else {
-          Mockito
-            .`when`(permissionHandler.listPermissionsForOrganization(organization.getOrganizationId()))
-            .thenReturn(listOf<UserPermission>(UserPermission().withUser(User().withUserId(UUID.randomUUID()))))
+          every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+            listOf<UserPermission>(UserPermission().withUser(User().withUserId(UUID.randomUUID())))
         }
 
-        val res = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody().authUserId(newAuthUserId))
-        Assertions.assertFalse(res.getNewUserCreated())
+        val res = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        Assertions.assertEquals(false, res.newUserCreated)
 
         // verify apps are revoked
-        Mockito.verify(applicationService).deleteApplication(existingAuthedUser, "app_id")
+        verify(exactly = 1) { applicationService.deleteApplication(existingAuthedUser, "app_id") }
 
         // verify auth user is replaced
-        Mockito.verify(userPersistence).replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK)
+        verify(exactly = 1) { userPersistence.replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
 
         // verify old auth user is deleted from other realms
-        Mockito.verify(externalUserService).deleteUserByEmailOnOtherRealms(email, ssoRealm)
+        verify(exactly = 1) { externalUserService.deleteUserByEmailOnOtherRealms(email, ssoRealm) }
 
         // verify org permission is created (if it doesn't already exist)
         if (!doesExistingUserHaveOrgPermission) {
-          Mockito.verify(permissionHandler).createPermission(
-            Permission()
-              .withPermissionType(Permission.PermissionType.ORGANIZATION_MEMBER)
-              .withOrganizationId(organization.getOrganizationId())
-              .withUserId(existingUserId),
-          )
+          verify(exactly = 1) {
+            permissionHandler.createPermission(
+              Permission()
+                .withPermissionType(Permission.PermissionType.ORGANIZATION_MEMBER)
+                .withOrganizationId(organization.organizationId)
+                .withUserId(existingUserId),
+            )
+          }
         }
 
         // verify user read
-        val userRead = res.getUserRead()
-        Assertions.assertEquals(userRead.getUserId(), existingUserId)
-        Assertions.assertEquals(userRead.getEmail(), email)
+        val userRead = res.userRead
+        Assertions.assertEquals(userRead.userId, existingUserId)
+        Assertions.assertEquals(userRead.email, email)
+      }
+
+      @Test
+      fun `SSO login with only a legacy google_identity_platform previous identity does not sweep other realms`() {
+        val incomingUser =
+          AuthenticatedUser()
+            .withUserId(existingUserId)
+            .withEmail(email)
+            .withAuthUserId(newAuthUserId)
+            .withAuthProvider(AuthProvider.KEYCLOAK)
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns incomingUser
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of(incomingUser)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returns
+          listOf(
+            AuthUser().withUserId(existingUserId).withAuthUserId(newAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK),
+            AuthUser()
+              .withUserId(existingUserId)
+              .withAuthUserId(existingAuthUserId)
+              .withAuthProvider(AuthProvider.GOOGLE_IDENTITY_PLATFORM),
+          )
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of(organization)
+
+        val response = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        Assertions.assertEquals(false, response.newUserCreated)
+        Assertions.assertEquals(existingUserId, response.userRead.userId)
+        // The legacy pre-Keycloak identity is not a migration in progress - the destructive cross-realm
+        // sweep must not run for it.
+        verify(exactly = 0) { externalUserService.deleteUserByEmailOnOtherRealms(any(), any()) }
+        // The stale row is still replaced through the benign ResolveExistingAuthCleanup collapse.
+        verify(exactly = 1) { userPersistence.replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
+      }
+
+      @Test
+      fun `SSO login with a previous Keycloak identity still sweeps other realms to resume migration`() {
+        val incomingUser =
+          AuthenticatedUser()
+            .withUserId(existingUserId)
+            .withEmail(email)
+            .withAuthUserId(newAuthUserId)
+            .withAuthProvider(AuthProvider.KEYCLOAK)
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns incomingUser
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of(incomingUser)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returns
+          listOf(
+            AuthUser().withUserId(existingUserId).withAuthUserId(newAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK),
+            AuthUser().withUserId(existingUserId).withAuthUserId(existingAuthUserId).withAuthProvider(AuthProvider.KEYCLOAK),
+          )
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of(organization)
+
+        val response = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        Assertions.assertEquals(false, response.newUserCreated)
+        Assertions.assertEquals(existingUserId, response.userRead.userId)
+        // A previous Keycloak identity is the signal that this resumes an interrupted SSO migration -
+        // the destructive cross-realm sweep must still run.
+        verify(exactly = 1) { externalUserService.deleteUserByEmailOnOtherRealms(email, ssoRealm) }
+        verify(exactly = 1) { userPersistence.replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
+      }
+
+      @Test
+      fun testSsoLoginWithInvalidDomainRejectedBeforeExistingUserMigration() {
+        every { featureFlagClient.boolVariation(BypassSsoDomainValidationEnforcement, any()) } returns false
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of<Organization>(organization)
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns
+          listOf(
+            OrganizationEmailDomain()
+              .withOrganizationId(organization.organizationId)
+              .withEmailDomain("attacker.com"),
+          )
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.empty<AuthenticatedUser>()
+        every { userPersistence.getUserByEmail(email) } returns Optional.of<User>(existingUser!!)
+        every { userPersistence.getUser(existingUserId) } returns Optional.of<User>(existingUser!!)
+        every { userPersistence.listAuthUsersForUser(existingUserId) } returns
+          listOf(
+            AuthUser()
+              .withAuthUserId(existingAuthUserId)
+              .withAuthProvider(AuthProvider.KEYCLOAK),
+          )
+        every { externalUserService.getRealmByAuthUserId(existingAuthUserId) } returns realm
+        every { ssoConfigService.getSsoConfigByRealmName(realm) } returns null
+
+        val existingAuthedUser =
+          AuthenticatedUserConverter.toAuthenticatedUser(existingUser!!, existingAuthUserId, AuthProvider.KEYCLOAK)
+        every { applicationService.listApplicationsByUser(existingAuthedUser) } returns listOf(Application().withId("app_id"))
+        every {
+          workspacesHandler.listWorkspacesInOrganization(
+            ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+          )
+        } returns WorkspaceReadList(workspaces = listOf(testWorkspaceRead(UUID.randomUUID())))
+        every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+          listOf(UserPermission().withUser(User().withUserId(UUID.randomUUID())))
+
+        Assertions.assertThrows(OperationNotAllowedException::class.java) {
+          userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        }
+
+        verify(exactly = 0) { externalUserService.deleteUserByExternalId(newAuthUserId, ssoRealm) }
+        verify(exactly = 0) { userPersistence.replaceAuthUserForUserId(existingUserId, newAuthUserId, AuthProvider.KEYCLOAK) }
+        verify(exactly = 0) { externalUserService.deleteUserByEmailOnOtherRealms(email, ssoRealm) }
+        verify(exactly = 0) { applicationService.deleteApplication(existingAuthedUser, "app_id") }
+        verify(exactly = 0) { permissionHandler.createPermission(any()) }
+      }
+
+      @Test
+      fun testSsoLoginWithMismatchedDomainAllowedWhenOrganizationIsBypassed() {
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of<Organization>(organization)
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns
+          listOf(
+            OrganizationEmailDomain()
+              .withOrganizationId(organization.organizationId)
+              .withEmailDomain("attacker.com"),
+          )
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of<AuthenticatedUser>(persistedJwtUser())
+
+        val result = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        // Login succeeds despite domain mismatch — no exception thrown
+        Assertions.assertNotNull(result)
+        verify(exactly = 1) {
+          featureFlagClient.boolVariation(
+            BypassSsoDomainValidationEnforcement,
+            FeatureFlagOrganization(organization.organizationId),
+          )
+        }
+      }
+
+      @Test
+      fun testSsoLoginWithMismatchedDomainRejectedWhenOrganizationIsNotBypassed() {
+        every { featureFlagClient.boolVariation(BypassSsoDomainValidationEnforcement, any()) } returns false
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of<Organization>(organization)
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns
+          listOf(
+            OrganizationEmailDomain()
+              .withOrganizationId(organization.organizationId)
+              .withEmailDomain("attacker.com"),
+          )
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of<AuthenticatedUser>(persistedJwtUser())
+
+        Assertions.assertThrows(OperationNotAllowedException::class.java) {
+          userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        }
+        verify(exactly = 0) { externalUserService.deleteUserByExternalId(newAuthUserId, ssoRealm) }
+      }
+
+      @Test
+      fun testSsoLoginWithNoClaimedDomainsAllowedWhenOrganizationIsBypassed() {
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of<Organization>(organization)
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns emptyList()
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of<AuthenticatedUser>(persistedJwtUser())
+
+        val result = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        // Login succeeds — no exception thrown
+        Assertions.assertNotNull(result)
+      }
+
+      @Test
+      fun testSsoLoginWithNoClaimedDomainsRejectedWhenOrganizationIsNotBypassed() {
+        every { featureFlagClient.boolVariation(BypassSsoDomainValidationEnforcement, any()) } returns false
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of<Organization>(organization)
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns emptyList()
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of<AuthenticatedUser>(persistedJwtUser())
+
+        Assertions.assertThrows(OperationNotAllowedException::class.java) {
+          userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+        }
+        verify(exactly = 0) { externalUserService.deleteUserByExternalId(newAuthUserId, ssoRealm) }
+      }
+
+      @Test
+      fun testSsoLoginWithMatchingDomainAllowedWhenOrganizationIsNotBypassed() {
+        every { featureFlagClient.boolVariation(BypassSsoDomainValidationEnforcement, any()) } returns false
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of<Organization>(organization)
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns
+          listOf(
+            OrganizationEmailDomain()
+              .withOrganizationId(organization.organizationId)
+              .withEmailDomain("airbyte.io"),
+          )
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of<AuthenticatedUser>(persistedJwtUser())
+
+        val result = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        Assertions.assertNotNull(result)
+        verify(exactly = 0) {
+          featureFlagClient.boolVariation(
+            BypassSsoDomainValidationEnforcement,
+            any(),
+          )
+        }
+      }
+
+      @Test
+      fun testSsoLoginWithInvalidDomainAllowedWhenBypassFlagIsAbsent() {
+        userHandler =
+          UserHandler(
+            userPersistence,
+            externalUserService,
+            organizationService,
+            ssoConfigService,
+            organizationEmailDomainService,
+            Optional.of(applicationService),
+            permissionHandler,
+            workspacesHandler,
+            uuidSupplier,
+            jwtUserAuthenticationResolver,
+            Optional.of(initialUserConfig),
+            resourceBootstrapHandler,
+            TestClient(emptyMap()),
+            ssoRbacEntitlementChecker,
+            scimFirstLoginService,
+            transactionOperations,
+          )
+        every { organizationService.getOrganizationBySsoConfigRealm(ssoRealm) } returns Optional.of<Organization>(organization)
+        every { organizationEmailDomainService.findByOrganizationId(organization.organizationId) } returns emptyList()
+
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns jwtUser!!
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns ssoRealm
+        every { userPersistence.getUserByAuthId(newAuthUserId) } returns Optional.of<AuthenticatedUser>(persistedJwtUser())
+
+        val result = userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        Assertions.assertNotNull(result)
+        verify(exactly = 0) { externalUserService.deleteUserByExternalId(any(), any()) }
       }
 
       private val existingUserId: UUID = UUID.randomUUID()
@@ -499,25 +1467,20 @@ class UserHandlerTest {
       private var defaultWorkspace: WorkspaceRead? = null
 
       @BeforeEach
-      @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
       fun setUp() {
         newAuthedUser = AuthenticatedUser().withUserId(newUserId).withEmail(newEmail).withAuthUserId(newAuthUserId)
-        newUser = AuthenticatedUserConverter.toUser(newAuthedUser!!)
+        newUser = toUser(newAuthedUser!!)
         existingUser = User().withUserId(existingUserId).withEmail(existingEmail)
-        defaultWorkspace = WorkspaceRead().workspaceId(workspaceId)
-        whenever(userPersistence.getUserByAuthId(any()))
-          .thenReturn(Optional.empty<AuthenticatedUser>())
-        whenever(jwtUserAuthenticationResolver.resolveUser(newAuthUserId)).thenReturn(newAuthedUser)
-        whenever(uuidSupplier.get()).thenReturn(newUserId)
-        whenever(userPersistence.getUser(newUserId)).thenReturn(Optional.of<User>(newUser!!))
-        whenever(
-          resourceBootstrapHandler.bootStrapWorkspaceForCurrentUser(any()),
-        ).thenReturn(defaultWorkspace)
+        defaultWorkspace = testWorkspaceRead(workspaceId)
+        every { userPersistence.getUserByAuthId(any()) } returns Optional.empty<AuthenticatedUser>()
+        every { jwtUserAuthenticationResolver.resolveUser(newAuthUserId) } returns newAuthedUser!!
+        every { uuidSupplier.get() } returns newUserId
+        every { userPersistence.getUser(newUserId) } returns Optional.of<User>(newUser!!)
+        every { resourceBootstrapHandler.bootStrapWorkspaceForCurrentUser(any()) } returns defaultWorkspace!!
       }
 
       @ParameterizedTest
       @ArgumentsSource(NewUserArgumentsProvider::class)
-      @Throws(Exception::class)
       fun testNewUserCreation(
         authProvider: AuthProvider,
         authRealm: String?,
@@ -527,32 +1490,29 @@ class UserHandlerTest {
         isDefaultWorkspaceForOrgPresent: Boolean,
         domainRestrictedToOrgId: UUID?,
       ) {
-        newAuthedUser!!.setAuthProvider(authProvider)
+        newAuthedUser!!.authProvider = authProvider
 
         if (domainRestrictedToOrgId != null) {
           val emailDomain =
             newUser!!
-              .getEmail()
+              .email
               .split("@".toRegex())
               .dropLastWhile { it.isEmpty() }
               .toTypedArray()[1]
-          whenever(organizationEmailDomainService.findByEmailDomain(emailDomain))
-            .thenReturn(
-              listOf<OrganizationEmailDomain>(
-                OrganizationEmailDomain()
-                  .withOrganizationId(domainRestrictedToOrgId)
-                  .withEmailDomain(emailDomain),
-              ),
+          every { organizationEmailDomainService.findByEmailDomain(emailDomain) } returns
+            listOf<OrganizationEmailDomain>(
+              OrganizationEmailDomain()
+                .withOrganizationId(domainRestrictedToOrgId)
+                .withEmailDomain(emailDomain),
             )
         }
 
-        whenever(jwtUserAuthenticationResolver.resolveRealm()).thenReturn(authRealm)
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns authRealm
         if (authRealm != null) {
-          whenever(organizationPersistence.getOrganizationBySsoConfigRealm(authRealm)).thenReturn(
+          every { organizationService.getOrganizationBySsoConfigRealm(authRealm) } returns
             Optional.of<Organization>(
               organization,
-            ),
-          )
+            )
         }
 
         if (initialUserPresent) {
@@ -566,7 +1526,8 @@ class UserHandlerTest {
             UserHandler(
               userPersistence,
               externalUserService,
-              organizationPersistence,
+              organizationService,
+              ssoConfigService,
               organizationEmailDomainService,
               Optional.of<ApplicationService>(applicationService),
               permissionHandler,
@@ -576,14 +1537,14 @@ class UserHandlerTest {
               Optional.empty<InitialUserConfig>(),
               resourceBootstrapHandler,
               featureFlagClient,
+              ssoRbacEntitlementChecker,
+              scimFirstLoginService,
+              transactionOperations,
             )
         }
 
         if (isFirstOrgUser) {
-          whenever(permissionHandler.listPermissionsForOrganization(organization.getOrganizationId()))
-            .thenReturn(
-              mutableListOf(),
-            )
+          every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns mutableListOf()
         } else {
           // add a pre-existing admin user for the org if this isn't the first user
           val existingUserPermission =
@@ -591,126 +1552,350 @@ class UserHandlerTest {
               .withUser(existingUser)
               .withPermission(Permission().withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN))
 
-          whenever(permissionHandler.listPermissionsForOrganization(organization.getOrganizationId()))
-            .thenReturn(listOf<UserPermission>(existingUserPermission))
+          every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+            listOf<UserPermission>(existingUserPermission)
         }
 
         if (isDefaultWorkspaceForOrgPresent) {
-          whenever(
+          every {
             workspacesHandler.listWorkspacesInOrganization(
-              ListWorkspacesInOrganizationRequestBody().organizationId(organization.getOrganizationId()),
-            ),
-          ).thenReturn(
-            WorkspaceReadList().workspaces(listOf<@Valid WorkspaceRead?>(defaultWorkspace)),
-          )
-          if (newUser!!.getDefaultWorkspaceId() == null) {
-            newUser!!.setDefaultWorkspaceId(defaultWorkspace!!.getWorkspaceId())
+              ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+            )
+          } returns WorkspaceReadList(workspaces = listOf(defaultWorkspace!!))
+          if (newUser!!.defaultWorkspaceId == null) {
+            newUser!!.defaultWorkspaceId = defaultWorkspace!!.workspaceId
           }
         } else {
-          whenever(
+          every {
             workspacesHandler.listWorkspacesInOrganization(
               any<ListWorkspacesInOrganizationRequestBody>(),
-            ),
-          ).thenReturn(WorkspaceReadList().workspaces(mutableListOf<@Valid WorkspaceRead?>()))
+            )
+          } returns WorkspaceReadList(workspaces = mutableListOf<WorkspaceRead>())
         }
 
-        val apiAuthProvider = authProvider.convertTo<io.airbyte.api.model.generated.AuthProvider>()
+        val apiAuthProvider = authProvider.convertTo<io.airbyte.api.server.generated.models.AuthProvider>()
 
-        if (domainRestrictedToOrgId != null && (authRealm == null || domainRestrictedToOrgId !== organization.getOrganizationId())) {
+        if (domainRestrictedToOrgId != null && (authRealm == null || domainRestrictedToOrgId !== organization.organizationId)) {
           Assertions.assertThrows(
             SSORequiredProblem::class.java,
           ) {
             userHandler.getOrCreateUserByAuthId(
-              UserAuthIdRequestBody().authUserId(newAuthUserId),
+              UserAuthIdRequestBody(authUserId = newAuthUserId),
             )
           }
-          Mockito
-            .verify(userPersistence, Mockito.never())
-            .writeAuthenticatedUser(any())
+          verify(exactly = 0) { userPersistence.createAuthenticatedUserIfNoScimMapping(any()) }
           if (authRealm != null) {
-            Mockito.verify(externalUserService).deleteUserByExternalId(newAuthedUser!!.getAuthUserId(), authRealm)
+            verify(exactly = 0) { externalUserService.deleteUserByExternalId(newAuthedUser!!.authUserId, authRealm) }
           }
           return
         }
 
         val response =
           userHandler.getOrCreateUserByAuthId(
-            UserAuthIdRequestBody().authUserId(newAuthUserId),
+            UserAuthIdRequestBody(authUserId = newAuthUserId),
           )
 
-        val userPersistenceInOrder = Mockito.inOrder(userPersistence)
-
-        Assertions.assertTrue(response.getNewUserCreated())
-        verifyCreatedUser(authProvider, userPersistenceInOrder)
+        Assertions.assertEquals(true, response.newUserCreated)
+        verifyCreatedUser(authProvider)
         verifyUserRes(response, apiAuthProvider)
         verifyInstanceAdminPermissionCreation(initialUserEmail, initialUserPresent)
         verifyOrganizationPermissionCreation(authRealm, isFirstOrgUser)
-        verifyDefaultWorkspaceCreation(isDefaultWorkspaceForOrgPresent, userPersistenceInOrder)
+        verifyDefaultWorkspaceCreation(isDefaultWorkspaceForOrgPresent, authProvider)
       }
 
-      @Throws(IOException::class)
-      private fun verifyCreatedUser(
-        expectedAuthProvider: AuthProvider?,
-        inOrder: InOrder,
+      @ParameterizedTest
+      @CsvSource(
+        "ORGANIZATION_MEMBER,ORGANIZATION_MEMBER",
+        "ORGANIZATION_EDITOR,ORGANIZATION_EDITOR",
+        "ORGANIZATION_ADMIN,ORGANIZATION_ADMIN",
+      )
+      fun testNewSsoUserCreationUsesConfiguredDefaultRole(
+        configuredDefaultRole: Permission.PermissionType,
+        expectedPermissionType: Permission.PermissionType,
       ) {
-        inOrder
-          .verify(userPersistence)
-          .writeAuthenticatedUser(
-            argThat { user: AuthenticatedUser? ->
-              user!!.getUserId() == newUserId &&
-                newEmail == user.getEmail() &&
-                newAuthUserId == user.getAuthUserId() &&
-                user.getAuthProvider() == expectedAuthProvider
-            },
+        newAuthedUser!!.authProvider = AuthProvider.KEYCLOAK
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns "airbyte-realm"
+        every { organizationService.getOrganizationBySsoConfigRealm("airbyte-realm") } returns Optional.of(organization)
+        every { ssoConfigService.getSsoConfig(organization.organizationId) } returns SsoConfig().withDefaultRole(configuredDefaultRole)
+        every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+          listOf(
+            UserPermission()
+              .withUser(existingUser)
+              .withPermission(Permission().withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)),
           )
+        every {
+          workspacesHandler.listWorkspacesInOrganization(
+            ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+          )
+        } returns WorkspaceReadList(workspaces = listOf(defaultWorkspace!!))
+        newUser!!.defaultWorkspaceId = defaultWorkspace!!.workspaceId
+
+        userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        verify(exactly = 1) {
+          permissionHandler.createPermission(
+            Permission()
+              .withPermissionType(expectedPermissionType)
+              .withOrganizationId(organization.organizationId)
+              .withUserId(newUserId),
+          )
+        }
       }
 
-      @Throws(IOException::class)
+      @Test
+      fun testNewSsoUserCreationFallsBackToMemberWhenConfigurableSsoDefaultRoleFlagOff() {
+        // Flag OFF (dark launch): the configured EDITOR role must be ignored and provisioning must
+        // fall back to ORGANIZATION_MEMBER, preserving pre-feature behavior.
+        every { featureFlagClient.boolVariation(ConfigurableSsoDefaultRole, any()) } returns false
+        newAuthedUser!!.authProvider = AuthProvider.KEYCLOAK
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns "airbyte-realm"
+        every { organizationService.getOrganizationBySsoConfigRealm("airbyte-realm") } returns Optional.of(organization)
+        every { ssoConfigService.getSsoConfig(organization.organizationId) } returns
+          SsoConfig().withDefaultRole(Permission.PermissionType.ORGANIZATION_EDITOR)
+        every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+          listOf(
+            UserPermission()
+              .withUser(existingUser)
+              .withPermission(Permission().withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)),
+          )
+        every {
+          workspacesHandler.listWorkspacesInOrganization(
+            ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+          )
+        } returns WorkspaceReadList(workspaces = listOf(defaultWorkspace!!))
+        newUser!!.defaultWorkspaceId = defaultWorkspace!!.workspaceId
+
+        userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        verify(exactly = 1) {
+          permissionHandler.createPermission(
+            Permission()
+              .withPermissionType(Permission.PermissionType.ORGANIZATION_MEMBER)
+              .withOrganizationId(organization.organizationId)
+              .withUserId(newUserId),
+          )
+        }
+      }
+
+      @Test
+      fun testNewSsoUserCreationFallsBackToAdminWhenRbacRolesEntitlementIsAbsent() {
+        every { ssoRbacEntitlementChecker.check(OrganizationId(organization.organizationId)) } returns
+          EntitlementResult(RbacRolesEntitlement.featureId, false)
+        every { featureFlagClient.boolVariation(ConfigurableSsoDefaultRole, any()) } returns false
+        newAuthedUser!!.authProvider = AuthProvider.KEYCLOAK
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns "airbyte-realm"
+        every { organizationService.getOrganizationBySsoConfigRealm("airbyte-realm") } returns Optional.of(organization)
+        every { ssoConfigService.getSsoConfig(organization.organizationId) } returns
+          SsoConfig().withDefaultRole(Permission.PermissionType.ORGANIZATION_EDITOR)
+        every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+          listOf(
+            UserPermission()
+              .withUser(existingUser)
+              .withPermission(Permission().withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)),
+          )
+        every {
+          workspacesHandler.listWorkspacesInOrganization(
+            ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+          )
+        } returns WorkspaceReadList(workspaces = listOf(defaultWorkspace!!))
+        newUser!!.defaultWorkspaceId = defaultWorkspace!!.workspaceId
+
+        userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        verify(exactly = 1) {
+          permissionHandler.createPermission(
+            Permission()
+              .withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)
+              .withOrganizationId(organization.organizationId)
+              .withUserId(newUserId),
+          )
+        }
+        verify(exactly = 1) { ssoRbacEntitlementChecker.check(OrganizationId(organization.organizationId)) }
+        verify(exactly = 0) {
+          featureFlagClient.boolVariation(
+            ConfigurableSsoDefaultRole,
+            any(),
+          )
+        }
+      }
+
+      @ParameterizedTest
+      @CsvSource(
+        "false,ORGANIZATION_MEMBER",
+        "true,ORGANIZATION_EDITOR",
+      )
+      fun testNewSsoUserCreationPreservesExistingRoleSelectionWhenRbacRolesEntitlementCheckIsIndeterminate(
+        configurableRoleEnabled: Boolean,
+        expectedPermissionType: Permission.PermissionType,
+      ) {
+        every { ssoRbacEntitlementChecker.check(OrganizationId(organization.organizationId)) } returns
+          EntitlementResult(
+            RbacRolesEntitlement.featureId,
+            false,
+            isEntitlementCheckSuccessful = false,
+          )
+        every { featureFlagClient.boolVariation(ConfigurableSsoDefaultRole, any()) } returns configurableRoleEnabled
+        newAuthedUser!!.authProvider = AuthProvider.KEYCLOAK
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns "airbyte-realm"
+        every { organizationService.getOrganizationBySsoConfigRealm("airbyte-realm") } returns Optional.of(organization)
+        every { ssoConfigService.getSsoConfig(organization.organizationId) } returns
+          SsoConfig().withDefaultRole(Permission.PermissionType.ORGANIZATION_EDITOR)
+        every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+          listOf(
+            UserPermission()
+              .withUser(existingUser)
+              .withPermission(Permission().withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)),
+          )
+        every {
+          workspacesHandler.listWorkspacesInOrganization(
+            ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+          )
+        } returns WorkspaceReadList(workspaces = listOf(defaultWorkspace!!))
+        newUser!!.defaultWorkspaceId = defaultWorkspace!!.workspaceId
+
+        userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        verify(exactly = 1) {
+          permissionHandler.createPermission(
+            Permission()
+              .withPermissionType(expectedPermissionType)
+              .withOrganizationId(organization.organizationId)
+              .withUserId(newUserId),
+          )
+        }
+        verify(exactly = 1) { ssoRbacEntitlementChecker.check(OrganizationId(organization.organizationId)) }
+        verify(exactly = 1) {
+          featureFlagClient.boolVariation(
+            ConfigurableSsoDefaultRole,
+            FeatureFlagOrganization(organization.organizationId),
+          )
+        }
+      }
+
+      @Test
+      fun testNewSsoUserCreationDefaultsToMemberWhenConfiguredDefaultRoleIsNull() {
+        newAuthedUser!!.authProvider = AuthProvider.KEYCLOAK
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns "airbyte-realm"
+        every { organizationService.getOrganizationBySsoConfigRealm("airbyte-realm") } returns Optional.of(organization)
+        every { ssoConfigService.getSsoConfig(organization.organizationId) } returns SsoConfig()
+        every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns
+          listOf(
+            UserPermission()
+              .withUser(existingUser)
+              .withPermission(Permission().withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)),
+          )
+        every {
+          workspacesHandler.listWorkspacesInOrganization(
+            ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+          )
+        } returns WorkspaceReadList(workspaces = listOf(defaultWorkspace!!))
+        newUser!!.defaultWorkspaceId = defaultWorkspace!!.workspaceId
+
+        userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        verify(exactly = 1) {
+          permissionHandler.createPermission(
+            Permission()
+              .withPermissionType(Permission.PermissionType.ORGANIZATION_MEMBER)
+              .withOrganizationId(organization.organizationId)
+              .withUserId(newUserId),
+          )
+        }
+      }
+
+      @Test
+      fun testFirstNewSsoUserCreationAlwaysGrantsAdmin() {
+        newAuthedUser!!.authProvider = AuthProvider.KEYCLOAK
+        every { jwtUserAuthenticationResolver.resolveRealm() } returns "airbyte-realm"
+        every { organizationService.getOrganizationBySsoConfigRealm("airbyte-realm") } returns Optional.of(organization)
+        every { ssoConfigService.getSsoConfig(organization.organizationId) } returns
+          SsoConfig().withDefaultRole(Permission.PermissionType.ORGANIZATION_EDITOR)
+        every { permissionHandler.listPermissionsForOrganization(organization.organizationId) } returns mutableListOf()
+        every {
+          workspacesHandler.listWorkspacesInOrganization(
+            ListWorkspacesInOrganizationRequestBody(organizationId = organization.organizationId),
+          )
+        } returns WorkspaceReadList(workspaces = listOf(defaultWorkspace!!))
+        newUser!!.defaultWorkspaceId = defaultWorkspace!!.workspaceId
+
+        userHandler.getOrCreateUserByAuthId(UserAuthIdRequestBody(authUserId = newAuthUserId))
+
+        verify(exactly = 1) {
+          permissionHandler.createPermission(
+            Permission()
+              .withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)
+              .withOrganizationId(organization.organizationId)
+              .withUserId(newUserId),
+          )
+        }
+      }
+
+      private fun isCreatedUser(
+        user: AuthenticatedUser?,
+        expectedAuthProvider: AuthProvider?,
+      ): Boolean =
+        user!!.userId == newUserId &&
+          newEmail == user.email &&
+          newAuthUserId == user.authUserId &&
+          user.authProvider == expectedAuthProvider
+
+      private fun verifyCreatedUser(expectedAuthProvider: AuthProvider?) {
+        verify(exactly = 1) {
+          userPersistence.createAuthenticatedUserIfNoScimMapping(
+            match { user: AuthenticatedUser? -> isCreatedUser(user, expectedAuthProvider) },
+          )
+        }
+      }
+
       private fun verifyDefaultWorkspaceCreation(
         isDefaultWorkspaceForOrgPresent: Boolean,
-        inOrder: InOrder,
+        expectedAuthProvider: AuthProvider?,
       ) {
         // No need to deal with other vars because SSO users and first org users etc. are all directed
         // through the same codepath now.
         if (!isDefaultWorkspaceForOrgPresent) {
           // create a default workspace for the org if one doesn't yet exist
-          Mockito.verify(resourceBootstrapHandler).bootStrapWorkspaceForCurrentUser(
-            any<WorkspaceCreateWithId>(),
-          )
+          verify(exactly = 1) {
+            resourceBootstrapHandler.bootStrapWorkspaceForCurrentUser(
+              any<WorkspaceCreateWithId>(),
+            )
+          }
 
           // if a workspace was created, verify that the user's defaultWorkspaceId was updated
           // and that a workspaceAdmin permission was created for them.
-          inOrder
-            .verify(userPersistence)
-            .writeUser(
-              argThat { user: User? ->
-                user!!.getDefaultWorkspaceId().equals(
+          verifyOrder {
+            userPersistence.createAuthenticatedUserIfNoScimMapping(
+              match { user: AuthenticatedUser? -> isCreatedUser(user, expectedAuthProvider) },
+            )
+            userPersistence.writeUser(
+              match { user: User? ->
+                user!!.defaultWorkspaceId.equals(
                   workspaceId,
                 )
               },
             )
+          }
         } else {
           // never create an additional workspace for the org if one already exists.
-          Mockito
-            .verify(resourceBootstrapHandler, Mockito.never())
-            .bootStrapWorkspaceForCurrentUser(
+          verify(exactly = 0) {
+            resourceBootstrapHandler.bootStrapWorkspaceForCurrentUser(
               any<WorkspaceCreateWithId>(),
             )
+          }
         }
       }
 
       private fun verifyUserRes(
         userRes: UserGetOrCreateByAuthIdResponse,
-        expectedAuthProvider: io.airbyte.api.model.generated.AuthProvider?,
+        expectedAuthProvider: io.airbyte.api.server.generated.models.AuthProvider?,
       ) {
-        val userRead = userRes.getUserRead()
-        Assertions.assertEquals(userRead.getUserId(), newUserId)
-        Assertions.assertEquals(userRead.getEmail(), newEmail)
-        Assertions.assertEquals(userRes.getAuthUserId(), newAuthUserId)
-        Assertions.assertEquals(userRes.getAuthProvider(), expectedAuthProvider)
+        val userRead = userRes.userRead
+        Assertions.assertEquals(userRead.userId, newUserId)
+        Assertions.assertEquals(userRead.email, newEmail)
+        Assertions.assertEquals(userRes.authUserId, newAuthUserId)
+        Assertions.assertEquals(userRes.authProvider, expectedAuthProvider)
       }
 
-      @Throws(Exception::class)
       private fun verifyInstanceAdminPermissionCreation(
         initialUserEmail: String?,
         initialUserPresent: Boolean,
@@ -720,34 +1905,35 @@ class UserHandlerTest {
         // also, if the initial user email is null or doesn't match the new user's email, no instance_admin
         // permission should be created
         if (!initialUserPresent || initialUserEmail == null || !initialUserEmail.equals(newEmail, ignoreCase = true)) {
-          Mockito
-            .verify(permissionHandler, Mockito.never())
-            .createPermission(
-              argThat { permission: Permission? ->
-                permission!!.getPermissionType() ==
+          verify(exactly = 0) {
+            permissionHandler.createPermission(
+              match { permission: Permission? ->
+                permission!!.permissionType ==
                   Permission.PermissionType.INSTANCE_ADMIN
               },
             )
-          Mockito.verify(permissionHandler, Mockito.never()).grantInstanceAdmin(any())
+          }
+          verify(exactly = 0) { permissionHandler.grantInstanceAdmin(any()) }
         } else {
           // otherwise, instance_admin permission should be created
-          Mockito.verify(permissionHandler).grantInstanceAdmin(any())
+          verify(exactly = 1) { permissionHandler.grantInstanceAdmin(any()) }
         }
       }
 
-      @Throws(IOException::class, JsonValidationException::class, PermissionRedundantException::class)
       private fun verifyOrganizationPermissionCreation(
         ssoRealm: String?,
         isFirstOrgUser: Boolean,
       ) {
         // if the SSO Realm is null, no organization permission should be created
         if (ssoRealm == null) {
-          Mockito.verify(permissionHandler, Mockito.never()).createPermission(
-            argThat { permission: Permission? ->
-              permission!!.getPermissionType() ==
-                Permission.PermissionType.ORGANIZATION_ADMIN
-            },
-          )
+          verify(exactly = 0) {
+            permissionHandler.createPermission(
+              match { permission: Permission? ->
+                permission!!.permissionType ==
+                  Permission.PermissionType.ORGANIZATION_ADMIN
+              },
+            )
+          }
         } else {
           val expectedPermissionType =
             if (isFirstOrgUser) {
@@ -756,12 +1942,14 @@ class UserHandlerTest {
               Permission.PermissionType.ORGANIZATION_MEMBER
             }
           // otherwise, organization permission should be created for the associated user and org.
-          Mockito.verify(permissionHandler).createPermission(
-            Permission()
-              .withPermissionType(expectedPermissionType)
-              .withOrganizationId(organization.getOrganizationId())
-              .withUserId(newUserId),
-          )
+          verify(exactly = 1) {
+            permissionHandler.createPermission(
+              Permission()
+                .withPermissionType(expectedPermissionType)
+                .withOrganizationId(organization.organizationId)
+                .withUserId(newUserId),
+            )
+          }
         }
       }
     }
@@ -776,38 +1964,31 @@ class UserHandlerTest {
     private val permission1Id: UUID = UUID.randomUUID()
 
     class NewUserArgumentsProvider : ArgumentsProvider {
-      override fun provideArguments(context: ExtensionContext?): Stream<out Arguments?>? {
-        val authProviders = Arrays.asList(*AuthProvider.entries.toTypedArray())
+      override fun provideArguments(context: ExtensionContext): Stream<Arguments> {
+        val authProviders = listOf(*AuthProvider.entries.toTypedArray())
         val authRealms = mutableListOf("airbyte-realm", null)
-        val initialUserEmails = Arrays.asList<String?>(null, "", "other@gmail.com", "new@gmail.com")
-        val domainRestrictedToOrgIds = Arrays.asList<UUID?>(null, UUID.randomUUID(), organization.getOrganizationId())
+        val initialUserEmails = listOf(null, "", "other@gmail.com", "new@gmail.com")
+        val domainRestrictedToOrgIds = listOf(null, UUID.randomUUID(), organization.organizationId)
         val initialUserConfigPresent = mutableListOf<Boolean?>(true, false)
         val isFirstOrgUser = mutableListOf<Boolean?>(true, false)
         val isDefaultWorkspaceForOrgPresent = mutableListOf<Boolean?>(true, false)
 
         // return all permutations of the above input lists so that we can test all combinations.
         return authProviders
-          .stream()
           .flatMap { authProvider: AuthProvider? ->
             authRealms
-              .stream()
               .flatMap { authRealm: String? ->
                 initialUserEmails
-                  .stream()
                   .flatMap { email: String? ->
                     initialUserConfigPresent
-                      .stream()
                       .flatMap { initialUserPresent: Boolean? ->
                         isFirstOrgUser
-                          .stream()
                           .flatMap { firstOrgUser: Boolean? ->
                             isDefaultWorkspaceForOrgPresent
-                              .stream()
                               .flatMap { orgWorkspacePresent: Boolean? ->
                                 domainRestrictedToOrgIds
-                                  .stream()
                                   .flatMap { domainRestrictedToOrgId: UUID? ->
-                                    Stream.of(
+                                    listOf(
                                       Arguments.of(
                                         authProvider,
                                         authRealm,
@@ -824,16 +2005,26 @@ class UserHandlerTest {
                       }
                   }
               }
-          }
+          }.stream()
       }
     }
 
     @JvmStatic
-    private fun ssoSignInArgsProvider(): Stream<Arguments?> =
-      Stream.of<Arguments?>( // Existing user is already an SSO user (will error):
+    private fun ssoSignInArgsProvider() =
+      listOf( // Existing user is already an SSO user (will error):
         Arguments.of(true, false), // Existing user is regular user (will migrate):
         Arguments.of(false, true),
         Arguments.of(false, false),
       )
   }
 }
+
+private fun testWorkspaceRead(workspaceId: UUID) =
+  WorkspaceRead(
+    workspaceId = workspaceId,
+    customerId = UUID.randomUUID(),
+    name = "name",
+    slug = "slug",
+    initialSetupComplete = true,
+    organizationId = UUID.randomUUID(),
+  )

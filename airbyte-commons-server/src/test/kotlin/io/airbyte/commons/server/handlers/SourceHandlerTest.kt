@@ -1,36 +1,39 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
-import com.google.common.collect.Lists
-import io.airbyte.api.model.generated.ActorListCursorPaginatedRequestBody
-import io.airbyte.api.model.generated.ActorListFilters
-import io.airbyte.api.model.generated.ActorStatus
-import io.airbyte.api.model.generated.AirbyteStreamAndConfiguration
-import io.airbyte.api.model.generated.ConnectionRead
-import io.airbyte.api.model.generated.ConnectionReadList
-import io.airbyte.api.model.generated.ResourceRequirements
-import io.airbyte.api.model.generated.ScopedResourceRequirements
-import io.airbyte.api.model.generated.SourceCreate
-import io.airbyte.api.model.generated.SourceDefinitionSpecificationRead
-import io.airbyte.api.model.generated.SourceDiscoverSchemaWriteRequestBody
-import io.airbyte.api.model.generated.SourceIdRequestBody
-import io.airbyte.api.model.generated.SourceRead
-import io.airbyte.api.model.generated.SourceSearch
-import io.airbyte.api.model.generated.SourceUpdate
-import io.airbyte.api.model.generated.SupportState
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
 import io.airbyte.api.problems.throwable.generated.LicenseEntitlementProblem
+import io.airbyte.api.server.generated.models.ActorListCursorPaginatedRequestBody
+import io.airbyte.api.server.generated.models.ActorListFilters
+import io.airbyte.api.server.generated.models.ActorStatus
+import io.airbyte.api.server.generated.models.ConnectionReadList
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.PartialSourceUpdate
+import io.airbyte.api.server.generated.models.ResourceRequirements
+import io.airbyte.api.server.generated.models.SourceCreate
+import io.airbyte.api.server.generated.models.SourceDefinitionSpecificationRead
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaWriteRequestBody
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SourceSearch
+import io.airbyte.api.server.generated.models.SourceUpdate
+import io.airbyte.api.server.generated.models.SupportState
+import io.airbyte.api.server.generated.models.SynchronousJobRead
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.commons.constants.AirbyteSecretConstants.AIRBYTE_SECRET_COORDINATE_PREFIX
 import io.airbyte.commons.entitlements.Entitlement
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
+import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.json.Jsons.clone
+import io.airbyte.commons.json.Jsons.deserialize
 import io.airbyte.commons.json.Jsons.emptyObject
+import io.airbyte.commons.json.Jsons.jsonNode
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.converters.ConfigurationUpdate
+import io.airbyte.commons.server.errors.BadObjectSchemaKnownException
 import io.airbyte.commons.server.errors.BadRequestException
 import io.airbyte.commons.server.handlers.helpers.ActorDefinitionHandlerHelper
 import io.airbyte.commons.server.handlers.helpers.CatalogConverter
@@ -41,17 +44,18 @@ import io.airbyte.commons.server.helpers.SourceHelpers
 import io.airbyte.commons.server.support.CurrentUserService
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.Configs
-import io.airbyte.config.JobStatus
-import io.airbyte.config.MapperConfig
 import io.airbyte.config.SourceConnection
 import io.airbyte.config.StandardSourceDefinition
+import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.SuggestedStreams
 import io.airbyte.config.helpers.FieldGenerator
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper.ActorDefinitionVersionWithOverrideStatus
+import io.airbyte.config.secrets.ConfigWithProcessedSecrets
 import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.JsonSecretsProcessor
 import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate
+import io.airbyte.config.secrets.SecretCoordinate.ExternalSecretCoordinate
 import io.airbyte.config.secrets.SecretReferenceConfig
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.ConfigWithSecretReferenceIdsInjected
@@ -59,14 +63,15 @@ import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.config.secrets.buildConfigWithSecretRefsJava
 import io.airbyte.config.secrets.persistence.SecretPersistence
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.CatalogService
-import io.airbyte.data.services.PartialUserConfigService
 import io.airbyte.data.services.SourceService
+import io.airbyte.data.services.WorkspaceService
 import io.airbyte.data.services.shared.SourceConnectionWithCount
 import io.airbyte.data.services.shared.WorkspaceResourceCursorPagination
 import io.airbyte.domain.models.ActorId
+import io.airbyte.domain.models.SecretReferenceScopeType
 import io.airbyte.domain.models.SecretStorage
 import io.airbyte.domain.models.SecretStorageId
 import io.airbyte.domain.models.WorkspaceId
@@ -74,8 +79,6 @@ import io.airbyte.domain.services.entitlements.ConnectorConfigEntitlementService
 import io.airbyte.domain.services.secrets.SecretPersistenceService
 import io.airbyte.domain.services.secrets.SecretReferenceService
 import io.airbyte.domain.services.secrets.SecretStorageService
-import io.airbyte.mappers.transformations.Mapper
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.persistence.job.factory.OAuthConfigSupplier
 import io.airbyte.protocol.models.JsonSchemaType
 import io.airbyte.protocol.models.v0.AirbyteCatalog
@@ -84,21 +87,22 @@ import io.airbyte.protocol.models.v0.CatalogHelpers
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.protocol.models.v0.Field
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.spyk
 import io.mockk.verify
-import jakarta.validation.Valid
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.IOException
-import java.util.Map
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.util.Optional
 import java.util.UUID
 import java.util.function.Consumer
 import java.util.function.Supplier
+import io.airbyte.api.server.generated.models.ScopedResourceRequirements as JavaScopedResourceRequirements
+import io.airbyte.api.server.generated.models.ScopedResourceRequirements as KotlinScopedResourceRequirements
 
 internal class SourceHandlerTest {
   lateinit var secretsRepositoryReader: SecretsRepositoryReader
@@ -118,9 +122,8 @@ internal class SourceHandlerTest {
   lateinit var oAuthConfigSupplier: OAuthConfigSupplier
   lateinit var actorDefinitionVersionHelper: ActorDefinitionVersionHelper
   lateinit var actorDefinitionVersionUpdater: ActorDefinitionVersionUpdater
-  lateinit var partialUserConfigService: PartialUserConfigService
-
   lateinit var sourceService: SourceService
+  lateinit var workspaceService: WorkspaceService
   lateinit var workspaceHelper: WorkspaceHelper
   lateinit var actorDefinitionHandlerHelper: ActorDefinitionHandlerHelper
   lateinit var licenseEntitlementChecker: LicenseEntitlementChecker
@@ -133,11 +136,10 @@ internal class SourceHandlerTest {
   lateinit var currentUserService: CurrentUserService
   lateinit var secretPersistence: SecretPersistence
 
-  private val catalogConverter = CatalogConverter(FieldGenerator(), mutableListOf<Mapper<out MapperConfig>>())
+  private val catalogConverter = CatalogConverter(FieldGenerator(), mutableListOf())
   private val apiPojoConverters = ApiPojoConverters(catalogConverter)
 
   @BeforeEach
-  @Throws(IOException::class)
   fun setUp() {
     catalogService = mockk(relaxed = true)
     secretsRepositoryReader = mockk(relaxed = true)
@@ -149,6 +151,7 @@ internal class SourceHandlerTest {
     oAuthConfigSupplier = mockk(relaxed = true)
     actorDefinitionVersionHelper = mockk(relaxed = true)
     sourceService = mockk(relaxed = true)
+    workspaceService = mockk(relaxed = true)
     workspaceHelper = mockk(relaxed = true)
     secretPersistenceService = mockk(relaxed = true)
     actorDefinitionHandlerHelper = mockk(relaxed = true)
@@ -160,8 +163,6 @@ internal class SourceHandlerTest {
     secretReferenceService = mockk(relaxed = true)
     currentUserService = mockk(relaxed = true)
     secretPersistence = mockk(relaxed = true)
-    partialUserConfigService = mockk(relaxed = true)
-
     every {
       licenseEntitlementChecker.checkEntitlement(
         any(),
@@ -192,88 +193,97 @@ internal class SourceHandlerTest {
     sourceDefinitionVersionWithOverrideStatus = ActorDefinitionVersionWithOverrideStatus(sourceDefinitionVersion, IS_VERSION_OVERRIDE_APPLIED)
 
     sourceDefinitionSpecificationRead =
-      SourceDefinitionSpecificationRead()
-        .sourceDefinitionId(standardSourceDefinition.getSourceDefinitionId())
-        .connectionSpecification(connectorSpecification.getConnectionSpecification())
-        .documentationUrl(connectorSpecification.getDocumentationUrl().toString())
+      SourceDefinitionSpecificationRead(
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionSpecification = connectorSpecification.connectionSpecification,
+        documentationUrl = connectorSpecification.documentationUrl.toString(),
+        jobInfo =
+          SynchronousJobRead(
+            id = UUID.randomUUID(),
+            configType = JobConfigType.GET_SPEC,
+            createdAt = 0L,
+            endedAt = 0L,
+            succeeded = true,
+          ),
+      )
 
     sourceConnection =
       SourceHelpers.generateSource(
-        standardSourceDefinition.getSourceDefinitionId(),
+        standardSourceDefinition.sourceDefinitionId,
         apiPojoConverters.scopedResourceReqsToInternal(RESOURCE_ALLOCATION),
       )
 
     sourceConnectionWithCount = SourceHelpers.generateSourceWithCount(sourceConnection)
 
-    sourceHandler =
-      SourceHandler(
-        catalogService = catalogService,
-        secretsRepositoryReader = secretsRepositoryReader,
-        validator = validator,
-        connectionsHandler = connectionsHandler,
-        uuidGenerator = uuidGenerator,
-        secretsProcessor = secretsProcessor,
-        configurationUpdate = configurationUpdate,
-        oAuthConfigSupplier = oAuthConfigSupplier,
-        actorDefinitionVersionHelper = actorDefinitionVersionHelper,
-        sourceService = sourceService,
-        workspaceHelper = workspaceHelper,
-        secretPersistenceService = secretPersistenceService,
-        actorDefinitionHandlerHelper = actorDefinitionHandlerHelper,
-        actorDefinitionVersionUpdater = actorDefinitionVersionUpdater,
-        licenseEntitlementChecker = licenseEntitlementChecker,
-        connectorConfigEntitlementService = connectorConfigEntitlementService,
-        catalogConverter = catalogConverter,
-        apiPojoConverters = apiPojoConverters,
-        airbyteEdition = Configs.AirbyteEdition.COMMUNITY,
-        secretsRepositoryWriter = secretsRepositoryWriter,
-        secretStorageService = secretStorageService,
-        secretReferenceService = secretReferenceService,
-        currentUserService = currentUserService,
-        partialUserConfigService = partialUserConfigService,
-      )
+    sourceHandler = createSourceHandler(Configs.AirbyteEdition.COMMUNITY)
   }
 
+  private fun createSourceHandler(
+    airbyteEdition: Configs.AirbyteEdition,
+    secretsProcessor: JsonSecretsProcessor = this.secretsProcessor,
+  ): SourceHandler =
+    SourceHandler(
+      catalogService = catalogService,
+      secretsRepositoryReader = secretsRepositoryReader,
+      validator = validator,
+      connectionsHandler = connectionsHandler,
+      uuidGenerator = uuidGenerator,
+      secretsProcessor = secretsProcessor,
+      configurationUpdate = configurationUpdate,
+      oAuthConfigSupplier = oAuthConfigSupplier,
+      actorDefinitionVersionHelper = actorDefinitionVersionHelper,
+      sourceService = sourceService,
+      workspaceService = workspaceService,
+      workspaceHelper = workspaceHelper,
+      secretPersistenceService = secretPersistenceService,
+      actorDefinitionHandlerHelper = actorDefinitionHandlerHelper,
+      actorDefinitionVersionUpdater = actorDefinitionVersionUpdater,
+      licenseEntitlementChecker = licenseEntitlementChecker,
+      connectorConfigEntitlementService = connectorConfigEntitlementService,
+      catalogConverter = catalogConverter,
+      apiPojoConverters = apiPojoConverters,
+      airbyteEdition = airbyteEdition,
+      secretsRepositoryWriter = secretsRepositoryWriter,
+      secretStorageService = secretStorageService,
+      secretReferenceService = secretReferenceService,
+      currentUserService = currentUserService,
+    )
+
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testCreateSource() {
     // ===== GIVEN =====
     // Create the SourceCreate request with the necessary fields.
     val sourceCreate =
-      SourceCreate()
-        .name(sourceConnection.getName())
-        .workspaceId(sourceConnection.getWorkspaceId())
-        .sourceDefinitionId(standardSourceDefinition.getSourceDefinitionId())
-        .connectionConfiguration(sourceConnection.getConfiguration())
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      SourceCreate(
+        name = sourceConnection.name,
+        workspaceId = sourceConnection.workspaceId,
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionConfiguration = sourceConnection.configuration,
+        resourceAllocation = KOTLIN_RESOURCE_ALLOCATION,
+      )
 
     // Set up basic mocks.
-    every { uuidGenerator.get() } returns sourceConnection.getSourceId()
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { uuidGenerator.get() } returns sourceConnection.sourceId
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
+        sourceConnection.workspaceId,
       )
     } returns sourceDefinitionVersion
     every {
       oAuthConfigSupplier.maskSourceOAuthParameters(
-        sourceDefinitionSpecificationRead.getSourceDefinitionId(),
-        sourceConnection.getWorkspaceId(),
-        sourceCreate.getConnectionConfiguration(),
-        sourceDefinitionVersion.getSpec(),
+        sourceDefinitionSpecificationRead.sourceDefinitionId,
+        sourceConnection.workspaceId,
+        sourceCreate.connectionConfiguration,
+        sourceDefinitionVersion.spec,
       )
-    } returns sourceCreate.getConnectionConfiguration()
+    } returns sourceCreate.connectionConfiguration
     every {
       actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersionWithOverrideStatus
 
@@ -285,54 +295,53 @@ internal class SourceHandlerTest {
     val secretStorage = mockk<SecretStorage>()
     val secretStorageId = SecretStorageId(UUID.randomUUID())
     every { secretStorage.id } returns secretStorageId
-    every { secretStorageService.getByWorkspaceId(WorkspaceId(sourceConnection.getWorkspaceId())) } returns secretStorage
+    every { secretStorageService.getByWorkspaceId(WorkspaceId(sourceConnection.workspaceId)) } returns secretStorage
 
     // Set up secret reference service mocks for the input configuration.
-    val configWithRefs = buildConfigWithSecretRefsJava(sourceConnection.getConfiguration())
+    val configWithRefs = buildConfigWithSecretRefsJava(sourceConnection.configuration)
     every {
       secretReferenceService.getConfigWithSecretReferences(
-        ActorId(sourceConnection.getSourceId()),
-        sourceCreate.getConnectionConfiguration(),
-        WorkspaceId(sourceConnection.getWorkspaceId()),
+        ActorId(sourceConnection.sourceId),
+        sourceCreate.connectionConfiguration,
+        WorkspaceId(sourceConnection.workspaceId),
       )
     } returns configWithRefs
 
     // Simulate secret persistence and reference ID insertion.
     val configWithProcessedSecrets =
       SecretReferenceHelpers.processConfigSecrets(
-        sourceCreate.getConnectionConfiguration(),
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceCreate.connectionConfiguration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
         secretStorageId,
       )
     every {
       secretsRepositoryWriter.createFromConfig(
-        sourceConnection.getWorkspaceId(),
+        sourceConnection.workspaceId,
         configWithProcessedSecrets,
         secretPersistence,
       )
-    } returns sourceCreate.getConnectionConfiguration()
+    } returns sourceCreate.connectionConfiguration
 
-    val configWithSecretRefIds = clone<JsonNode>(sourceCreate.getConnectionConfiguration())
+    val configWithSecretRefIds = clone<JsonNode>(sourceCreate.connectionConfiguration)
     (configWithSecretRefIds as ObjectNode).put("updated_with", "secret_reference_ids")
     every {
       secretReferenceService.createAndInsertSecretReferencesWithStorageId(
         configWithProcessedSecrets,
-        ActorId(sourceConnection.getSourceId()),
-        WorkspaceId(sourceConnection.getWorkspaceId()),
+        ActorId(sourceConnection.sourceId),
         secretStorageId,
         any(),
       )
     } returns ConfigWithSecretReferenceIdsInjected(configWithSecretRefIds)
 
     // Mock the persisted config that is retrieved after creation and persistence.
-    val persistedConfig = clone(sourceConnection).withConfiguration(configWithSecretRefIds)
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns persistedConfig
+    val persistedConfig = clone(sourceConnection).withConfiguration(configWithSecretRefIds).withIsDraft(false)
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns persistedConfig
     val configWithRefsAfterPersist = buildConfigWithSecretRefsJava(configWithSecretRefIds)
     every {
       secretReferenceService.getConfigWithSecretReferences(
-        ActorId(sourceConnection.getSourceId()),
+        ActorId(sourceConnection.sourceId),
         configWithSecretRefIds,
-        WorkspaceId(sourceConnection.getWorkspaceId()),
+        WorkspaceId(sourceConnection.workspaceId),
       )
     } returns configWithRefsAfterPersist
 
@@ -340,7 +349,7 @@ internal class SourceHandlerTest {
     every {
       secretsProcessor.prepareSecretsForOutput(
         configWithSecretRefIds,
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     } returns configWithSecretRefIds
 
@@ -352,55 +361,109 @@ internal class SourceHandlerTest {
     // Build the expected SourceRead using the updated configuration.
     val expectedSourceRead =
       SourceHelpers
-        .getSourceRead(sourceConnection, standardSourceDefinition, IS_VERSION_OVERRIDE_APPLIED, IS_ENTITLED, SUPPORT_STATE, RESOURCE_ALLOCATION)
-        .connectionConfiguration(configWithSecretRefIds)
-        .resourceAllocation(RESOURCE_ALLOCATION)
+        .getSourceRead(
+          sourceConnection,
+          standardSourceDefinition,
+          IS_VERSION_OVERRIDE_APPLIED,
+          IS_ENTITLED,
+          SUPPORT_STATE,
+          KOTLIN_RESOURCE_ALLOCATION,
+        ).copy(connectionConfiguration = configWithSecretRefIds, isDraft = false, resourceAllocation = KOTLIN_RESOURCE_ALLOCATION)
 
     Assertions.assertEquals(expectedSourceRead, actualSourceRead)
 
     verify {
-      secretsProcessor.prepareSecretsForOutput(configWithSecretRefIds, sourceDefinitionSpecificationRead.getConnectionSpecification())
+      secretsProcessor.prepareSecretsForOutput(configWithSecretRefIds, sourceDefinitionSpecificationRead.connectionSpecification!!)
     }
     verify {
       oAuthConfigSupplier.maskSourceOAuthParameters(
-        sourceDefinitionSpecificationRead.getSourceDefinitionId(),
-        sourceConnection.getWorkspaceId(),
-        sourceCreate.getConnectionConfiguration(),
-        sourceDefinitionVersion.getSpec(),
+        sourceDefinitionSpecificationRead.sourceDefinitionId,
+        sourceConnection.workspaceId,
+        sourceCreate.connectionConfiguration,
+        sourceDefinitionVersion.spec,
       )
     }
-    verify { sourceService.writeSourceConnectionNoSecrets(persistedConfig) }
+    // the handler writes a new connection without createdAt; the database fills it in
+    verify { sourceService.writeSourceConnectionNoSecrets(clone(persistedConfig).withCreatedAt(null)) }
     verify {
-      actorDefinitionVersionHelper.getSourceVersion(standardSourceDefinition, sourceConnection.getWorkspaceId())
+      actorDefinitionVersionHelper.getSourceVersion(standardSourceDefinition, sourceConnection.workspaceId)
     }
     verify {
-      validator.ensure(sourceDefinitionSpecificationRead.getConnectionSpecification(), sourceCreate.getConnectionConfiguration())
+      validator.ensure(sourceDefinitionSpecificationRead.connectionSpecification!!, sourceCreate.connectionConfiguration)
     }
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
+  fun `create source as draft uses partial validation and returns draft state`() {
+    val partialConfig = emptyObject()
+    val sourceCreate =
+      SourceCreate(
+        name = sourceConnection.name,
+        workspaceId = sourceConnection.workspaceId,
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionConfiguration = partialConfig,
+        createAsDraft = true,
+      )
+    val persistedSource = clone(sourceConnection).withConfiguration(partialConfig).withIsDraft(true)
+    val persistedSourceSlot = slot<SourceConnection>()
+
+    every { uuidGenerator.get() } returns sourceConnection.sourceId
+    every { sourceService.getStandardSourceDefinition(standardSourceDefinition.sourceDefinitionId) } returns standardSourceDefinition
+    every { actorDefinitionVersionHelper.getSourceVersion(standardSourceDefinition, sourceConnection.workspaceId) } returns sourceDefinitionVersion
+    every {
+      actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersionWithOverrideStatus
+    every {
+      oAuthConfigSupplier.maskSourceOAuthParameters(
+        standardSourceDefinition.sourceDefinitionId,
+        sourceConnection.workspaceId,
+        partialConfig,
+        connectorSpecification,
+      )
+    } returns partialConfig
+    every { secretsRepositoryWriter.createFromConfig(any(), any(), any()) } returns partialConfig
+    every { secretStorageService.getByWorkspaceId(WorkspaceId(sourceConnection.workspaceId)) } returns null
+    every { currentUserService.getCurrentUserIdIfExists() } returns Optional.empty()
+    every { sourceService.writeSourceConnectionNoSecrets(capture(persistedSourceSlot)) } returns Unit
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns persistedSource
+    every {
+      secretReferenceService.getConfigWithSecretReferences(
+        ActorId(sourceConnection.sourceId),
+        partialConfig,
+        WorkspaceId(sourceConnection.workspaceId),
+      )
+    } returns buildConfigWithSecretRefsJava(partialConfig)
+    every { secretsProcessor.prepareSecretsForOutput(partialConfig, connectorSpecification.connectionSpecification) } returns partialConfig
+
+    val result = sourceHandler.createSource(sourceCreate)
+
+    Assertions.assertTrue(persistedSourceSlot.captured.isDraft)
+    Assertions.assertEquals(true, result.isDraft)
+    verify { validator.ensurePartial(connectorSpecification.connectionSpecification, partialConfig) }
+  }
+
+  @Test
   fun testCreateSourceChecksConfigEntitlements() {
     val sourceCreate =
-      SourceCreate()
-        .name(sourceConnection.getName())
-        .workspaceId(sourceConnection.getWorkspaceId())
-        .sourceDefinitionId(standardSourceDefinition.getSourceDefinitionId())
-        .connectionConfiguration(sourceConnection.getConfiguration())
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      SourceCreate(
+        name = sourceConnection.name,
+        workspaceId = sourceConnection.workspaceId,
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionConfiguration = sourceConnection.configuration,
+        resourceAllocation = KOTLIN_RESOURCE_ALLOCATION,
+      )
 
-    every { uuidGenerator.get() } returns sourceConnection.getSourceId()
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { uuidGenerator.get() } returns sourceConnection.sourceId
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
+        sourceConnection.workspaceId,
       )
     } returns sourceDefinitionVersion
 
@@ -409,7 +472,7 @@ internal class SourceHandlerTest {
       connectorConfigEntitlementService.ensureEntitledConfig(
         any(),
         sourceDefinitionVersion,
-        sourceConnection.getConfiguration(),
+        sourceConnection.configuration,
       )
     } throws LicenseEntitlementProblem()
 
@@ -418,36 +481,31 @@ internal class SourceHandlerTest {
     ) { sourceHandler.createSource(sourceCreate) }
 
     verify {
-      actorDefinitionVersionHelper.getSourceVersion(standardSourceDefinition, sourceConnection.getWorkspaceId())
+      actorDefinitionVersionHelper.getSourceVersion(standardSourceDefinition, sourceConnection.workspaceId)
     }
     verify {
-      validator.ensure(sourceDefinitionSpecificationRead.getConnectionSpecification(), sourceConnection.getConfiguration())
+      validator.ensure(sourceDefinitionSpecificationRead.connectionSpecification!!, sourceConnection.configuration)
     }
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testCreateSourceNoEntitlementThrows() {
     val sourceCreate =
-      SourceCreate()
-        .name(sourceConnection.getName())
-        .workspaceId(sourceConnection.getWorkspaceId())
-        .sourceDefinitionId(standardSourceDefinition.getSourceDefinitionId())
-        .connectionConfiguration(sourceConnection.getConfiguration())
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      SourceCreate(
+        name = sourceConnection.name,
+        workspaceId = sourceConnection.workspaceId,
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionConfiguration = sourceConnection.configuration,
+        resourceAllocation = KOTLIN_RESOURCE_ALLOCATION,
+      )
 
-    every { uuidGenerator.get() } returns sourceConnection.getSourceId()
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { uuidGenerator.get() } returns sourceConnection.sourceId
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
+        sourceConnection.workspaceId,
       )
     } returns sourceDefinitionVersion
 
@@ -456,7 +514,7 @@ internal class SourceHandlerTest {
       licenseEntitlementChecker.ensureEntitled(
         any(),
         Entitlement.SOURCE_CONNECTOR,
-        standardSourceDefinition.getSourceDefinitionId(),
+        standardSourceDefinition.sourceDefinitionId,
       )
     } throws LicenseEntitlementProblem()
 
@@ -465,15 +523,14 @@ internal class SourceHandlerTest {
     ) { sourceHandler.createSource(sourceCreate) }
 
     verify {
-      actorDefinitionVersionHelper.getSourceVersion(standardSourceDefinition, sourceConnection.getWorkspaceId())
+      actorDefinitionVersionHelper.getSourceVersion(standardSourceDefinition, sourceConnection.workspaceId)
     }
     verify {
-      validator.ensure(sourceDefinitionSpecificationRead.getConnectionSpecification(), sourceConnection.getConfiguration())
+      validator.ensure(sourceDefinitionSpecificationRead.connectionSpecification!!, sourceConnection.configuration)
     }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testNonNullCreateSourceThrowsOnInvalidResourceAllocation() {
     val cloudSourceHandler =
       SourceHandler(
@@ -487,6 +544,7 @@ internal class SourceHandlerTest {
         oAuthConfigSupplier,
         actorDefinitionVersionHelper,
         sourceService,
+        workspaceService,
         workspaceHelper,
         secretPersistenceService,
         actorDefinitionHandlerHelper,
@@ -500,16 +558,16 @@ internal class SourceHandlerTest {
         secretStorageService,
         secretReferenceService,
         currentUserService,
-        partialUserConfigService,
       )
 
     val sourceCreate =
-      SourceCreate()
-        .name(sourceConnection.getName())
-        .workspaceId(sourceConnection.getWorkspaceId())
-        .sourceDefinitionId(standardSourceDefinition.getSourceDefinitionId())
-        .connectionConfiguration(DestinationHelpers.testDestinationJson)
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      SourceCreate(
+        name = sourceConnection.name,
+        workspaceId = sourceConnection.workspaceId,
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionConfiguration = DestinationHelpers.testDestinationJson,
+        resourceAllocation = KOTLIN_RESOURCE_ALLOCATION,
+      )
 
     Assertions.assertThrows(
       BadRequestException::class.java,
@@ -518,62 +576,59 @@ internal class SourceHandlerTest {
     )
   }
 
-  @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
-  fun testUpdateSource() {
+  @ParameterizedTest
+  @ValueSource(booleans = [true, false])
+  fun testUpdateSource(isDraft: Boolean) {
     // ===== GIVEN =====
     // Update the source name and configuration.
     val updatedSourceName = "my updated source name"
-    val newConfiguration = clone<JsonNode>(sourceConnection.getConfiguration())
+    val newConfiguration = clone<JsonNode>(sourceConnection.configuration)
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
-    val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForSourceRequest("3", "3 GB")
+    val newResourceAllocation = getResourceRequirementsForSourceRequest("3", "3 GB")
 
     val updatedSource =
       clone(sourceConnection)
         .withName(updatedSourceName)
         .withConfiguration(newConfiguration)
         .withTombstone(false)
+        .withIsDraft(isDraft)
         .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(newResourceAllocation))
 
     val sourceUpdate =
-      SourceUpdate()
-        .name(updatedSourceName)
-        .sourceId(sourceConnection.getSourceId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      SourceUpdate(
+        name = updatedSourceName,
+        sourceId = sourceConnection.sourceId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = toKotlinResourceAllocation(newResourceAllocation),
+      )
 
     // Set up basic mocks for the update.
     every {
       oAuthConfigSupplier.maskSourceOAuthParameters(
-        sourceDefinitionSpecificationRead.getSourceDefinitionId(),
-        sourceConnection.getWorkspaceId(),
+        sourceDefinitionSpecificationRead.sourceDefinitionId,
+        sourceConnection.workspaceId,
         newConfiguration,
-        sourceDefinitionVersion.getSpec(),
+        sourceDefinitionVersion.spec,
       )
     } returns newConfiguration
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersion
-    every { sourceService.getSourceDefinitionFromSource(sourceConnection.getSourceId()) } returns standardSourceDefinition
-    every { configurationUpdate.source(sourceConnection.getSourceId(), updatedSourceName, newConfiguration) } returns updatedSource
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
+    every { configurationUpdate.source(sourceConnection.sourceId, updatedSourceName, newConfiguration) } returns updatedSource
     every {
       actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersionWithOverrideStatus
-    every { sourceService.getSourceConnectionIfExists(sourceConnection.getSourceId()) } returns Optional.of<SourceConnection>(sourceConnection)
+    every { sourceService.getSourceConnectionIfExists(sourceConnection.sourceId) } returns Optional.of<SourceConnection>(sourceConnection)
 
     // Set up current user context.
     val currentUserId = UUID.randomUUID()
@@ -583,15 +638,15 @@ internal class SourceHandlerTest {
     val secretStorage = mockk<SecretStorage>()
     val secretStorageId = SecretStorageId(UUID.randomUUID())
     every { secretStorage.id } returns secretStorageId
-    every { secretStorageService.getByWorkspaceId(WorkspaceId(sourceConnection.getWorkspaceId())) } returns secretStorage
+    every { secretStorageService.getByWorkspaceId(WorkspaceId(sourceConnection.workspaceId)) } returns secretStorage
 
     // Set up secret reference service mocks for the previous config.
-    val previousConfigWithRefs = buildConfigWithSecretRefsJava(sourceConnection.getConfiguration())
+    val previousConfigWithRefs = buildConfigWithSecretRefsJava(sourceConnection.configuration)
     every {
       secretReferenceService.getConfigWithSecretReferences(
-        ActorId(sourceConnection.getSourceId()),
-        sourceConnection.getConfiguration(),
-        WorkspaceId(sourceConnection.getWorkspaceId()),
+        ActorId(sourceConnection.sourceId),
+        sourceConnection.configuration,
+        WorkspaceId(sourceConnection.workspaceId),
       )
     } returns previousConfigWithRefs
 
@@ -599,16 +654,17 @@ internal class SourceHandlerTest {
     val newConfigWithProcessedSecrets =
       SecretReferenceHelpers.processConfigSecrets(
         newConfiguration,
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
         secretStorageId,
       )
     every {
       secretsRepositoryWriter.updateFromConfig(
-        sourceConnection.getWorkspaceId(),
+        sourceConnection.workspaceId,
         previousConfigWithRefs,
         newConfigWithProcessedSecrets,
-        sourceDefinitionVersion.getSpec().getConnectionSpecification(),
+        sourceDefinitionVersion.spec.connectionSpecification,
         secretPersistence,
+        isDraft,
       )
     } returns newConfigWithProcessedSecrets.originalConfig
 
@@ -617,25 +673,27 @@ internal class SourceHandlerTest {
     every {
       secretReferenceService.createAndInsertSecretReferencesWithStorageId(
         newConfigWithProcessedSecrets,
-        ActorId(sourceConnection.getSourceId()),
-        WorkspaceId(sourceConnection.getWorkspaceId()),
+        ActorId(sourceConnection.sourceId),
         secretStorageId,
         any(),
       )
     } returns ConfigWithSecretReferenceIdsInjected(newConfigWithSecretRefIds)
 
     // Mock the updated config that is persisted and retrieved for building the source read.
-    val updatedSourceWithSecretRefIds = clone<SourceConnection>(updatedSource).withConfiguration(newConfigWithSecretRefIds)
+    val updatedSourceWithSecretRefIds =
+      clone<SourceConnection>(updatedSource)
+        .withConfiguration(newConfigWithSecretRefIds)
+        .withIsDraft(isDraft)
 
     // First call returns the original source connection, second call returns the updated one.
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection andThen updatedSourceWithSecretRefIds
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection andThen updatedSourceWithSecretRefIds
 
     val configWithRefsAfterPersist = buildConfigWithSecretRefsJava(newConfigWithSecretRefIds)
     every {
       secretReferenceService.getConfigWithSecretReferences(
-        ActorId(sourceConnection.getSourceId()),
+        ActorId(sourceConnection.sourceId),
         newConfigWithSecretRefIds,
-        WorkspaceId(sourceConnection.getWorkspaceId()),
+        WorkspaceId(sourceConnection.workspaceId),
       )
     } returns configWithRefsAfterPersist
 
@@ -643,7 +701,7 @@ internal class SourceHandlerTest {
     every {
       secretsProcessor.prepareSecretsForOutput(
         newConfigWithSecretRefIds,
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     } returns newConfigWithSecretRefIds
 
@@ -661,45 +719,44 @@ internal class SourceHandlerTest {
           IS_VERSION_OVERRIDE_APPLIED,
           IS_ENTITLED,
           SUPPORT_STATE,
-          newResourceAllocation,
-        ).connectionConfiguration(newConfigWithSecretRefIds)
+          toKotlinResourceAllocation(newResourceAllocation),
+        ).copy(connectionConfiguration = newConfigWithSecretRefIds)
 
     Assertions.assertEquals(expectedSourceRead, actualSourceRead)
 
     verify {
-      secretsProcessor.prepareSecretsForOutput(newConfigWithSecretRefIds, sourceDefinitionSpecificationRead.getConnectionSpecification())
+      secretsProcessor.prepareSecretsForOutput(newConfigWithSecretRefIds, sourceDefinitionSpecificationRead.connectionSpecification!!)
     }
     verify {
       oAuthConfigSupplier.maskSourceOAuthParameters(
-        sourceDefinitionSpecificationRead.getSourceDefinitionId(),
-        sourceConnection.getWorkspaceId(),
+        sourceDefinitionSpecificationRead.sourceDefinitionId,
+        sourceConnection.workspaceId,
         newConfiguration,
-        sourceDefinitionVersion.getSpec(),
+        sourceDefinitionVersion.spec,
       )
     }
-    verify { sourceService.writeSourceConnectionNoSecrets(updatedSourceWithSecretRefIds) }
+    // the handler writes a new connection without createdAt; the database fills it in
+    verify { sourceService.writeSourceConnectionNoSecrets(clone(updatedSourceWithSecretRefIds).withCreatedAt(null)) }
     verify {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     }
-    verify { validator.ensure(sourceDefinitionSpecificationRead.getConnectionSpecification(), newConfiguration) }
+    if (isDraft) {
+      verify { validator.ensurePartial(sourceDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
+    } else {
+      verify { validator.ensure(sourceDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
+    }
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testUpdateSourceChecksConfigEntitlements() {
     val updatedSourceName = "my updated source name for config entitlements"
-    val newConfiguration = sourceConnection.getConfiguration()
+    val newConfiguration = sourceConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
-    val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForSourceRequest("1", "1 GB")
+    val newResourceAllocation = getResourceRequirementsForSourceRequest("1", "1 GB")
 
     val expectedSourceConnection =
       clone(sourceConnection)
@@ -709,30 +766,31 @@ internal class SourceHandlerTest {
         .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(newResourceAllocation))
 
     val sourceUpdate =
-      SourceUpdate()
-        .name(updatedSourceName)
-        .sourceId(sourceConnection.getSourceId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      SourceUpdate(
+        name = updatedSourceName,
+        sourceId = sourceConnection.sourceId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = toKotlinResourceAllocation(newResourceAllocation),
+      )
 
     every {
       secretsProcessor.copySecrets(
-        sourceConnection.getConfiguration(),
+        sourceConnection.configuration,
         newConfiguration,
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     } returns newConfiguration
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersion
-    every { sourceService.getSourceDefinitionFromSource(sourceConnection.getSourceId()) } returns standardSourceDefinition
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection andThen expectedSourceConnection
-    every { configurationUpdate.source(sourceConnection.getSourceId(), updatedSourceName, newConfiguration) } returns expectedSourceConnection
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection andThen expectedSourceConnection
+    every { configurationUpdate.source(sourceConnection.sourceId, updatedSourceName, newConfiguration) } returns expectedSourceConnection
 
     // Not entitled
     every {
@@ -750,25 +808,19 @@ internal class SourceHandlerTest {
     verify {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     }
-    verify { validator.ensure(sourceDefinitionSpecificationRead.getConnectionSpecification(), newConfiguration) }
+    verify { validator.ensure(sourceDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testUpdateSourceNoEntitlementThrows() {
     val updatedSourceName = "my updated source name"
-    val newConfiguration = sourceConnection.getConfiguration()
+    val newConfiguration = sourceConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
-    val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForSourceRequest("3", "3 GB")
+    val newResourceAllocation = getResourceRequirementsForSourceRequest("3", "3 GB")
 
     val expectedSourceConnection =
       clone(sourceConnection)
@@ -778,37 +830,38 @@ internal class SourceHandlerTest {
         .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(newResourceAllocation))
 
     val sourceUpdate =
-      SourceUpdate()
-        .name(updatedSourceName)
-        .sourceId(sourceConnection.getSourceId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      SourceUpdate(
+        name = updatedSourceName,
+        sourceId = sourceConnection.sourceId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = toKotlinResourceAllocation(newResourceAllocation),
+      )
 
     every {
       secretsProcessor.copySecrets(
-        sourceConnection.getConfiguration(),
+        sourceConnection.configuration,
         newConfiguration,
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     } returns newConfiguration
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersion
-    every { sourceService.getSourceDefinitionFromSource(sourceConnection.getSourceId()) } returns standardSourceDefinition
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection andThen expectedSourceConnection
-    every { configurationUpdate.source(sourceConnection.getSourceId(), updatedSourceName, newConfiguration) } returns expectedSourceConnection
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection andThen expectedSourceConnection
+    every { configurationUpdate.source(sourceConnection.sourceId, updatedSourceName, newConfiguration) } returns expectedSourceConnection
 
     // Not entitled
     every {
       licenseEntitlementChecker.ensureEntitled(
         any(),
         Entitlement.SOURCE_CONNECTOR,
-        standardSourceDefinition.getSourceDefinitionId(),
+        standardSourceDefinition.sourceDefinitionId,
       )
     } throws LicenseEntitlementProblem()
 
@@ -819,11 +872,11 @@ internal class SourceHandlerTest {
     verify {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     }
-    verify { validator.ensure(sourceDefinitionSpecificationRead.getConnectionSpecification(), newConfiguration) }
+    verify { validator.ensure(sourceDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
   }
 
   @Test
@@ -840,6 +893,7 @@ internal class SourceHandlerTest {
         oAuthConfigSupplier,
         actorDefinitionVersionHelper,
         sourceService,
+        workspaceService,
         workspaceHelper,
         secretPersistenceService,
         actorDefinitionHandlerHelper,
@@ -853,20 +907,20 @@ internal class SourceHandlerTest {
         secretStorageService,
         secretReferenceService,
         currentUserService,
-        partialUserConfigService,
       )
 
     val updatedSourceName = "my updated source name"
-    val newConfiguration = sourceConnection.getConfiguration()
+    val newConfiguration = sourceConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
-    val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForSourceRequest("3", "3 GB")
+    val newResourceAllocation = getResourceRequirementsForSourceRequest("3", "3 GB")
 
     val sourceUpdate =
-      SourceUpdate()
-        .name(updatedSourceName)
-        .sourceId(sourceConnection.getSourceId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      SourceUpdate(
+        name = updatedSourceName,
+        sourceId = sourceConnection.sourceId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = toKotlinResourceAllocation(newResourceAllocation),
+      )
 
     Assertions.assertThrows(
       BadRequestException::class.java,
@@ -876,12 +930,11 @@ internal class SourceHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testUpgradeSourceVersion() {
-    val sourceIdRequestBody = SourceIdRequestBody().sourceId(sourceConnection.getSourceId())
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = sourceConnection.sourceId)
 
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection
-    every { sourceService.getStandardSourceDefinition(standardSourceDefinition.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(standardSourceDefinition.sourceDefinitionId) } returns standardSourceDefinition
 
     sourceHandler.upgradeSourceVersion(sourceIdRequestBody)
 
@@ -892,7 +945,6 @@ internal class SourceHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testGetSource() {
     val expectedSourceRead =
       SourceHelpers.getSourceRead(
@@ -901,31 +953,31 @@ internal class SourceHandlerTest {
         IS_VERSION_OVERRIDE_APPLIED,
         IS_ENTITLED,
         SUPPORT_STATE,
-        RESOURCE_ALLOCATION,
+        KOTLIN_RESOURCE_ALLOCATION,
       )
-    val sourceIdRequestBody = SourceIdRequestBody().sourceId(expectedSourceRead.getSourceId())
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = expectedSourceRead.sourceId)
 
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersion
-    every { sourceService.getSourceDefinitionFromSource(sourceConnection.getSourceId()) } returns standardSourceDefinition
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
     every {
       secretsProcessor.prepareSecretsForOutput(
-        sourceConnection.getConfiguration(),
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceConnection.configuration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns sourceConnection.getConfiguration()
+    } returns sourceConnection.configuration
     every {
       actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersionWithOverrideStatus
     every {
@@ -937,7 +989,7 @@ internal class SourceHandlerTest {
     } answers {
       ConfigWithSecretReferences(
         secondArg(),
-        Map.of<String, SecretReferenceConfig>(),
+        mapOf(),
       )
     }
 
@@ -948,16 +1000,136 @@ internal class SourceHandlerTest {
     verify {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     }
     verify {
       secretsProcessor.prepareSecretsForOutput(
-        sourceConnection.getConfiguration(),
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceConnection.configuration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     }
+  }
+
+  @Test
+  fun testGetSourceReturnsSecretCoordinatesOnCloud() {
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = sourceConnection.sourceId)
+
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersion
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersionWithOverrideStatus
+    sourceDefinitionVersion.withSpec(
+      ConnectorSpecification().withConnectionSpecification(
+        connectorSpecification.connectionSpecification["specification"],
+      ),
+    )
+    val secretCoordinate = "external_secret_123abc"
+    every {
+      secretReferenceService.getConfigWithSecretReferences(
+        any(),
+        any(),
+        any(),
+      )
+    } returns
+      ConfigWithSecretReferences(
+        sourceConnection.configuration,
+        mapOf(
+          "$.$API_KEY_FIELD" to
+            SecretReferenceConfig(
+              ExternalSecretCoordinate(secretCoordinate),
+              SecretStorage.DEFAULT_SECRET_STORAGE_ID.value,
+            ),
+        ),
+      )
+
+    val actualSourceRead =
+      createSourceHandler(Configs.AirbyteEdition.CLOUD, JsonSecretsProcessor())
+        .getSource(sourceIdRequestBody, true)
+
+    Assertions.assertEquals(
+      "$AIRBYTE_SECRET_COORDINATE_PREFIX$secretCoordinate",
+      actualSourceRead.connectionConfiguration[API_KEY_FIELD].asText(),
+    )
+  }
+
+  @Test
+  fun testGetSourceWithMetadata() {
+    val workspaceName = "My Test Workspace"
+    val expectedSourceRead =
+      SourceHelpers.getSourceRead(
+        sourceConnection,
+        standardSourceDefinition,
+        IS_VERSION_OVERRIDE_APPLIED,
+        IS_ENTITLED,
+        SUPPORT_STATE,
+        KOTLIN_RESOURCE_ALLOCATION,
+      )
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = expectedSourceRead.sourceId)
+
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersion
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
+    every {
+      secretsProcessor.prepareSecretsForOutput(
+        sourceConnection.configuration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
+      )
+    } returns sourceConnection.configuration
+    every {
+      actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersionWithOverrideStatus
+    every {
+      secretReferenceService.getConfigWithSecretReferences(
+        any(),
+        any(),
+        any(),
+      )
+    } answers {
+      ConfigWithSecretReferences(
+        secondArg(),
+        mapOf(),
+      )
+    }
+
+    val workspace = StandardWorkspace().withWorkspaceId(sourceConnection.workspaceId).withName(workspaceName)
+    every { workspaceService.getStandardWorkspaceNoSecrets(sourceConnection.workspaceId, false) } returns workspace
+
+    val result = sourceHandler.getSourceWithMetadata(sourceIdRequestBody)
+
+    Assertions.assertEquals(expectedSourceRead.sourceId, result.sourceId)
+    Assertions.assertEquals(expectedSourceRead.sourceDefinitionId, result.sourceDefinitionId)
+    Assertions.assertEquals(expectedSourceRead.workspaceId, result.workspaceId)
+    Assertions.assertEquals(expectedSourceRead.name, result.name)
+    Assertions.assertEquals(expectedSourceRead.sourceName, result.sourceName)
+    Assertions.assertEquals(expectedSourceRead.connectionConfiguration, result.connectionConfiguration)
+    Assertions.assertEquals(expectedSourceRead.icon, result.icon)
+    Assertions.assertEquals(workspaceName, result.metadata.workspaceName)
   }
 
   @Test
@@ -970,13 +1142,11 @@ internal class SourceHandlerTest {
           IS_VERSION_OVERRIDE_APPLIED,
           IS_ENTITLED,
           SUPPORT_STATE,
-          RESOURCE_ALLOCATION,
-        ).numConnections(0)
-        .apply { status = ActorStatus.ACTIVE }
+          KOTLIN_RESOURCE_ALLOCATION,
+        ).copy(numConnections = 0, status = ActorStatus.ACTIVE)
 
     val workspaceIdRequestBody =
-      ActorListCursorPaginatedRequestBody()
-        .workspaceId(sourceConnectionWithCount.source.workspaceId)
+      ActorListCursorPaginatedRequestBody(workspaceId = sourceConnectionWithCount.source.workspaceId)
 
     every { sourceService.getSourceConnection(sourceConnectionWithCount.source.sourceId) } returns sourceConnectionWithCount.source
     every { sourceService.buildCursorPagination(any(), any(), any(), any(), any()) } returns WorkspaceResourceCursorPagination(null, 10)
@@ -994,7 +1164,7 @@ internal class SourceHandlerTest {
     every {
       secretsProcessor.prepareSecretsForOutput(
         sourceConnectionWithCount.source.configuration,
-        sourceDefinitionSpecificationRead.connectionSpecification,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     } returns sourceConnectionWithCount.source.configuration
     every {
@@ -1013,7 +1183,7 @@ internal class SourceHandlerTest {
     verify {
       secretsProcessor.prepareSecretsForOutput(
         sourceConnectionWithCount.source.configuration,
-        sourceDefinitionSpecificationRead.connectionSpecification,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     }
     verify {
@@ -1029,7 +1199,6 @@ internal class SourceHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testListSourcesForWorkspaceWithPagination() {
     // Create multiple sources for pagination testing
     val source1 = createSourceConnectionWithCount("source1", 2)
@@ -1038,9 +1207,7 @@ internal class SourceHandlerTest {
 
     val workspaceId = source1.source.workspaceId
     val requestBody =
-      ActorListCursorPaginatedRequestBody()
-        .workspaceId(workspaceId)
-        .pageSize(10)
+      ActorListCursorPaginatedRequestBody(workspaceId = workspaceId, pageSize = 10)
 
     // Mock pagination service methods
     every { sourceService.buildCursorPagination(any(), any(), any(), any(), any()) } returns WorkspaceResourceCursorPagination(null, 10)
@@ -1082,18 +1249,14 @@ internal class SourceHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testListSourcesForWorkspaceWithFilters() {
     val workspaceId = sourceConnectionWithCount.source.workspaceId
     val requestBody =
-      ActorListCursorPaginatedRequestBody()
-        .workspaceId(workspaceId)
-        .pageSize(5)
-        .filters(
-          ActorListFilters()
-            .searchTerm("test")
-            .states(listOf(ActorStatus.ACTIVE)),
-        )
+      ActorListCursorPaginatedRequestBody(
+        workspaceId = workspaceId,
+        pageSize = 5,
+        filters = ActorListFilters(searchTerm = "test", states = listOf(ActorStatus.ACTIVE)),
+      )
 
     // Mock the pagination service methods with filters
     every { sourceService.buildCursorPagination(any(), any(), any(), true, 5) } returns WorkspaceResourceCursorPagination(null, 5)
@@ -1141,23 +1304,23 @@ internal class SourceHandlerTest {
       SourceConnection()
         .withSourceId(UUID.randomUUID())
         .withWorkspaceId(UUID.randomUUID())
-        .withSourceDefinitionId(standardSourceDefinition.getSourceDefinitionId())
+        .withSourceDefinitionId(standardSourceDefinition.sourceDefinitionId)
         .withName(name)
         .withConfiguration(emptyObject())
         .withTombstone(false)
+        .withCreatedAt(SourceHelpers.CREATED_AT)
 
     return SourceConnectionWithCount(
       source,
       "source-definition",
       connectionCount,
       null,
-      Map.of<JobStatus, Int>(),
+      emptyMap(),
       true,
     )
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testListSourcesForSourceDefinition() {
     val expectedSourceRead =
       SourceHelpers.getSourceRead(
@@ -1166,32 +1329,32 @@ internal class SourceHandlerTest {
         IS_VERSION_OVERRIDE_APPLIED,
         IS_ENTITLED,
         SUPPORT_STATE,
-        RESOURCE_ALLOCATION,
+        KOTLIN_RESOURCE_ALLOCATION,
       )
 
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection
-    every { sourceService.listSourcesForDefinition(sourceConnection.getSourceDefinitionId()) } returns
-      Lists.newArrayList<SourceConnection>(sourceConnection)
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.listSourcesForDefinition(sourceConnection.sourceDefinitionId) } returns
+      listOf(sourceConnection)
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersion
-    every { sourceService.getSourceDefinitionFromSource(sourceConnection.getSourceId()) } returns standardSourceDefinition
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
     every {
       secretsProcessor.prepareSecretsForOutput(
-        sourceConnection.getConfiguration(),
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceConnection.configuration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns sourceConnection.getConfiguration()
+    } returns sourceConnection.configuration
     every {
       actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersionWithOverrideStatus
     every {
@@ -1203,23 +1366,22 @@ internal class SourceHandlerTest {
     } answers {
       ConfigWithSecretReferences(
         secondArg(),
-        Map.of<String, SecretReferenceConfig>(),
+        mapOf(),
       )
     }
 
-    val actualSourceReadList = sourceHandler.listSourcesForSourceDefinition(sourceConnection.getSourceDefinitionId())
+    val actualSourceReadList = sourceHandler.listSourcesForSourceDefinition(sourceConnection.sourceDefinitionId)
 
-    Assertions.assertEquals(expectedSourceRead, actualSourceReadList.getSources().get(0))
+    Assertions.assertEquals(expectedSourceRead, actualSourceReadList.sources[0])
     verify {
       secretsProcessor.prepareSecretsForOutput(
-        sourceConnection.getConfiguration(),
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceConnection.configuration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testSearchSources() {
     val expectedSourceRead =
       SourceHelpers.getSourceRead(
@@ -1228,31 +1390,31 @@ internal class SourceHandlerTest {
         IS_VERSION_OVERRIDE_APPLIED,
         IS_ENTITLED,
         SUPPORT_STATE,
-        RESOURCE_ALLOCATION,
+        KOTLIN_RESOURCE_ALLOCATION,
       )
 
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection
-    every { sourceService.listSourceConnection() } returns Lists.newArrayList<SourceConnection>(sourceConnection)
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.listSourceConnection() } returns listOf(sourceConnection)
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersion
-    every { sourceService.getSourceDefinitionFromSource(sourceConnection.getSourceId()) } returns standardSourceDefinition
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
     every {
       secretsProcessor.prepareSecretsForOutput(
-        sourceConnection.getConfiguration(),
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceConnection.configuration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns sourceConnection.getConfiguration()
+    } returns sourceConnection.configuration
     every {
       actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersionWithOverrideStatus
     every {
@@ -1264,69 +1426,63 @@ internal class SourceHandlerTest {
     } answers {
       ConfigWithSecretReferences(
         secondArg(),
-        Map.of<String, SecretReferenceConfig>(),
+        mapOf(),
       )
     }
 
-    val validSourceSearch = SourceSearch().name(sourceConnection.getName())
+    val validSourceSearch = SourceSearch(name = sourceConnection.name)
     var actualSourceReadList = sourceHandler.searchSources(validSourceSearch)
-    Assertions.assertEquals(1, actualSourceReadList.getSources().size)
-    Assertions.assertEquals(expectedSourceRead, actualSourceReadList.getSources().get(0))
+    Assertions.assertEquals(1, actualSourceReadList.sources.size)
+    Assertions.assertEquals(expectedSourceRead, actualSourceReadList.sources[0])
 
-    val invalidSourceSearch = SourceSearch().name("invalid")
+    val invalidSourceSearch = SourceSearch(name = "invalid")
     actualSourceReadList = sourceHandler.searchSources(invalidSourceSearch)
-    Assertions.assertEquals(0, actualSourceReadList.getSources().size)
+    Assertions.assertEquals(0, actualSourceReadList.sources.size)
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testDeleteSourceAndDeleteSecrets() {
-    val newConfiguration = sourceConnection.getConfiguration()
+    val newConfiguration = sourceConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
 
     val expectedSourceConnection = clone(sourceConnection).withTombstone(true)
 
-    val sourceIdRequestBody = SourceIdRequestBody().sourceId(sourceConnection.getSourceId())
-    val standardSync = ConnectionHelpers.generateSyncWithSourceId(sourceConnection.getSourceId())
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = sourceConnection.sourceId)
+    val standardSync = ConnectionHelpers.generateSyncWithSourceId(sourceConnection.sourceId)
     val connectionRead = ConnectionHelpers.generateExpectedConnectionRead(standardSync)
-    val connectionReadList = ConnectionReadList().connections(mutableListOf<@Valid ConnectionRead?>(connectionRead))
-    val workspaceIdRequestBody = WorkspaceIdRequestBody().workspaceId(sourceConnection.getWorkspaceId())
+    val connectionReadList = ConnectionReadList(connections = listOf(connectionRead))
+    val workspaceIdRequestBody = WorkspaceIdRequestBody(workspaceId = sourceConnection.workspaceId)
 
-    every { sourceService.getSourceConnection(sourceConnection.getSourceId()) } returns sourceConnection andThen expectedSourceConnection
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection andThen expectedSourceConnection
     every {
       oAuthConfigSupplier.maskSourceOAuthParameters(
-        sourceDefinitionSpecificationRead.getSourceDefinitionId(),
-        sourceConnection.getWorkspaceId(),
+        sourceDefinitionSpecificationRead.sourceDefinitionId,
+        sourceConnection.workspaceId,
         newConfiguration,
-        sourceDefinitionVersion.getSpec(),
+        sourceDefinitionVersion.spec,
       )
     } returns newConfiguration
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersion
-    every { sourceService.getSourceDefinitionFromSource(sourceConnection.getSourceId()) } returns standardSourceDefinition
+    every { sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId) } returns standardSourceDefinition
     every { connectionsHandler.listConnectionsForWorkspace(workspaceIdRequestBody) } returns connectionReadList
     every {
       secretsProcessor.prepareSecretsForOutput(
-        sourceConnection.getConfiguration(),
-        sourceDefinitionSpecificationRead.getConnectionSpecification(),
+        sourceConnection.configuration,
+        sourceDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns sourceConnection.getConfiguration()
+    } returns sourceConnection.configuration
     every {
       actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
         standardSourceDefinition,
-        sourceConnection.getWorkspaceId(),
-        sourceConnection.getSourceId(),
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
       )
     } returns sourceDefinitionVersionWithOverrideStatus
     every {
@@ -1338,7 +1494,7 @@ internal class SourceHandlerTest {
     } answers {
       ConfigWithSecretReferences(
         secondArg(),
-        Map.of<String, SecretReferenceConfig>(),
+        mapOf(),
       )
     }
 
@@ -1346,32 +1502,32 @@ internal class SourceHandlerTest {
 
     verify { sourceService.tombstoneSource(any(), any(), any()) }
     verify { connectionsHandler.listConnectionsForWorkspace(workspaceIdRequestBody) }
-    verify { connectionsHandler.deleteConnection(connectionRead.getConnectionId()) }
-    verify { secretReferenceService.deleteActorSecretReferences(ActorId(sourceConnection.getSourceId())) }
+    verify { connectionsHandler.deleteConnection(connectionRead.connectionId) }
+    verify { secretReferenceService.deleteActorSecretReferences(ActorId(sourceConnection.sourceId)) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class)
   fun testWriteDiscoverCatalogResult() {
     val actorId = UUID.randomUUID()
     val catalogId = UUID.randomUUID()
     val connectorVersion = "0.0.1"
     val hashValue = "0123456789abcd"
     val expectedCatalog = clone(airbyteCatalog)
-    expectedCatalog.getStreams().forEach(Consumer { s: AirbyteStream? -> s!!.withSourceDefinedCursor(false) })
+    expectedCatalog.streams.forEach(Consumer { s: AirbyteStream? -> s!!.withSourceDefinedCursor(false) })
 
     val request =
-      SourceDiscoverSchemaWriteRequestBody()
-        .catalog(catalogConverter.toApi(expectedCatalog, ActorDefinitionVersion()))
-        .sourceId(actorId)
-        .connectorVersion(connectorVersion)
-        .configurationHash(hashValue)
+      SourceDiscoverSchemaWriteRequestBody(
+        catalog = catalogConverter.toApi(expectedCatalog, ActorDefinitionVersion()),
+        sourceId = actorId,
+        connectorVersion = connectorVersion,
+        configurationHash = hashValue,
+      )
 
     every { catalogService.writeActorCatalogWithFetchEvent(expectedCatalog, actorId, connectorVersion, hashValue) } returns catalogId
     val result = sourceHandler.writeDiscoverCatalogResult(request)
 
     verify { catalogService.writeActorCatalogWithFetchEvent(expectedCatalog, actorId, connectorVersion, hashValue) }
-    Assertions.assertEquals(result.getCatalogId(), catalogId)
+    Assertions.assertEquals(result.catalogId, catalogId)
   }
 
   @Test
@@ -1388,91 +1544,83 @@ internal class SourceHandlerTest {
 
     val airbyteCatalogWithOneStream =
       AirbyteCatalog().withStreams(
-        Lists.newArrayList<AirbyteStream?>(CatalogHelpers.createAirbyteStream("streamA", Field.of(SKU, JsonSchemaType.STRING))),
+        listOf(CatalogHelpers.createAirbyteStream("streamA", Field.of(SKU, JsonSchemaType.STRING))),
       )
     val airbyteCatalogWithTwoUnsuggestedStreams =
       AirbyteCatalog().withStreams(
-        Lists.newArrayList<AirbyteStream?>(
+        listOf(
           CatalogHelpers.createAirbyteStream("streamA", Field.of(SKU, JsonSchemaType.STRING)),
           CatalogHelpers.createAirbyteStream("streamB", Field.of(SKU, JsonSchemaType.STRING)),
         ),
       )
     val airbyteCatalogWithOneSuggestedAndOneUnsuggestedStream =
       AirbyteCatalog().withStreams(
-        Lists.newArrayList<AirbyteStream?>(
+        listOf(
           CatalogHelpers.createAirbyteStream("streamA", Field.of(SKU, JsonSchemaType.STRING)),
           CatalogHelpers.createAirbyteStream("streamB", Field.of(SKU, JsonSchemaType.STRING)),
         ),
       )
 
     val requestOne =
-      SourceDiscoverSchemaWriteRequestBody()
-        .catalog(
-          catalogConverter.toApi(airbyteCatalogWithOneStream, advNoSuggestedStreams),
-        ).sourceId(actorId)
-        .connectorVersion(connectorVersion)
-        .configurationHash(hashValue)
+      SourceDiscoverSchemaWriteRequestBody(
+        catalog = catalogConverter.toApi(airbyteCatalogWithOneStream, advNoSuggestedStreams),
+        sourceId = actorId,
+        connectorVersion = connectorVersion,
+        configurationHash = hashValue,
+      )
     val requestTwo =
-      SourceDiscoverSchemaWriteRequestBody()
-        .catalog(
-          catalogConverter.toApi(airbyteCatalogWithTwoUnsuggestedStreams, advNoSuggestedStreams),
-        ).sourceId(actorId)
-        .connectorVersion(connectorVersion)
-        .configurationHash(hashValue)
+      SourceDiscoverSchemaWriteRequestBody(
+        catalog = catalogConverter.toApi(airbyteCatalogWithTwoUnsuggestedStreams, advNoSuggestedStreams),
+        sourceId = actorId,
+        connectorVersion = connectorVersion,
+        configurationHash = hashValue,
+      )
     val requestThree =
-      SourceDiscoverSchemaWriteRequestBody()
-        .catalog(
-          catalogConverter.toApi(airbyteCatalogWithOneSuggestedAndOneUnsuggestedStream, advOneSuggestedStream),
-        ).sourceId(actorId)
-        .connectorVersion(connectorVersion)
-        .configurationHash(hashValue)
+      SourceDiscoverSchemaWriteRequestBody(
+        catalog = catalogConverter.toApi(airbyteCatalogWithOneSuggestedAndOneUnsuggestedStream, advOneSuggestedStream),
+        sourceId = actorId,
+        connectorVersion = connectorVersion,
+        configurationHash = hashValue,
+      )
 
-    Assertions.assertEquals(1, requestOne.getCatalog().getStreams().size)
+    Assertions.assertEquals(1, requestOne.catalog.streams.size)
     requestOne
-      .getCatalog()
-      .getStreams()
-      .forEach(Consumer { s: AirbyteStreamAndConfiguration? -> Assertions.assertEquals(true, s!!.getConfig().getSelected()) })
+      .catalog
+      .streams
+      .forEach { s -> Assertions.assertEquals(true, s.config!!.selected) }
     requestOne
-      .getCatalog()
-      .getStreams()
-      .forEach(Consumer { s: AirbyteStreamAndConfiguration? -> Assertions.assertEquals(true, s!!.getConfig().getSuggested()) })
+      .catalog
+      .streams
+      .forEach { s -> Assertions.assertEquals(true, s.config!!.suggested) }
 
-    Assertions.assertEquals(2, requestTwo.getCatalog().getStreams().size)
+    Assertions.assertEquals(2, requestTwo.catalog.streams.size)
     requestTwo
-      .getCatalog()
-      .getStreams()
-      .forEach(Consumer { s: AirbyteStreamAndConfiguration? -> Assertions.assertEquals(false, s!!.getConfig().getSelected()) })
+      .catalog
+      .streams
+      .forEach { s -> Assertions.assertEquals(false, s.config!!.selected) }
     requestTwo
-      .getCatalog()
-      .getStreams()
-      .forEach(Consumer { s: AirbyteStreamAndConfiguration? -> Assertions.assertEquals(false, s!!.getConfig().getSuggested()) })
+      .catalog
+      .streams
+      .forEach { s -> Assertions.assertEquals(false, s.config!!.suggested) }
 
-    Assertions.assertEquals(2, requestThree.getCatalog().getStreams().size)
+    Assertions.assertEquals(2, requestThree.catalog.streams.size)
     val firstStreamConfig =
       requestThree
-        .getCatalog()
-        .getStreams()
-        .get(0)
-        .getConfig()
-    Assertions.assertEquals(true, firstStreamConfig.getSuggested())
-    Assertions.assertEquals(true, firstStreamConfig.getSelected())
+        .catalog
+        .streams[0]
+        .config!!
+    Assertions.assertEquals(true, firstStreamConfig.suggested)
+    Assertions.assertEquals(true, firstStreamConfig.selected)
     val secondStreamConfig =
       requestThree
-        .getCatalog()
-        .getStreams()
-        .get(1)
-        .getConfig()
-    Assertions.assertEquals(false, secondStreamConfig.getSuggested())
-    Assertions.assertEquals(false, secondStreamConfig.getSelected())
+        .catalog
+        .streams[1]
+        .config!!
+    Assertions.assertEquals(false, secondStreamConfig.suggested)
+    Assertions.assertEquals(false, secondStreamConfig.selected)
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testCreateSourceHandleSecret() {
     val oauthDefinitionVersion =
       ActorDefinitionVersion()
@@ -1481,19 +1629,20 @@ internal class SourceHandlerTest {
 
     val sourceHandlerSpy = spyk(sourceHandler)
     val sourceCreate =
-      SourceCreate()
-        .name(sourceConnection.getName())
-        .workspaceId(sourceConnection.getWorkspaceId())
-        .sourceDefinitionId(standardSourceDefinition.getSourceDefinitionId())
-        .connectionConfiguration(sourceConnection.getConfiguration())
+      SourceCreate(
+        name = sourceConnection.name,
+        workspaceId = sourceConnection.workspaceId,
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionConfiguration = sourceConnection.configuration,
+      )
 
-    every { sourceHandlerSpy.createSource(any()) } returns SourceRead()
+    every { sourceHandlerSpy.createSource(any()) } returns SourceHelpers.getSourceRead(sourceConnection, standardSourceDefinition)
     every { sourceHandlerSpy.hydrateOAuthResponseSecret(any(), any()) } returns emptyObject()
-    every { sourceService.getStandardSourceDefinition(sourceCreate.getSourceDefinitionId()) } returns standardSourceDefinition
+    every { sourceService.getStandardSourceDefinition(sourceCreate.sourceDefinitionId) } returns standardSourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         standardSourceDefinition,
-        sourceCreate.getWorkspaceId(),
+        sourceCreate.workspaceId,
       )
     } returns oauthDefinitionVersion
 
@@ -1507,15 +1656,222 @@ internal class SourceHandlerTest {
 
     // Test that calling createSourceHandleSecret hits new code path if we have a secretId set.
     val secretCoordinate = AirbyteManagedSecretCoordinate("airbyte_test", 1)
-    sourceCreate.setSecretId(secretCoordinate.fullCoordinate)
-    sourceHandlerSpy.createSourceWithOptionalSecret(sourceCreate)
-    verify(exactly = 2) { sourceHandlerSpy.createSource(sourceCreate) }
+    val sourceCreateWithSecret = sourceCreate.copy(secretId = secretCoordinate.fullCoordinate)
+    sourceHandlerSpy.createSourceWithOptionalSecret(sourceCreateWithSecret)
+    // the request is immutable, so the secret path passes on a copy with the hydrated configuration
+    verify(exactly = 1) { sourceHandlerSpy.createSource(sourceCreate) }
+    verify(exactly = 1) { sourceHandlerSpy.createSource(match { it.secretId == secretCoordinate.fullCoordinate }) }
     verify { sourceHandlerSpy.hydrateOAuthResponseSecret(any(), any()) }
+  }
+
+  @Test
+  fun `updateSourceWithOptionalSecret hydrates secretId when inline OAuth server output secrets are disallowed`() {
+    verifyUpdateSourceWithOptionalSecretHydratesSecretId(allowInlineOAuthServerOutputSecrets = false)
+  }
+
+  @Test
+  fun `updateSourceWithOptionalSecret hydrates secretId when inline OAuth server output secrets are allowed`() {
+    verifyUpdateSourceWithOptionalSecretHydratesSecretId(allowInlineOAuthServerOutputSecrets = true)
+  }
+
+  @Test
+  fun `updateSourceWithOptionalSecret allows inline OAuth server output secrets when opted in`() {
+    val sourceHandlerSpy = spyk(sourceHandler)
+    val oauthDefinitionVersion = sourceDefinitionVersion.withSpec(generateLwaAdvancedAuthConnectorSpecification())
+    val inlineSecretConfiguration = jsonNode(mapOf(LWA_APP_ID_FIELD to "lwa-app-id"))
+    val partialSourceUpdate =
+      PartialSourceUpdate(
+        sourceId = sourceConnection.sourceId,
+        connectionConfiguration = inlineSecretConfiguration,
+      )
+
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceConnection.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns oauthDefinitionVersion
+    every { sourceHandlerSpy.partialUpdateSource(partialSourceUpdate) } returns
+      SourceHelpers.getSourceRead(sourceConnection, standardSourceDefinition)
+
+    sourceHandlerSpy.updateSourceWithOptionalSecret(partialSourceUpdate, allowInlineOAuthServerOutputSecrets = true)
+
+    verify { sourceHandlerSpy.partialUpdateSource(partialSourceUpdate) }
+  }
+
+  @Test
+  fun `updateSourceWithOptionalSecret rejects inline OAuth server output secrets by default`() {
+    val sourceHandlerSpy = spyk(sourceHandler)
+    val oauthDefinitionVersion = sourceDefinitionVersion.withSpec(generateLwaAdvancedAuthConnectorSpecification())
+    val inlineSecretConfiguration = jsonNode(mapOf(LWA_APP_ID_FIELD to "lwa-app-id"))
+    val partialSourceUpdate =
+      PartialSourceUpdate(
+        sourceId = sourceConnection.sourceId,
+        connectionConfiguration = inlineSecretConfiguration,
+      )
+
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceConnection.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns oauthDefinitionVersion
+    every { sourceHandlerSpy.partialUpdateSource(any()) } returns SourceHelpers.getSourceRead(sourceConnection, standardSourceDefinition)
+
+    Assertions.assertThrows(BadObjectSchemaKnownException::class.java) {
+      sourceHandlerSpy.updateSourceWithOptionalSecret(partialSourceUpdate, allowInlineOAuthServerOutputSecrets = false)
+    }
+
+    verify(exactly = 0) { sourceHandlerSpy.partialUpdateSource(any()) }
+  }
+
+  @Test
+  fun testFailedConfigWriteDoesNotDeleteOldSecretReferences() {
+    val sourceCreate =
+      SourceCreate(
+        name = sourceConnection.name,
+        workspaceId = sourceConnection.workspaceId,
+        sourceDefinitionId = standardSourceDefinition.sourceDefinitionId,
+        connectionConfiguration = sourceConnection.configuration,
+      )
+
+    every { uuidGenerator.get() } returns sourceConnection.sourceId
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionSpecificationRead.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+      )
+    } returns sourceDefinitionVersion
+
+    val secretStorage = mockk<SecretStorage>()
+    val secretStorageId = SecretStorageId(UUID.randomUUID())
+    every { secretStorage.id } returns secretStorageId
+    every { secretStorageService.getByWorkspaceId(WorkspaceId(sourceConnection.workspaceId)) } returns secretStorage
+    every { currentUserService.getCurrentUserIdIfExists() } returns Optional.of(UUID.randomUUID())
+
+    // simulate config write failure — e.g. process killed during pod rollout
+    every { sourceService.writeSourceConnectionNoSecrets(any()) } throws RuntimeException("connection lost")
+
+    Assertions.assertThrows(RuntimeException::class.java) {
+      sourceHandler.createSource(sourceCreate)
+    }
+
+    // old secret references must not be deleted if the config write failed
+    verify(exactly = 0) {
+      secretReferenceService.cleanupDanglingSecretReferences(any(), any<SecretReferenceScopeType>(), any<ConfigWithProcessedSecrets>())
+    }
+  }
+
+  private fun verifyUpdateSourceWithOptionalSecretHydratesSecretId(allowInlineOAuthServerOutputSecrets: Boolean) {
+    val oauthDefinitionVersion =
+      sourceDefinitionVersion.withSpec(ConnectorSpecificationHelpers.generateAdvancedAuthConnectorSpecification())
+    val secretCoordinate = AirbyteManagedSecretCoordinate("airbyte_test", 1)
+    val connectionConfiguration = jsonNode(mapOf("refresh_token" to "refresh-token"))
+    val partialSourceUpdate =
+      PartialSourceUpdate(
+        sourceId = sourceConnection.sourceId,
+        secretId = secretCoordinate.fullCoordinate,
+        connectionConfiguration = connectionConfiguration,
+      )
+    val hydratedSecret =
+      jsonNode(
+        mapOf(
+          "refresh_token" to "hydrated-refresh-token",
+          "client_id" to "client-id",
+          "client_secret" to "client-secret",
+        ),
+      )
+    val expectedConnectionConfiguration =
+      jsonNode(
+        mapOf(
+          "refresh_token" to "hydrated-refresh-token",
+          "client_id" to "client-id",
+          "client_secret" to "client-secret",
+        ),
+      )
+    val sourceHandlerSpy = spyk(sourceHandler)
+
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceConnection.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns oauthDefinitionVersion
+    every { sourceHandlerSpy.hydrateOAuthResponseSecret(secretCoordinate.fullCoordinate, sourceConnection.workspaceId) } returns hydratedSecret
+    // the request is immutable, so the handler passes on a copy with the hydrated configuration
+    val hydratedUpdate = slot<PartialSourceUpdate>()
+    every { sourceHandlerSpy.partialUpdateSource(capture(hydratedUpdate)) } returns
+      SourceHelpers.getSourceRead(sourceConnection, standardSourceDefinition)
+
+    sourceHandlerSpy.updateSourceWithOptionalSecret(partialSourceUpdate, allowInlineOAuthServerOutputSecrets = allowInlineOAuthServerOutputSecrets)
+
+    Assertions.assertEquals(expectedConnectionConfiguration, hydratedUpdate.captured.connectionConfiguration)
+    Assertions.assertEquals(partialSourceUpdate.sourceId, hydratedUpdate.captured.sourceId)
+    verify { sourceHandlerSpy.hydrateOAuthResponseSecret(secretCoordinate.fullCoordinate, sourceConnection.workspaceId) }
+    verify(exactly = 1) { sourceHandlerSpy.partialUpdateSource(any()) }
+  }
+
+  private fun generateLwaAdvancedAuthConnectorSpecification(): ConnectorSpecification {
+    val spec = ConnectorSpecificationHelpers.generateAdvancedAuthConnectorSpecification()!!
+    (
+      spec
+        .advancedAuth
+        .oauthConfigSpecification
+        .completeOauthServerOutputSpecification
+        .get("properties")
+        .get("client_id") as ObjectNode
+    ).set<JsonNode>("path_in_connector_config", jsonNode(listOf(LWA_APP_ID_FIELD)))
+    return spec
+  }
+
+  /**
+   * Secrets saved by OAuthHandler.writeOAuthResponseSecret are read back here when a source is created or updated with a
+   * secretId. These payloads are in the saved format, so they must keep loading when the API models change.
+   */
+  @ParameterizedTest
+  @ValueSource(
+    strings = [
+      // the format saved today: every field present, request_error null
+      """{"request_succeeded":true,"request_error":null,"auth_payload":{"access_token":"token","refresh_token":"refresh"}}""",
+      // request_error left out entirely
+      """{"request_succeeded":true,"auth_payload":{"access_token":"token","refresh_token":"refresh"}}""",
+    ],
+  )
+  fun `hydrateOAuthResponseSecret reads saved OAuth responses`(savedPayload: String) {
+    val secretCoordinate = AirbyteManagedSecretCoordinate("airbyte_test", 1)
+    every { secretsRepositoryReader.fetchJsonSecretFromSecretPersistence(any(), secretPersistence) } returns deserialize(savedPayload)
+
+    val authPayload = sourceHandler.hydrateOAuthResponseSecret(secretCoordinate.fullCoordinate, UUID.randomUUID())
+
+    Assertions.assertEquals(jsonNode(mapOf("access_token" to "token", "refresh_token" to "refresh")), authPayload)
+  }
+
+  @Test
+  fun `hydrateOAuthResponseSecret keeps nested values in a saved OAuth response`() {
+    val secretCoordinate = AirbyteManagedSecretCoordinate("airbyte_test", 1)
+    val savedPayload =
+      """{"request_succeeded":true,"request_error":null,"auth_payload":{"credentials":{"access_token":"token","expires_in":3600},"scopes":["read","write"]}}"""
+    every { secretsRepositoryReader.fetchJsonSecretFromSecretPersistence(any(), secretPersistence) } returns deserialize(savedPayload)
+
+    val authPayload = sourceHandler.hydrateOAuthResponseSecret(secretCoordinate.fullCoordinate, UUID.randomUUID())
+
+    Assertions.assertEquals(deserialize(savedPayload)["auth_payload"], authPayload)
   }
 
   companion object {
     private const val API_KEY_FIELD = "apiKey"
     private const val API_KEY_VALUE = "987-xyz"
+    private const val LWA_APP_ID_FIELD = "lwa_app_id"
     private const val SHOES = "shoes"
     private const val SKU = "sku"
     private val airbyteCatalog: AirbyteCatalog =
@@ -1530,13 +1886,18 @@ internal class SourceHandlerTest {
     private val SUPPORT_STATE = SupportState.SUPPORTED
     private const val DEFAULT_MEMORY = "2 GB"
     private const val DEFAULT_CPU = "2"
-    private val RESOURCE_ALLOCATION: ScopedResourceRequirements? = getResourceRequirementsForSourceRequest(DEFAULT_CPU, DEFAULT_MEMORY)
+    private val RESOURCE_ALLOCATION: JavaScopedResourceRequirements = getResourceRequirementsForSourceRequest(DEFAULT_CPU, DEFAULT_MEMORY)
+    private val KOTLIN_RESOURCE_ALLOCATION: KotlinScopedResourceRequirements = toKotlinResourceAllocation(RESOURCE_ALLOCATION)
     private val ORG_ID: UUID = UUID.randomUUID()
 
     fun getResourceRequirementsForSourceRequest(
       defaultCpuRequest: String?,
       defaultMemoryRequest: String?,
-    ): ScopedResourceRequirements? =
-      ScopedResourceRequirements()._default(ResourceRequirements().cpuRequest(defaultCpuRequest).memoryRequest(defaultMemoryRequest))
+    ): JavaScopedResourceRequirements =
+      JavaScopedResourceRequirements(default = ResourceRequirements(cpuRequest = defaultCpuRequest, memoryRequest = defaultMemoryRequest))
+
+    // the handler converts the Java model it gets from ApiPojoConverters the same way
+    fun toKotlinResourceAllocation(resourceAllocation: JavaScopedResourceRequirements): KotlinScopedResourceRequirements =
+      Jsons.convertValue(resourceAllocation, KotlinScopedResourceRequirements::class.java)
   }
 }

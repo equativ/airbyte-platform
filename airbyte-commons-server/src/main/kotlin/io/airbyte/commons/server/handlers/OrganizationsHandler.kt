@@ -1,74 +1,116 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import datadog.trace.api.Trace
-import io.airbyte.api.model.generated.ListOrganizationSummariesRequestBody
-import io.airbyte.api.model.generated.ListOrganizationSummariesResponse
-import io.airbyte.api.model.generated.ListOrganizationsByUserRequestBody
-import io.airbyte.api.model.generated.ListWorkspacesByUserRequestBody
-import io.airbyte.api.model.generated.ListWorkspacesInOrganizationRequestBody
-import io.airbyte.api.model.generated.OrganizationCreateRequestBody
-import io.airbyte.api.model.generated.OrganizationIdRequestBody
-import io.airbyte.api.model.generated.OrganizationInfoRead
-import io.airbyte.api.model.generated.OrganizationRead
-import io.airbyte.api.model.generated.OrganizationReadList
-import io.airbyte.api.model.generated.OrganizationSummary
-import io.airbyte.api.model.generated.OrganizationUpdateRequestBody
-import io.airbyte.api.model.generated.Pagination
-import io.airbyte.api.model.generated.WorkspaceRead
-import io.airbyte.api.model.generated.WorkspaceReadList
+import io.airbyte.api.problems.ResourceType
+import io.airbyte.api.problems.model.generated.ProblemResourceData
+import io.airbyte.api.problems.throwable.generated.ResourceNotFoundProblem
+import io.airbyte.api.server.generated.models.ListOrganizationSummariesRequestBody
+import io.airbyte.api.server.generated.models.ListOrganizationSummariesResponse
+import io.airbyte.api.server.generated.models.ListOrganizationsByUserRequestBody
+import io.airbyte.api.server.generated.models.ListWorkspacesByUserRequestBody
+import io.airbyte.api.server.generated.models.ListWorkspacesInOrganizationRequestBody
+import io.airbyte.api.server.generated.models.OrganizationAgenticStatusUpdateRequestBody
+import io.airbyte.api.server.generated.models.OrganizationCreateRequestBody
+import io.airbyte.api.server.generated.models.OrganizationIdRequestBody
+import io.airbyte.api.server.generated.models.OrganizationInfoRead
+import io.airbyte.api.server.generated.models.OrganizationOnboardingStatus
+import io.airbyte.api.server.generated.models.OrganizationRead
+import io.airbyte.api.server.generated.models.OrganizationReadList
+import io.airbyte.api.server.generated.models.OrganizationSummary
+import io.airbyte.api.server.generated.models.OrganizationUpdateRequestBody
+import io.airbyte.api.server.generated.models.WorkspaceRead
+import io.airbyte.api.server.generated.models.WorkspaceReadList
+import io.airbyte.commons.entitlements.EntitlementService
 import io.airbyte.config.ConfigNotFoundType
 import io.airbyte.config.Organization
 import io.airbyte.config.Permission
 import io.airbyte.config.persistence.ConfigNotFoundException
-import io.airbyte.config.persistence.OrganizationPersistence
 import io.airbyte.data.services.OrganizationPaymentConfigService
-import io.airbyte.data.services.PermissionRedundantException
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.PermissionService
 import io.airbyte.data.services.shared.ResourcesByUserQueryPaginated
-import io.airbyte.validation.json.JsonValidationException
+import io.airbyte.domain.models.EntitlementPlan
+import io.airbyte.domain.models.OrganizationId
+import io.airbyte.domain.models.scim.ScimConfigurationStatus
+import io.airbyte.domain.services.scim.ScimAccessGate
+import io.airbyte.domain.services.scim.ScimConfigurationService
+import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.jooq.tools.StringUtils
-import java.io.IOException
 import java.util.Optional
 import java.util.UUID
 import java.util.function.Supplier
 
+private val logger = KotlinLogging.logger {}
+
 @Singleton
 open class OrganizationsHandler(
-  private val organizationPersistence: OrganizationPersistence,
+  private val organizationService: OrganizationService,
   private val permissionHandler: PermissionHandler,
   @Named("uuidGenerator") private val uuidGenerator: Supplier<UUID>,
   private val organizationPaymentConfigService: OrganizationPaymentConfigService,
   private val workspacesHandler: WorkspacesHandler,
   private val permissionService: PermissionService,
+  private val entitlementService: EntitlementService,
+  private val scimConfigurationService: ScimConfigurationService,
+  private val scimAccessGate: ScimAccessGate,
 ) {
   companion object {
-    private fun buildOrganizationRead(organization: Organization): OrganizationRead =
-      OrganizationRead()
-        .organizationId(organization.organizationId)
-        .organizationName(organization.name)
-        .email(organization.email)
-        .ssoRealm(organization.ssoRealm)
+    private fun buildOrganizationRead(
+      organization: Organization,
+      serializeIsAgentic: Boolean = false,
+    ): OrganizationRead {
+      val read =
+        OrganizationRead(
+          organizationId = organization.organizationId,
+          organizationName = organization.name,
+          email = organization.email,
+          ssoRealm = organization.ssoRealm,
+        )
+      if (serializeIsAgentic || organization.isAgentic) {
+        return read.copy(isAgentic = organization.isAgentic)
+      }
+      return read
+    }
   }
 
-  @Throws(IOException::class, JsonValidationException::class, PermissionRedundantException::class)
   fun createOrganization(request: OrganizationCreateRequestBody): OrganizationRead {
     val organizationName = request.organizationName
     val email = request.email
     val userId = request.userId
+    val isAgentic = request.isAgentic ?: false
     val orgId = uuidGenerator.get()
+
+    try {
+      // Add the organization to a Stigg trial plan.
+      // Note that Stigg is giving users access to features that they might need before they run a sync, so we need to
+      // add them to the EntitlementPlan immediately, as opposed to Orb where we wait for a first successful sync.
+      entitlementService.addOrUpdateOrganization(OrganizationId(orgId), EntitlementPlan.STANDARD_TRIAL)
+    } catch (exception: Exception) {
+      logger.error(exception) { "Error while adding organization $orgId to the Entitlement service." }
+      // TODO: once we've integrated fully with Stigg, throw instead of just logging
+      // throw EntitlementServiceUnableToAddOrganizationProblem(
+      //  "Failed to register organization with entitlement service",
+      //  ProblemEntitlementServiceData()
+      //      .organizationId(orgId)
+      //      .planId(EntitlementPlan.STANDARD_TRIAL.toString())
+      //      .errorMessage(exception.message ?: "Unknown entitlement service error")
+      // )
+    }
+
     val organization =
       Organization()
         .withOrganizationId(orgId)
         .withName(organizationName)
         .withEmail(email)
         .withUserId(userId)
-    organizationPersistence.createOrganization(organization)
+        .withIsAgentic(isAgentic)
+    organizationService.writeOrganization(organization)
 
     // Also create an OrgAdmin permission.
     permissionHandler.createPermission(
@@ -83,11 +125,16 @@ open class OrganizationsHandler(
     return buildOrganizationRead(organization)
   }
 
-  @Throws(IOException::class, ConfigNotFoundException::class)
+  fun deleteOrganization(organizationId: UUID) {
+    if (!organizationService.softDeleteOrganization(organizationId)) {
+      throw ResourceNotFoundProblem(ProblemResourceData().resourceId(organizationId.toString()).resourceType(ResourceType.ORGANIZATION))
+    }
+  }
+
   fun updateOrganization(request: OrganizationUpdateRequestBody): OrganizationRead {
     val organizationId = request.organizationId
     val organization =
-      organizationPersistence
+      organizationService
         .getOrganization(organizationId)
         .orElseThrow { ConfigNotFoundException(ConfigNotFoundType.ORGANIZATION, organizationId) }
 
@@ -103,51 +150,81 @@ open class OrganizationsHandler(
     }
 
     if (hasChanged) {
-      organizationPersistence.updateOrganization(organization)
+      organizationService.writeOrganization(organization)
     }
 
     return buildOrganizationRead(organization)
   }
 
-  @Throws(IOException::class, ConfigNotFoundException::class)
+  fun setOrganizationAgenticStatus(request: OrganizationAgenticStatusUpdateRequestBody): OrganizationRead {
+    val organizationId = request.organizationId
+    val organization =
+      organizationService
+        .setOrganizationAgenticStatus(organizationId, request.isAgentic)
+        .orElseThrow { ConfigNotFoundException(ConfigNotFoundType.ORGANIZATION, organizationId) }
+
+    return buildOrganizationRead(organization, serializeIsAgentic = true)
+  }
+
   fun getOrganization(request: OrganizationIdRequestBody): OrganizationRead {
     val organizationId = request.organizationId
     val organization =
-      organizationPersistence
-        .getOrganization(organizationId)
+      organizationService
+        .getActiveOrganization(organizationId)
         .orElseThrow { ConfigNotFoundException(ConfigNotFoundType.ORGANIZATION, organizationId) }
 
     return buildOrganizationRead(organization)
   }
 
-  @Throws(IOException::class)
-  fun listOrganizationsByUser(request: ListOrganizationsByUserRequestBody): OrganizationReadList {
-    val nameContains =
-      if (StringUtils.isBlank(request.nameContains)) {
-        Optional.empty<String>()
-      } else {
-        Optional.of(request.nameContains)
-      }
+  /**
+   * List organizations accessible to a user, excluding agentic (ADP-managed) orgs for
+   * non-instance-admins. Used by the Airbyte Cloud / Data Replication webapp paths.
+   *
+   * Public-API and Embedded-API callers must use [listAllOrganizationsByUser] instead so
+   * ADP customers can still see their own agentic orgs.
+   */
+  fun listOrganizationsByUser(request: ListOrganizationsByUserRequestBody): OrganizationReadList =
+    doListOrganizationsByUser(request, includeAgentic = false)
 
+  /**
+   * List every organization accessible to a user, including agentic (ADP-managed) ones.
+   * Used by the public API ([io.airbyte.server.apis.publicapi.services.OrganizationService.getOrganizationsByUser])
+   * and the Embedded API ([io.airbyte.server.apis.publicapi.controllers.EmbeddedController.listEmbeddedOrganizationsByUser]),
+   * where the caller (e.g. Sonar) is itself the ADP product and needs its agentic orgs visible.
+   */
+  fun listAllOrganizationsByUser(request: ListOrganizationsByUserRequestBody): OrganizationReadList =
+    doListOrganizationsByUser(request, includeAgentic = true)
+
+  private fun doListOrganizationsByUser(
+    request: ListOrganizationsByUserRequestBody,
+    includeAgentic: Boolean,
+  ): OrganizationReadList {
+    val nameContains = Optional.ofNullable(request.nameContains?.takeUnless { StringUtils.isBlank(it) })
+
+    val pagination = request.pagination
     val organizationReadList =
-      if (request.pagination != null) {
-        organizationPersistence
-          .listOrganizationsByUserIdPaginated(
-            ResourcesByUserQueryPaginated(
-              request.userId,
-              false,
-              request.pagination.pageSize,
-              request.pagination.rowOffset,
-            ),
-            nameContains,
-          ).map { buildOrganizationRead(it) }
+      if (pagination != null) {
+        val query =
+          ResourcesByUserQueryPaginated(
+            request.userId,
+            false,
+            pagination.pageSize!!,
+            pagination.rowOffset!!,
+          )
+        if (includeAgentic) {
+          organizationService.listAllOrganizationsByUserIdPaginated(query, nameContains)
+        } else {
+          organizationService.listOrganizationsByUserIdPaginated(query, nameContains)
+        }.map { buildOrganizationRead(it) }
       } else {
-        organizationPersistence
-          .listOrganizationsByUserId(request.userId, nameContains)
-          .map { buildOrganizationRead(it) }
+        if (includeAgentic) {
+          organizationService.listAllOrganizationsByUserId(request.userId, nameContains)
+        } else {
+          organizationService.listOrganizationsByUserId(request.userId, nameContains)
+        }.map { buildOrganizationRead(it) }
       }
 
-    return OrganizationReadList().organizations(organizationReadList)
+    return OrganizationReadList(organizations = organizationReadList)
   }
 
   /**
@@ -169,21 +246,23 @@ open class OrganizationsHandler(
    *   3. get member counts by org id
    *   4. get workspaces by org id
    */
-  @Trace
+  @WithSpan
   fun getOrganizationSummaries(request: ListOrganizationSummariesRequestBody): ListOrganizationSummariesResponse {
     val orgListReq =
-      ListOrganizationsByUserRequestBody()
-        .userId(request.userId)
-        .nameContains(request.nameContains)
-        .pagination(request.pagination)
+      ListOrganizationsByUserRequestBody(
+        userId = request.userId,
+        nameContains = request.nameContains,
+        pagination = request.pagination,
+      )
 
     val orgListResp: OrganizationReadList = this.listOrganizationsByUser(orgListReq)
 
     val workspaceListReq =
-      ListWorkspacesByUserRequestBody()
-        .userId(request.userId)
-        .nameContains(request.nameContains)
-        .pagination(request.pagination)
+      ListWorkspacesByUserRequestBody(
+        userId = request.userId,
+        nameContains = request.nameContains,
+        pagination = request.pagination,
+      )
 
     val workspaceListResp: WorkspaceReadList = workspacesHandler.listWorkspacesByUser(workspaceListReq)
 
@@ -197,14 +276,28 @@ open class OrganizationsHandler(
         .map { it.organizationId }
         .toSet()
 
+    // The workspace fallback can pull in agentic (ADP-managed) orgs that the initial
+    // listOrganizationsByUser call deliberately filtered out. Skip them here for non-instance-admins
+    // so they never re-enter orgListResp — keeps the SQL-level page-size contract intact, since
+    // post-fetch filtering would shrink page sizes below pageSize and break the infinite-scroll
+    // end-of-list heuristic.
+    val isInstanceAdmin =
+      permissionService
+        .getPermissionsForUser(request.userId)
+        .any { it.permissionType == Permission.PermissionType.INSTANCE_ADMIN }
+
+    val organizations = orgListResp.organizations.toMutableList()
     for (orgId in orgIdsToRetrieve) {
-      val retrieved = this.getOrganization(OrganizationIdRequestBody().organizationId(orgId))
-      orgListResp.addOrganizationsItem(retrieved)
+      val retrieved = this.getOrganization(OrganizationIdRequestBody(organizationId = orgId))
+      if (retrieved.isAgentic == true && !isInstanceAdmin) {
+        continue
+      }
+      organizations.add(retrieved)
     }
 
     val memberCounts =
       permissionService.getMemberCountsForOrganizationList(
-        orgListResp.organizations.map { it.organizationId },
+        organizations.map { it.organizationId },
       )
     val orgIdToMemberCount = memberCounts.associate { it.organizationId to it.count }
 
@@ -220,46 +313,75 @@ open class OrganizationsHandler(
       orgIdToWorkspaceMap.mapValues {
         if (it.value.isEmpty()) {
           val req =
-            ListWorkspacesInOrganizationRequestBody()
-              .organizationId(it.key)
-              .nameContains(request.nameContains)
-              .pagination(
-                Pagination()
-                  .pageSize(request.pagination.pageSize)
-                  .rowOffset(request.pagination.rowOffset),
-              )
+            ListWorkspacesInOrganizationRequestBody(
+              organizationId = it.key,
+              nameContains = request.nameContains,
+              pagination = request.pagination,
+            )
           val workspaces = workspacesHandler.listWorkspacesInOrganization(req)
-          workspaces.workspaces
+          workspaces.workspaces.orEmpty()
         } else {
           it.value
         }
       }
 
     val orgSummaries = mutableListOf<OrganizationSummary>()
-    for (org in orgListResp.organizations) {
+    for (org in organizations) {
       val summary =
-        OrganizationSummary()
-          .organization(org)
-          .workspaces(fullyPopulatedOrgMap[org.organizationId])
-          .memberCount(orgIdToMemberCount[org.organizationId])
+        OrganizationSummary(
+          organization = org,
+          workspaces = fullyPopulatedOrgMap[org.organizationId] ?: emptyList(),
+          memberCount = orgIdToMemberCount[org.organizationId] ?: 0,
+        )
       orgSummaries.add(summary)
     }
 
-    return ListOrganizationSummariesResponse()
-      .organizationSummaries(orgSummaries)
+    return ListOrganizationSummariesResponse(organizationSummaries = orgSummaries)
   }
 
-  private fun buildOrganizationInfoRead(organization: Organization): OrganizationInfoRead =
-    OrganizationInfoRead()
-      .organizationId(organization.organizationId)
-      .organizationName(organization.name)
-      .sso(organization.ssoRealm != null && organization.ssoRealm.isNotEmpty())
+  private fun buildOrganizationInfoRead(
+    organization: Organization,
+    scimEnabled: Boolean,
+  ): OrganizationInfoRead =
+    OrganizationInfoRead(
+      organizationId = organization.organizationId,
+      organizationName = organization.name,
+      sso = organization.ssoRealm != null && organization.ssoRealm.isNotEmpty(),
+      scim = scimEnabled,
+      onboardingStatus = toOnboardingStatus(organization),
+    )
 
+  // The column has no database constraint. An unknown value must not fail this call, because most of the webapp loads it.
+  private fun toOnboardingStatus(organization: Organization): OrganizationOnboardingStatus? {
+    val stored = organization.onboardingStatus ?: return null
+    val status = OrganizationOnboardingStatus.entries.firstOrNull { it.value == stored }
+    if (status == null) {
+      logger.error { "Organization ${organization.organizationId} has an unknown onboarding status: $stored" }
+    }
+    return status
+  }
+
+  @WithSpan
   fun getOrganizationInfo(organizationId: UUID): OrganizationInfoRead {
-    val organization = organizationPersistence.getOrganization(organizationId)
+    val organization = organizationService.getActiveOrganization(organizationId)
     if (organization.isEmpty) {
       throw io.airbyte.data.ConfigNotFoundException(ConfigNotFoundType.ORGANIZATION, organizationId.toString())
     }
-    return buildOrganizationInfoRead(organization.get())
+    return buildOrganizationInfoRead(organization.get(), isScimEnabled(OrganizationId(organizationId)))
   }
+
+  /**
+   * True only when SCIM is both configured as enabled and currently allowed for the organization.
+   * The access gate is checked second so organizations without an enabled configuration never pay
+   * for an entitlement lookup. Never throws: this flag is advisory, and both org-info endpoints are
+   * on the webapp's boot path.
+   */
+  private fun isScimEnabled(organizationId: OrganizationId): Boolean =
+    try {
+      scimConfigurationService.getConfiguration(organizationId).status == ScimConfigurationStatus.ENABLED &&
+        scimAccessGate.isAllowedForOrganizationInfo(organizationId)
+    } catch (e: Exception) {
+      logger.warn(e) { "Could not resolve SCIM state for organization ${organizationId.value}; reporting it as disabled" }
+      false
+    }
 }

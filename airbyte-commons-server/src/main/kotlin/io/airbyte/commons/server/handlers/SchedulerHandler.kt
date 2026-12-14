@@ -1,41 +1,44 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Charsets
-import com.google.common.collect.ImmutableSet
-import com.google.common.hash.HashFunction
-import com.google.common.hash.Hashing
-import io.airbyte.api.model.generated.AttemptInfoReadLogs
-import io.airbyte.api.model.generated.CheckConnectionRead
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ConnectionStream
-import io.airbyte.api.model.generated.ConnectionStreamRequestBody
-import io.airbyte.api.model.generated.DestinationCoreConfig
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.DestinationUpdate
-import io.airbyte.api.model.generated.JobConfigType
-import io.airbyte.api.model.generated.JobCreate
-import io.airbyte.api.model.generated.JobIdRequestBody
-import io.airbyte.api.model.generated.JobInfoRead
-import io.airbyte.api.model.generated.LogFormatType
-import io.airbyte.api.model.generated.SourceAutoPropagateChange
-import io.airbyte.api.model.generated.SourceCoreConfig
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRead
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRequestBody
-import io.airbyte.api.model.generated.SourceIdRequestBody
-import io.airbyte.api.model.generated.SourceUpdate
-import io.airbyte.api.model.generated.SynchronousJobRead
-import io.airbyte.api.model.generated.WorkloadPriority
+import io.airbyte.api.problems.model.generated.ProblemManualSyncTooFrequentData
+import io.airbyte.api.problems.throwable.generated.ActorNotReadyProblem
+import io.airbyte.api.problems.throwable.generated.BadRequestProblem
+import io.airbyte.api.problems.throwable.generated.ManualSyncTooFrequentProblem
+import io.airbyte.api.server.generated.models.CheckConnectionRead
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionStream
+import io.airbyte.api.server.generated.models.ConnectionStreamRequestBody
+import io.airbyte.api.server.generated.models.DestinationCoreConfig
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.DestinationUpdate
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.JobCreate
+import io.airbyte.api.server.generated.models.JobIdRequestBody
+import io.airbyte.api.server.generated.models.JobInfoRead
+import io.airbyte.api.server.generated.models.LogFormatType
+import io.airbyte.api.server.generated.models.SourceAutoPropagateChange
+import io.airbyte.api.server.generated.models.SourceCoreConfig
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRead
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRequestBody
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SourceUpdate
+import io.airbyte.api.server.generated.models.SynchronousJobRead
+import io.airbyte.api.server.generated.models.WorkloadPriority
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.security.md5
+import io.airbyte.commons.server.converters.AttemptLogs
 import io.airbyte.commons.server.converters.ConfigurationUpdate
 import io.airbyte.commons.server.converters.JobConverter
+import io.airbyte.commons.server.errors.NotFoundException
 import io.airbyte.commons.server.errors.ValueConflictKnownException
 import io.airbyte.commons.server.handlers.helpers.CatalogConverter
+import io.airbyte.commons.server.handlers.helpers.ConnectionScheduleHelper
 import io.airbyte.commons.server.handlers.helpers.ConnectionTimelineEventHelper
 import io.airbyte.commons.server.handlers.helpers.JobCreationAndStatusUpdateHelper
 import io.airbyte.commons.server.helpers.SecretSanitizer
@@ -47,6 +50,8 @@ import io.airbyte.commons.temporal.ManualOperationResult
 import io.airbyte.commons.version.Version
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.DestinationConnection
+import io.airbyte.config.Job
+import io.airbyte.config.JobStatus
 import io.airbyte.config.JobTypeResourceLimit
 import io.airbyte.config.SourceConnection
 import io.airbyte.config.StandardCheckConnectionOutput
@@ -57,18 +62,20 @@ import io.airbyte.config.WorkloadPriority.Companion.fromValue
 import io.airbyte.config.helpers.ResourceRequirementsUtils.getResourceRequirementsForJobType
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.StreamResetPersistence
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.CatalogService
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
+import io.airbyte.data.services.JobService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
+import io.airbyte.domain.services.dataworker.DataWorkerUsageService
+import io.airbyte.featureflag.EnforceDataWorkerCapacity
 import io.airbyte.featureflag.FeatureFlagClient
-import io.airbyte.metrics.MetricAttribute
+import io.airbyte.featureflag.Organization
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
-import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.persistence.job.JobCreator
 import io.airbyte.persistence.job.JobNotifier
 import io.airbyte.persistence.job.JobPersistence
@@ -77,10 +84,11 @@ import io.airbyte.persistence.job.factory.SyncJobFactory
 import io.airbyte.persistence.job.tracker.JobTracker
 import io.airbyte.protocol.models.v0.AirbyteCatalog
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Singleton
-import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 
 private val log = KotlinLogging.logger {}
@@ -90,7 +98,7 @@ private val log = KotlinLogging.logger {}
  */
 @Singleton
 open class SchedulerHandler
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     actorDefinitionService: ActorDefinitionService,
     private val catalogService: CatalogService,
@@ -118,6 +126,9 @@ open class SchedulerHandler
     private val catalogConverter: CatalogConverter,
     private val metricClient: MetricClient,
     private val secretSanitizer: SecretSanitizer,
+    private val dataWorkerUsageService: DataWorkerUsageService,
+    private val connectionScheduleHelper: ConnectionScheduleHelper,
+    private val jobService: JobService,
   ) {
     private val jobCreationAndStatusUpdateHelper =
       JobCreationAndStatusUpdateHelper(
@@ -128,9 +139,9 @@ open class SchedulerHandler
         jobTracker,
         connectionTimelineEventHelper,
         metricClient,
+        dataWorkerUsageService,
       )
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun checkSourceConnectionFromSourceId(sourceIdRequestBody: SourceIdRequestBody): CheckConnectionRead {
       val sourceId = sourceIdRequestBody.sourceId
       val source = sourceService.getSourceConnection(sourceId)
@@ -143,12 +154,19 @@ open class SchedulerHandler
       val resourceRequirements =
         getResourceRequirementsForJobType(sourceDef.resourceRequirements, JobTypeResourceLimit.JobType.CHECK_CONNECTION)
 
-      return reportConnectionStatus(
-        synchronousSchedulerClient.createSourceCheckConnectionJob(source, sourceVersion, isCustomConnector, resourceRequirements),
-      )
+      if (source.isDraft == true) {
+        jsonSchemaValidator.ensure(
+          sourceVersion.spec.connectionSpecification,
+          configWithTextualSecretPlaceholders(source.configuration, sourceVersion.spec.connectionSpecification),
+        )
+      }
+      val response = synchronousSchedulerClient.createSourceCheckConnectionJob(source, sourceVersion, isCustomConnector, resourceRequirements)
+      if (source.isDraft == true && response.isSuccess && response.output.status == StandardCheckConnectionOutput.Status.SUCCEEDED) {
+        sourceService.promoteSourceFromDraft(sourceId)
+      }
+      return reportConnectionStatus(response)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun checkSourceConnectionFromSourceCreate(sourceConfig: SourceCoreConfig): CheckConnectionRead {
       val sourceDef = sourceService.getStandardSourceDefinition(sourceConfig.sourceDefinitionId)
       val sourceVersion =
@@ -182,12 +200,6 @@ open class SchedulerHandler
       )
     }
 
-    @Throws(
-      ConfigNotFoundException::class,
-      IOException::class,
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun checkSourceConnectionFromSourceIdForUpdate(sourceUpdate: SourceUpdate): CheckConnectionRead {
       val updatedSource =
         configurationUpdate.source(sourceUpdate.sourceId, sourceUpdate.name, sourceUpdate.connectionConfiguration)
@@ -203,16 +215,16 @@ open class SchedulerHandler
       )
 
       val sourceCoreConfig =
-        SourceCoreConfig()
-          .sourceId(updatedSource.sourceId)
-          .connectionConfiguration(updatedSource.configuration)
-          .sourceDefinitionId(updatedSource.sourceDefinitionId)
-          .workspaceId(updatedSource.workspaceId)
+        SourceCoreConfig(
+          sourceId = updatedSource.sourceId,
+          connectionConfiguration = updatedSource.configuration,
+          sourceDefinitionId = updatedSource.sourceDefinitionId,
+          workspaceId = updatedSource.workspaceId,
+        )
 
       return checkSourceConnectionFromSourceCreate(sourceCoreConfig)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun checkDestinationConnectionFromDestinationId(destinationIdRequestBody: DestinationIdRequestBody): CheckConnectionRead {
       val destination = destinationService.getDestinationConnection(destinationIdRequestBody.destinationId)
       val destinationDef =
@@ -225,12 +237,20 @@ open class SchedulerHandler
       // the default settings in WorkerConfig.
       val resourceRequirements =
         getResourceRequirementsForJobType(destinationDef.resourceRequirements, JobTypeResourceLimit.JobType.CHECK_CONNECTION)
-      return reportConnectionStatus(
-        synchronousSchedulerClient.createDestinationCheckConnectionJob(destination, destinationVersion, isCustomConnector, resourceRequirements),
-      )
+      if (destination.isDraft == true) {
+        jsonSchemaValidator.ensure(
+          destinationVersion.spec.connectionSpecification,
+          configWithTextualSecretPlaceholders(destination.configuration, destinationVersion.spec.connectionSpecification),
+        )
+      }
+      val response =
+        synchronousSchedulerClient.createDestinationCheckConnectionJob(destination, destinationVersion, isCustomConnector, resourceRequirements)
+      if (destination.isDraft == true && response.isSuccess && response.output.status == StandardCheckConnectionOutput.Status.SUCCEEDED) {
+        destinationService.promoteDestinationFromDraft(destination.destinationId)
+      }
+      return reportConnectionStatus(response)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun checkDestinationConnectionFromDestinationCreate(destinationConfig: DestinationCoreConfig): CheckConnectionRead {
       val destDef = destinationService.getStandardDestinationDefinition(destinationConfig.destinationDefinitionId)
       val destinationVersion =
@@ -262,12 +282,6 @@ open class SchedulerHandler
       )
     }
 
-    @Throws(
-      JsonValidationException::class,
-      IOException::class,
-      ConfigNotFoundException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun checkDestinationConnectionFromDestinationIdForUpdate(destinationUpdate: DestinationUpdate): CheckConnectionRead {
       val updatedDestination =
         configurationUpdate
@@ -289,23 +303,21 @@ open class SchedulerHandler
       )
 
       val destinationCoreConfig =
-        DestinationCoreConfig()
-          .destinationId(updatedDestination.destinationId)
-          .connectionConfiguration(updatedDestination.configuration)
-          .destinationDefinitionId(updatedDestination.destinationDefinitionId)
-          .workspaceId(updatedDestination.workspaceId)
+        DestinationCoreConfig(
+          destinationId = updatedDestination.destinationId,
+          connectionConfiguration = updatedDestination.configuration,
+          destinationDefinitionId = updatedDestination.destinationDefinitionId,
+          workspaceId = updatedDestination.workspaceId,
+        )
 
       return checkDestinationConnectionFromDestinationCreate(destinationCoreConfig)
     }
 
-    @Throws(
-      ConfigNotFoundException::class,
-      IOException::class,
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun discoverSchemaForSourceFromSourceId(req: SourceDiscoverSchemaRequestBody): SourceDiscoverSchemaRead {
       val source = sourceService.getSourceConnection(req.sourceId)
+      if (source.isDraft == true) {
+        throw ActorNotReadyProblem()
+      }
 
       return discover(req, source)
     }
@@ -313,34 +325,27 @@ open class SchedulerHandler
     /**
      * Runs discover schema and does not disable other connections.
      */
-    @Throws(
-      ConfigNotFoundException::class,
-      IOException::class,
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun discover(
       req: SourceDiscoverSchemaRequestBody,
       source: SourceConnection,
     ): SourceDiscoverSchemaRead {
+      val workspace = workspaceService.getStandardWorkspaceNoSecrets(source.workspaceId, includeTombstone = true)
+      if (workspace.tombstone) {
+        throw NotFoundException("Cannot run discover on tombstoned workspace")
+      }
+
       val sourceId = req.sourceId
       val sourceDef = sourceService.getStandardSourceDefinition(source.sourceDefinitionId)
       val sourceVersion = actorDefinitionVersionHelper.getSourceVersion(sourceDef, source.workspaceId, sourceId)
 
-      val skipCacheCheck = req.disableCache != null && req.disableCache
+      val skipCacheCheck = req.disableCache == true
       // Skip cache check and run discover.
       if (skipCacheCheck) {
         return runDiscoverJobDiffAndConditionallyDisable(source, sourceDef, sourceVersion, req.priority, req.connectionId)
       }
 
       // Check cache.
-      val configHash =
-        HASH_FUNCTION
-          .hashBytes(
-            Jsons.serialize(source.configuration).toByteArray(
-              Charsets.UTF_8,
-            ),
-          ).toString()
+      val configHash = Jsons.serialize(source.configuration).toByteArray(StandardCharsets.UTF_8).md5()
       val connectorVersion = sourceVersion.dockerImageTag
 
       val existingCatalog =
@@ -358,27 +363,23 @@ open class SchedulerHandler
           AirbyteCatalog::class.java,
         )
       val emptyJob =
-        SynchronousJobRead()
-          .configId("NoConfiguration")
-          .configType(JobConfigType.DISCOVER_SCHEMA)
-          .id(UUID.randomUUID())
-          .createdAt(0L)
-          .endedAt(0L)
-          .logType(LogFormatType.FORMATTED)
-          .logs(AttemptInfoReadLogs().logLines(listOf()))
-          .succeeded(true)
-      return SourceDiscoverSchemaRead()
-        .catalog(catalogConverter.toApi(airbyteCatalog, sourceVersion))
-        .jobInfo(emptyJob)
-        .catalogId(existingCatalog.get().id)
+        SynchronousJobRead(
+          configId = "NoConfiguration",
+          configType = JobConfigType.DISCOVER_SCHEMA,
+          id = UUID.randomUUID(),
+          createdAt = 0L,
+          endedAt = 0L,
+          logType = LogFormatType.FORMATTED,
+          logs = AttemptLogs(),
+          succeeded = true,
+        )
+      return SourceDiscoverSchemaRead(
+        catalog = catalogConverter.toApi(airbyteCatalog, sourceVersion),
+        jobInfo = emptyJob,
+        catalogId = existingCatalog.get().id,
+      )
     }
 
-    @Throws(
-      ConfigNotFoundException::class,
-      IOException::class,
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     private fun runDiscoverJobDiffAndConditionallyDisable(
       source: SourceConnection,
       sourceDef: StandardSourceDefinition,
@@ -404,68 +405,47 @@ open class SchedulerHandler
 
       val schemaRead = retrieveDiscoveredSchema(persistedCatalogId, sourceVersion)
       // no connection to diff
-      if (connectionId == null || schemaRead.catalogId == null) {
+      val catalogId = schemaRead.catalogId
+      if (connectionId == null || catalogId == null) {
         return schemaRead
       }
 
-      return connectionsHandler.diffCatalogAndConditionallyDisable(connectionId, schemaRead.catalogId)
+      return connectionsHandler.diffCatalogAndConditionallyDisable(connectionId, catalogId)
     }
 
-    @Throws(
-      IOException::class,
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun applySchemaChangeForSource(sourceAutoPropagateChange: SourceAutoPropagateChange) {
-      log.info(
-        "Applying schema changes for source '{}' in workspace '{}'",
-        sourceAutoPropagateChange.sourceId,
-        sourceAutoPropagateChange.workspaceId,
-      )
-      if (sourceAutoPropagateChange.sourceId == null) {
-        log.warn("Missing required field sourceId for applying schema change.")
-        return
+      log.info {
+        "Applying schema changes for source '${sourceAutoPropagateChange.sourceId}' in workspace '${sourceAutoPropagateChange.workspaceId}'"
       }
+      val sourceId = sourceAutoPropagateChange.sourceId
+      val workspaceId = sourceAutoPropagateChange.workspaceId
+      val catalogId = sourceAutoPropagateChange.catalogId
+      val catalog = sourceAutoPropagateChange.catalog
 
-      if (sourceAutoPropagateChange.workspaceId == null ||
-        sourceAutoPropagateChange.catalogId == null ||
-        sourceAutoPropagateChange.catalog == null
-      ) {
-        metricClient.count(
-          OssMetricsRegistry.MISSING_APPLY_SCHEMA_CHANGE_INPUT,
-          1L,
-          MetricAttribute(MetricTags.SOURCE_ID, sourceAutoPropagateChange.sourceId.toString()),
-        )
-        log.warn(
-          "Missing required fields for applying schema change. sourceId: {}, workspaceId: {}, catalogId: {}, catalog: {}",
-          sourceAutoPropagateChange.sourceId,
-          sourceAutoPropagateChange.workspaceId,
-          sourceAutoPropagateChange.catalogId,
-          sourceAutoPropagateChange.catalog,
-        )
-        return
-      }
-
-      val workspace = workspaceService.getStandardWorkspaceNoSecrets(sourceAutoPropagateChange.workspaceId, true)
+      val workspace = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true)
       val connectionsForSource =
-        connectionsHandler.listConnectionsForSource(sourceAutoPropagateChange.sourceId, false)
+        connectionsHandler.listConnectionsForSource(sourceId, false)
       for (connectionRead in connectionsForSource.connections) {
         connectionsHandler.applySchemaChange(
           connectionRead.connectionId,
           workspace.workspaceId,
-          sourceAutoPropagateChange.catalogId,
-          sourceAutoPropagateChange.catalog,
+          catalogId,
+          catalog,
           true,
         )
       }
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun discoverSchemaForSourceFromSourceCreate(sourceCreate: SourceCoreConfig): SourceDiscoverSchemaRead {
+      val sourceId = sourceCreate.sourceId ?: throw BadRequestProblem()
+      val workspace = workspaceService.getStandardWorkspaceNoSecrets(sourceCreate.workspaceId, includeTombstone = true)
+      if (workspace.tombstone) {
+        throw NotFoundException("Cannot run discover on tombstoned workspace")
+      }
+
       val sourceDef = sourceService.getStandardSourceDefinition(sourceCreate.sourceDefinitionId)
       val sourceVersion =
-        actorDefinitionVersionHelper.getSourceVersion(sourceDef, sourceCreate.workspaceId, sourceCreate.sourceId)
+        actorDefinitionVersionHelper.getSourceVersion(sourceDef, sourceCreate.workspaceId, sourceId)
       val partialConfig =
         secretSanitizer.sanitizePartialConfig(
           sourceCreate.workspaceId,
@@ -483,6 +463,7 @@ open class SchedulerHandler
       // technically declared as required.
       val source =
         SourceConnection()
+          .withSourceId(sourceId)
           .withSourceDefinitionId(sourceCreate.sourceDefinitionId)
           .withConfiguration(partialConfig)
           .withWorkspaceId(sourceCreate.workspaceId)
@@ -497,48 +478,103 @@ open class SchedulerHandler
       return retrieveDiscoveredSchema(response, sourceVersion)
     }
 
-    @Throws(IOException::class, ConfigNotFoundException::class)
     private fun retrieveDiscoveredSchema(
       response: SynchronousResponse<UUID>,
       sourceVersion: ActorDefinitionVersion,
     ): SourceDiscoverSchemaRead {
-      val sourceDiscoverSchemaRead =
-        SourceDiscoverSchemaRead()
-          .jobInfo(jobConverter.getSynchronousJobRead(response))
-
-      if (response.isSuccess) {
-        val catalog = catalogService.getActorCatalogById(response.output)
-        val persistenceCatalog =
-          Jsons.`object`(
-            catalog.catalog,
-            AirbyteCatalog::class.java,
-          )
-        sourceDiscoverSchemaRead.catalog(catalogConverter.toApi(persistenceCatalog, sourceVersion))
-        sourceDiscoverSchemaRead.catalogId(response.output)
+      val jobInfo = jobConverter.getSynchronousJobRead(response)
+      if (!response.isSuccess) {
+        return SourceDiscoverSchemaRead(jobInfo = jobInfo)
       }
 
-      return sourceDiscoverSchemaRead
+      val catalog = catalogService.getActorCatalogById(response.output)
+      val persistenceCatalog =
+        Jsons.`object`(
+          catalog.catalog,
+          AirbyteCatalog::class.java,
+        )
+      return SourceDiscoverSchemaRead(
+        jobInfo = jobInfo,
+        catalog = catalogConverter.toApi(persistenceCatalog, sourceVersion),
+        catalogId = response.output,
+      )
     }
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
-    fun syncConnection(connectionIdRequestBody: ConnectionIdRequestBody): JobInfoRead = submitManualSyncToWorker(connectionIdRequestBody.connectionId)
+    fun syncConnection(
+      connectionIdRequestBody: ConnectionIdRequestBody,
+      organizationId: UUID? = null,
+      returnAfterJobId: Boolean = false,
+    ): JobInfoRead {
+      throwIfManualSyncTooFrequent(connectionIdRequestBody.connectionId)
+      ensureConnectionActorsReady(connectionIdRequestBody.connectionId)
+      return submitManualSyncToWorker(connectionIdRequestBody.connectionId, organizationId, returnAfterJobId)
+    }
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
-    fun resetConnection(connectionIdRequestBody: ConnectionIdRequestBody): JobInfoRead =
-      submitResetConnectionToWorker(connectionIdRequestBody.connectionId)
+    private fun throwIfManualSyncTooFrequent(connectionId: UUID) {
+      // A job that is still running is reported as a 409 conflict by the sync submission below.
+      val runningJobs = jobPersistence.listJobsForConnectionWithStatuses(connectionId, Job.REPLICATION_TYPES, JobStatus.NON_TERMINAL_STATUSES)
+      if (runningJobs.isNotEmpty()) {
+        return
+      }
 
-    @Throws(IOException::class, ConfigNotFoundException::class)
-    fun resetConnectionStream(connectionStreamRequestBody: ConnectionStreamRequestBody): JobInfoRead =
-      submitResetConnectionStreamsToWorker(connectionStreamRequestBody.connectionId, connectionStreamRequestBody.streams)
+      val lastSuccessfulSyncJob = jobService.lastSuccessfulJobForScope(connectionId.toString(), Job.SYNC_REPLICATION_TYPES) ?: return
+      val timeSinceLastSync = Duration.between(Instant.ofEpochSecond(lastSuccessfulSyncJob.createdAtInSecond), Instant.now())
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
+      val minimumInterval = connectionScheduleHelper.minimumManualSyncInterval(connectionId)
+      val enforcedInterval = minimumInterval.minus(MANUAL_SYNC_GRACE_PERIOD)
+      if (timeSinceLastSync >= enforcedInterval) {
+        return
+      }
+
+      throw ManualSyncTooFrequentProblem(
+        "Please wait ${describeInterval(minimumInterval)} between syncs.",
+        ProblemManualSyncTooFrequentData()
+          .connectionId(connectionId)
+          .minimumIntervalMinutes(minimumInterval.toMinutes())
+          .retryAfterSeconds(enforcedInterval.minus(timeSinceLastSync).seconds),
+      )
+    }
+
+    private fun describeInterval(interval: Duration): String =
+      if (interval.toMinutesPart() == 0) {
+        "${interval.toHours()} hour" + if (interval.toHours() == 1L) "" else "s"
+      } else {
+        "${interval.toMinutes()} minutes"
+      }
+
+    fun resetConnection(connectionIdRequestBody: ConnectionIdRequestBody): JobInfoRead {
+      ensureConnectionActorsReady(connectionIdRequestBody.connectionId)
+      return submitResetConnectionToWorker(connectionIdRequestBody.connectionId)
+    }
+
+    fun resetConnectionStream(connectionStreamRequestBody: ConnectionStreamRequestBody): JobInfoRead {
+      ensureConnectionActorsReady(connectionStreamRequestBody.connectionId)
+      return submitResetConnectionStreamsToWorker(connectionStreamRequestBody.connectionId, connectionStreamRequestBody.streams)
+    }
+
     fun createJob(jobCreate: JobCreate): JobInfoRead {
-      // Fail non-terminal jobs first to prevent failing to create a new job
-      jobCreationAndStatusUpdateHelper.failNonTerminalJobs(jobCreate.connectionId)
+      ensureConnectionActorsReady(jobCreate.connectionId)
+
+      // A retried CreateNewJob activity can call this while an earlier call is still in flight. Return the
+      // active job instead of failing it, because the workflow may already track it. The workflow fails
+      // orphaned jobs in ensureCleanJobState before it asks for a job. A stream reset or refresh requested
+      // in between waits for the next job.
+      val activeJob =
+        jobPersistence
+          .listJobsForConnectionWithStatuses(jobCreate.connectionId, Job.REPLICATION_TYPES, JobStatus.NON_TERMINAL_STATUSES)
+          .maxByOrNull { it.id }
+      if (activeJob != null) {
+        log.info { "Returning active job ${activeJob.id} for connection ${jobCreate.connectionId} instead of creating a new job" }
+        // An active job can have attempts. Reading their logs would make this retry path depend on log storage.
+        return JobInfoRead(
+          job = JobConverter.getJobRead(activeJob),
+          attempts = activeJob.attempts.map { JobConverter.getAttemptInfoWithoutLogsRead(it) },
+        )
+      }
 
       val standardSync = connectionService.getStandardSync(jobCreate.connectionId)
       val streamsToReset = streamResetPersistence.getStreamResets(jobCreate.connectionId)
-      log.info("Found the following streams to reset for connection {}: {}", jobCreate.connectionId, streamsToReset)
+      log.info { "Found the following streams to reset for connection ${jobCreate.connectionId}: $streamsToReset" }
       val streamsToRefresh = streamRefreshesHandler.getRefreshesForConnection(jobCreate.connectionId)
 
       if (!streamsToReset.isEmpty()) {
@@ -584,7 +620,7 @@ open class SchedulerHandler
       } else if (!streamsToRefresh.isEmpty()) {
         val jobId = jobFactory.createRefresh(jobCreate.connectionId, streamsToRefresh)
 
-        log.info("New refresh job created, with id: $jobId")
+        log.info { "New refresh job created, with id: $jobId" }
         val job = jobPersistence.getJob(jobId)
         jobCreationAndStatusUpdateHelper.emitJobToReleaseStagesMetric(OssMetricsRegistry.JOB_CREATED_BY_RELEASE_STAGE, job)
 
@@ -592,70 +628,131 @@ open class SchedulerHandler
       } else {
         val jobId = jobFactory.createSync(jobCreate.connectionId, jobCreate.isScheduled)
 
-        log.info("New job created, with id: $jobId")
+        log.info { "New job created, with id: $jobId" }
         val job = jobPersistence.getJob(jobId)
         jobCreationAndStatusUpdateHelper.emitJobToReleaseStagesMetric(OssMetricsRegistry.JOB_CREATED_BY_RELEASE_STAGE, job)
+        if (shouldTrackUsagePassively(jobCreate.connectionId)) {
+          try {
+            dataWorkerUsageService.insertUsageForCreatedJob(job)
+          } catch (e: Exception) {
+            log.error(e) { "Failed to insert passive data worker usage for job ${job.id}" }
+          }
+        }
 
         return jobConverter.getJobInfoRead(jobPersistence.getJob(jobId))
       }
     }
 
-    @Throws(IOException::class)
+    private fun ensureConnectionActorsReady(connectionId: UUID) {
+      val connection = connectionService.getStandardSync(connectionId)
+      if ((connection.sourceId != null && sourceService.getSourceConnection(connection.sourceId).isDraft == true) ||
+        (connection.destinationId != null && destinationService.getDestinationConnection(connection.destinationId).isDraft == true)
+      ) {
+        throw ActorNotReadyProblem()
+      }
+    }
+
     fun cancelJob(jobIdRequestBody: JobIdRequestBody): JobInfoRead {
-      log.info("Canceling job {}", jobIdRequestBody.id)
+      log.info { "Canceling job ${jobIdRequestBody.id}" }
       return submitCancellationToWorker(jobIdRequestBody.id)
     }
 
     private fun reportConnectionStatus(response: SynchronousResponse<StandardCheckConnectionOutput>): CheckConnectionRead {
-      val checkConnectionRead =
-        CheckConnectionRead()
-          .jobInfo(jobConverter.getSynchronousJobRead(response))
-
-      if (response.isSuccess) {
-        checkConnectionRead
-          .status(
-            response.output.status.convertTo<CheckConnectionRead.StatusEnum>(),
-          ).message(response.output.message)
+      val jobInfo = jobConverter.getSynchronousJobRead(response)
+      if (!response.isSuccess) {
+        return CheckConnectionRead(jobInfo = jobInfo)
       }
 
-      return checkConnectionRead
+      return CheckConnectionRead(
+        jobInfo = jobInfo,
+        status = response.output.status.convertTo<CheckConnectionRead.Status>(),
+        message = response.output.message,
+      )
     }
 
-    @Throws(IOException::class)
     private fun submitCancellationToWorker(jobId: Long): JobInfoRead {
       val job = jobPersistence.getJob(jobId)
 
       val cancellationResult = eventRunner.startNewCancellation(UUID.fromString(job.scope))
-      log.info(
-        "Cancellation result for job {}: failingReason={} errorCode={}",
-        jobId,
-        cancellationResult.failingReason,
-        cancellationResult.errorCode,
-      )
+      log.info { "Cancellation result for job $jobId: failingReason=${cancellationResult.failingReason} errorCode=${cancellationResult.errorCode}" }
       check(cancellationResult.failingReason == null) { cancellationResult.failingReason!! }
       // log connection timeline event (job cancellation).
       val attemptStats: MutableList<JobPersistence.AttemptStats> = ArrayList()
       for (attempt in job.attempts) {
-        attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.getAttemptNumber()))
+        attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.attemptNumber))
       }
-      log.info("Adding connection timeline event for job {} attemptStats={}", jobId, attemptStats)
+      log.info { "Adding connection timeline event for job $jobId attemptStats=$attemptStats" }
       connectionTimelineEventHelper.logJobCancellationEventInConnectionTimeline(job, attemptStats)
       // query same job ID again to get updated job info after cancellation
       return jobConverter.getJobInfoRead(jobPersistence.getJob(jobId))
     }
 
-    @Throws(IOException::class, IllegalStateException::class, JsonValidationException::class, ConfigNotFoundException::class)
-    private fun submitManualSyncToWorker(connectionId: UUID): JobInfoRead {
+    /**
+     * Whether the scheduler should record Data Worker usage itself, which it does only for
+     * organizations that are not under capacity enforcement.
+     *
+     * When enforcement cannot be resolved, skip passive tracking rather than defaulting to it. The
+     * enforced case is the one that matters: the connection manager workflow resolves
+     * [EnforceDataWorkerCapacity] independently and reserves through the capacity check, so
+     * skipping here costs nothing. Defaulting to passive instead writes a reservation that no
+     * capacity check ever gated, which `DataWorkerCapacityService.checkCapacityAndReserve` then
+     * treats as an already-granted admission — letting the organization exceed committed capacity.
+     * The cost of being wrong the other way is one unenforced job's usage going unrecorded.
+     */
+    private fun shouldTrackUsagePassively(connectionId: UUID): Boolean =
+      try {
+        val workspace = workspaceService.getStandardWorkspaceFromConnection(connectionId, false)
+        val organizationId = workspace.organizationId
+        if (organizationId == null) {
+          log.warn { "Workspace ${workspace.workspaceId} has no organization id; skipping passive data worker usage tracking." }
+          false
+        } else {
+          !featureFlagClient.boolVariation(EnforceDataWorkerCapacity, Organization(organizationId))
+        }
+      } catch (e: Exception) {
+        log.warn(e) { "Failed to resolve capacity enforcement for connection $connectionId; skipping passive data worker usage tracking." }
+        false
+      }
+
+    private fun submitManualSyncToWorker(
+      connectionId: UUID,
+      organizationId: UUID?,
+      returnAfterJobId: Boolean,
+    ): JobInfoRead {
       // get standard sync to validate connection id before submitting sync to temporal
       val sync = connectionService.getStandardSync(connectionId)
       check(sync.status == StandardSync.Status.ACTIVE) { "Can only sync an active connection" }
-      val manualSyncResult = eventRunner.startNewManualSync(connectionId)
+      val manualSyncResult =
+        if (returnAfterJobId || isDataWorkerCapacityEnforced(connectionId, organizationId)) {
+          // When data worker capacity is enforced, the connection manager workflow creates the job first
+          // and then may queue it for hours while waiting for capacity. Only wait for the job id to be
+          // created so the request returns promptly instead of blocking until the sync starts running.
+          eventRunner.startNewManualSyncAndWaitForJobId(connectionId)
+        } else {
+          eventRunner.startNewManualSync(connectionId)
+        }
       val jobInfo = readJobFromResult(manualSyncResult)
       connectionTimelineEventHelper.logManuallyStartedEventInConnectionTimeline(connectionId, jobInfo, null)
       return jobInfo
     }
 
-    @Throws(IOException::class)
+    private fun isDataWorkerCapacityEnforced(
+      connectionId: UUID,
+      organizationId: UUID?,
+    ): Boolean {
+      if (organizationId == null) {
+        log.debug { "No organization id supplied for connection $connectionId; defaulting to existing manual sync wait behavior." }
+        return false
+      }
+
+      return try {
+        featureFlagClient.boolVariation(EnforceDataWorkerCapacity, Organization(organizationId))
+      } catch (e: Exception) {
+        log.warn(e) { "Failed to resolve capacity enforcement for organization $organizationId; defaulting to existing manual sync wait behavior." }
+        false
+      }
+    }
+
     private fun submitResetConnectionToWorker(
       connectionId: UUID,
       streamsToReset: List<StreamDescriptor> = connectionService.getAllStreamsForConnection(connectionId),
@@ -671,7 +768,6 @@ open class SchedulerHandler
       return jobInfo
     }
 
-    @Throws(IOException::class, IllegalStateException::class, ConfigNotFoundException::class)
     private fun submitResetConnectionStreamsToWorker(
       connectionId: UUID,
       streams: List<ConnectionStream>,
@@ -685,11 +781,17 @@ open class SchedulerHandler
       return submitResetConnectionToWorker(connectionId, actualStreamsToReset)
     }
 
-    @Throws(IOException::class, IllegalStateException::class)
     fun readJobFromResult(manualOperationResult: ManualOperationResult): JobInfoRead {
       if (manualOperationResult.failingReason != null) {
         if (VALUE_CONFLICT_EXCEPTION_ERROR_CODE_SET.contains(manualOperationResult.errorCode)) {
-          throw ValueConflictKnownException(manualOperationResult.failingReason)
+          val detail =
+            if (manualOperationResult.errorCode == ErrorCode.WORKFLOW_DELETED) {
+              log.warn { "Cannot perform an operation on a deleted connection: ${manualOperationResult.failingReason}" }
+              "The connection has been deleted, so this operation cannot be completed."
+            } else {
+              manualOperationResult.failingReason
+            }
+          throw ValueConflictKnownException(detail)
         } else {
           throw IllegalStateException(manualOperationResult.failingReason)
         }
@@ -701,8 +803,9 @@ open class SchedulerHandler
     }
 
     companion object {
-      private val HASH_FUNCTION: HashFunction = Hashing.md5()
-
-      private val VALUE_CONFLICT_EXCEPTION_ERROR_CODE_SET: Set<ErrorCode?> = ImmutableSet.of(ErrorCode.WORKFLOW_DELETED, ErrorCode.WORKFLOW_RUNNING)
+      // The cooldown counts from the last successful sync job's creation, which can trail the user's request
+      // (Temporal latency, a workflow restarting between runs) or lead it (negative jitter on basic schedules).
+      private val MANUAL_SYNC_GRACE_PERIOD: Duration = Duration.ofMinutes(5)
+      private val VALUE_CONFLICT_EXCEPTION_ERROR_CODE_SET: Set<ErrorCode?> = setOf(ErrorCode.WORKFLOW_DELETED, ErrorCode.WORKFLOW_RUNNING)
     }
   }

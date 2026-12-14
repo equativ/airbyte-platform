@@ -1,51 +1,63 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.controllers
 
-import io.airbyte.api.generated.SourceApi
-import io.airbyte.api.model.generated.ActorCatalogWithUpdatedAt
-import io.airbyte.api.model.generated.ActorListCursorPaginatedRequestBody
-import io.airbyte.api.model.generated.CheckConnectionRead
-import io.airbyte.api.model.generated.DiscoverCatalogResult
-import io.airbyte.api.model.generated.ListResourcesForWorkspacesRequestBody
-import io.airbyte.api.model.generated.PartialSourceUpdate
-import io.airbyte.api.model.generated.SourceAutoPropagateChange
-import io.airbyte.api.model.generated.SourceCreate
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRead
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRequestBody
-import io.airbyte.api.model.generated.SourceDiscoverSchemaWriteRequestBody
-import io.airbyte.api.model.generated.SourceIdRequestBody
-import io.airbyte.api.model.generated.SourceRead
-import io.airbyte.api.model.generated.SourceReadList
-import io.airbyte.api.model.generated.SourceSearch
-import io.airbyte.api.model.generated.SourceUpdate
+import io.airbyte.api.server.generated.apis.SourceApi
+import io.airbyte.api.server.generated.models.ActorCatalogWithUpdatedAt
+import io.airbyte.api.server.generated.models.ActorListCursorPaginatedRequestBody
+import io.airbyte.api.server.generated.models.CheckConnectionRead
+import io.airbyte.api.server.generated.models.DiscoverCatalogResult
+import io.airbyte.api.server.generated.models.ListResourcesForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.PartialSourceUpdate
+import io.airbyte.api.server.generated.models.SourceAutoPropagateChange
+import io.airbyte.api.server.generated.models.SourceCreate
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRead
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRequestBody
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaWriteRequestBody
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SourceIdWithSecretCoordinatesRequestBody
+import io.airbyte.api.server.generated.models.SourceRead
+import io.airbyte.api.server.generated.models.SourceReadList
+import io.airbyte.api.server.generated.models.SourceReadWithMetadata
+import io.airbyte.api.server.generated.models.SourceSearch
+import io.airbyte.api.server.generated.models.SourceUpdate
 import io.airbyte.commons.annotation.AuditLogging
 import io.airbyte.commons.annotation.AuditLoggingProvider
-import io.airbyte.commons.auth.roles.AuthRoleConstants
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
 import io.airbyte.commons.server.handlers.SchedulerHandler
 import io.airbyte.commons.server.handlers.SourceHandler
 import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
 import io.airbyte.server.apis.execute
+import io.airbyte.server.auth.ConfigSearchRule
+import io.airbyte.server.auth.SourceDeleteRule
+import io.airbyte.server.auth.SourceReadOrWorkerRule
+import io.airbyte.server.auth.SourceReadRule
+import io.airbyte.server.auth.SourceSchemaChangeRule
+import io.airbyte.server.auth.SourceWriteOrWorkerRule
+import io.airbyte.server.auth.SourceWriteRule
+import io.airbyte.server.auth.WriteDiscoverCatalogResultRule
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
-import io.micronaut.http.annotation.Post
 import io.micronaut.http.annotation.Status
 import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.security.annotation.Secured
 import io.micronaut.security.rules.SecurityRule
 
-@Controller("/api/v1/sources")
+@Controller
 @Secured(SecurityRule.IS_AUTHENTICATED)
 open class SourceApiController(
   private val schedulerHandler: SchedulerHandler,
   private val sourceHandler: SourceHandler,
 ) : SourceApi {
-  @Post("/apply_schema_changes")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.SCHEDULER)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceSchemaChangeRule::class,
+  )
   override fun applySchemaChangeForSource(
     @Body sourceAutoPropagateChange: SourceAutoPropagateChange,
   ) {
@@ -55,35 +67,43 @@ open class SourceApiController(
     }
   }
 
-  @Post("/check_connection")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.SCHEDULER)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceWriteRule::class,
+  )
   override fun checkConnectionToSource(
     @Body sourceIdRequestBody: SourceIdRequestBody,
-  ): CheckConnectionRead? = execute { schedulerHandler.checkSourceConnectionFromSourceId(sourceIdRequestBody) }
+  ): CheckConnectionRead = execute { schedulerHandler.checkSourceConnectionFromSourceId(sourceIdRequestBody) }
 
-  @Post("/check_connection_for_update")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceWriteRule::class,
+  )
   override fun checkConnectionToSourceForUpdate(
     @Body sourceUpdate: SourceUpdate,
-  ): CheckConnectionRead? = execute { schedulerHandler.checkSourceConnectionFromSourceIdForUpdate(sourceUpdate) }
+  ): CheckConnectionRead = execute { schedulerHandler.checkSourceConnectionFromSourceIdForUpdate(sourceUpdate) }
 
-  @Post("/create")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.IO)
-  @AuditLogging(provider = AuditLoggingProvider.ONLY_ACTOR)
+  @AuditLogging(provider = AuditLoggingProvider.CONNECTOR)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceWriteRule::class,
+  )
   override fun createSource(
     @Body sourceCreate: SourceCreate,
-  ): SourceRead? = execute { sourceHandler.createSourceWithOptionalSecret(sourceCreate) }
+  ): SourceRead = execute { sourceHandler.createSourceWithOptionalSecret(sourceCreate) }
 
-  @Post("/delete")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.IO)
   @Status(
     HttpStatus.NO_CONTENT,
   )
-  @AuditLogging(provider = AuditLoggingProvider.ONLY_ACTOR)
+  @AuditLogging(provider = AuditLoggingProvider.CONNECTOR)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceDeleteRule::class,
+  )
   override fun deleteSource(
     @Body sourceIdRequestBody: SourceIdRequestBody,
   ) {
@@ -93,71 +113,99 @@ open class SourceApiController(
     }
   }
 
-  @Post("/discover_schema")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.SCHEDULER)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceWriteRule::class,
+  )
   override fun discoverSchemaForSource(
     @Body sourceDiscoverSchemaRequestBody: SourceDiscoverSchemaRequestBody,
-  ): SourceDiscoverSchemaRead? =
+  ): SourceDiscoverSchemaRead = execute { schedulerHandler.discoverSchemaForSourceFromSourceId(sourceDiscoverSchemaRequestBody) }
+
+  @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceReadOrWorkerRule::class,
+  )
+  override fun getSource(
+    @Body sourceIdRequestBody: SourceIdRequestBody,
+  ): SourceRead = execute { sourceHandler.getSource(sourceIdRequestBody) }
+
+  @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceReadOrWorkerRule::class,
+  )
+  override fun getSourceWithMetadata(
+    @Body sourceIdWithSecretCoordinatesRequestBody: SourceIdWithSecretCoordinatesRequestBody,
+  ): SourceReadWithMetadata =
     execute {
-      schedulerHandler.discoverSchemaForSourceFromSourceId(
-        sourceDiscoverSchemaRequestBody,
+      val sourceIdRequestBody = SourceIdRequestBody(sourceId = sourceIdWithSecretCoordinatesRequestBody.sourceId)
+      sourceHandler.getSourceWithMetadata(
+        sourceIdRequestBody,
+        sourceIdWithSecretCoordinatesRequestBody.includeSecretCoordinates ?: false,
       )
     }
 
-  @Post("/get")
-  @Secured(AuthRoleConstants.WORKSPACE_READER, AuthRoleConstants.ORGANIZATION_READER, AuthRoleConstants.DATAPLANE)
   @ExecuteOn(AirbyteTaskExecutors.IO)
-  override fun getSource(
-    @Body sourceIdRequestBody: SourceIdRequestBody,
-  ): SourceRead? = execute { sourceHandler.getSource(sourceIdRequestBody) }
-
-  @Post("/most_recent_source_actor_catalog")
-  @Secured(AuthRoleConstants.WORKSPACE_READER, AuthRoleConstants.ORGANIZATION_READER)
-  @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceReadRule::class,
+  )
   override fun getMostRecentSourceActorCatalog(
     @Body sourceIdRequestBody: SourceIdRequestBody,
-  ): ActorCatalogWithUpdatedAt? =
+  ): ActorCatalogWithUpdatedAt =
     execute {
       sourceHandler.getMostRecentSourceActorCatalogWithUpdatedAt(
         sourceIdRequestBody,
       )
     }
 
-  @Post("/list")
-  @Secured(AuthRoleConstants.WORKSPACE_READER, AuthRoleConstants.ORGANIZATION_READER)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceReadRule::class,
+  )
   override fun listSourcesForWorkspace(
     @Body actorListCursorPaginatedRequestBody: ActorListCursorPaginatedRequestBody,
-  ): SourceReadList? = execute { sourceHandler.listSourcesForWorkspace(actorListCursorPaginatedRequestBody) }
+  ): SourceReadList = execute { sourceHandler.listSourcesForWorkspace(actorListCursorPaginatedRequestBody) }
 
-  @Post(uri = "/list_paginated")
-  @Secured(AuthRoleConstants.WORKSPACE_READER, AuthRoleConstants.ORGANIZATION_READER)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceReadRule::class,
+  )
   override fun listSourcesForWorkspacePaginated(
     @Body listResourcesForWorkspacesRequestBody: ListResourcesForWorkspacesRequestBody,
-  ): SourceReadList? = execute { sourceHandler.listSourcesForWorkspaces(listResourcesForWorkspacesRequestBody) }
+  ): SourceReadList = execute { sourceHandler.listSourcesForWorkspaces(listResourcesForWorkspacesRequestBody) }
 
-  @Post("/search")
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = ConfigSearchRule::class,
+  )
   override fun searchSources(
-    @Body sourceSearch: SourceSearch?,
-  ): SourceReadList? = execute { sourceHandler.searchSources(sourceSearch) }
+    @Body sourceSearch: SourceSearch,
+  ): SourceReadList = execute { sourceHandler.searchSources(sourceSearch) }
 
-  @Post("/update")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR, AuthRoleConstants.DATAPLANE)
   @ExecuteOn(AirbyteTaskExecutors.IO)
-  @AuditLogging(provider = AuditLoggingProvider.ONLY_ACTOR)
+  @AuditLogging(provider = AuditLoggingProvider.CONNECTOR)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceWriteOrWorkerRule::class,
+  )
   override fun updateSource(
     @Body sourceUpdate: SourceUpdate,
-  ): SourceRead? = execute { sourceHandler.updateSource(sourceUpdate) }
+  ): SourceRead = execute { sourceHandler.updateSource(sourceUpdate) }
 
-  @Post("/upgrade_version")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.IO)
   @Status(
     HttpStatus.NO_CONTENT,
   )
-  @AuditLogging(provider = AuditLoggingProvider.ONLY_ACTOR)
+  @AuditLogging(provider = AuditLoggingProvider.CONNECTOR)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceWriteRule::class,
+  )
   override fun upgradeSourceVersion(
     @Body sourceIdRequestBody: SourceIdRequestBody,
   ) {
@@ -167,18 +215,25 @@ open class SourceApiController(
     }
   }
 
-  @Post("/partial_update")
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.ORGANIZATION_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.IO)
-  @AuditLogging(provider = AuditLoggingProvider.ONLY_ACTOR)
+  @AuditLogging(provider = AuditLoggingProvider.CONNECTOR)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = SourceWriteRule::class,
+  )
   override fun partialUpdateSource(
     @Body partialSourceUpdate: PartialSourceUpdate,
-  ): SourceRead? = execute { sourceHandler.updateSourceWithOptionalSecret(partialSourceUpdate) }
+  ): SourceRead = execute { sourceHandler.updateSourceWithOptionalSecret(partialSourceUpdate) }
 
-  @Post("/write_discover_catalog_result")
-  @Secured(AuthRoleConstants.AUTHENTICATED_USER, AuthRoleConstants.DATAPLANE)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = WriteDiscoverCatalogResultRule::class,
+  )
   override fun writeDiscoverCatalogResult(
-    @Body request: SourceDiscoverSchemaWriteRequestBody,
-  ): DiscoverCatalogResult? = execute { sourceHandler.writeDiscoverCatalogResult(request) }
+    @Body sourceDiscoverSchemaWriteRequestBody: SourceDiscoverSchemaWriteRequestBody,
+  ): DiscoverCatalogResult =
+    execute {
+      sourceHandler.writeDiscoverCatalogResult(sourceDiscoverSchemaWriteRequestBody)
+    }
 }

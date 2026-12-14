@@ -1,16 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ActorDefinitionVersionBreakingChanges
-import io.airbyte.api.model.generated.ActorDefinitionVersionRead
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.ResolveActorDefinitionVersionRequestBody
-import io.airbyte.api.model.generated.ResolveActorDefinitionVersionResponse
-import io.airbyte.api.model.generated.SourceIdRequestBody
-import io.airbyte.api.model.generated.SupportState
+import io.airbyte.api.server.generated.models.ActorDefinitionVersionBreakingChanges
+import io.airbyte.api.server.generated.models.ActorDefinitionVersionRead
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.ResolveActorDefinitionVersionRequestBody
+import io.airbyte.api.server.generated.models.ResolveActorDefinitionVersionResponse
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SupportState
 import io.airbyte.commons.json.Jsons.clone
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.errors.NotFoundException
@@ -28,21 +28,24 @@ import io.airbyte.config.helpers.FieldGenerator
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper.ActorDefinitionVersionWithOverrideStatus
 import io.airbyte.config.persistence.ActorDefinitionVersionResolver
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.SourceService
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.Called
+import io.mockk.confirmVerified
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
-import org.mockito.Mockito
-import java.io.IOException
+import java.time.LocalDate
 import java.util.Optional
 import java.util.UUID
+import io.airbyte.api.server.generated.models.ActorType as KotlinActorType
+import io.airbyte.api.server.generated.models.SupportLevel as KotlinSupportLevel
 
 internal class ActorDefinitionVersionHandlerTest {
   private var mSourceService: SourceService? = null
@@ -57,12 +60,12 @@ internal class ActorDefinitionVersionHandlerTest {
 
   @BeforeEach
   fun setUp() {
-    mSourceService = Mockito.mock(SourceService::class.java)
-    mDestinationService = Mockito.mock(DestinationService::class.java)
-    mActorDefinitionService = Mockito.mock(ActorDefinitionService::class.java)
-    mActorDefinitionVersionResolver = Mockito.mock(ActorDefinitionVersionResolver::class.java)
-    mActorDefinitionVersionHelper = Mockito.mock(ActorDefinitionVersionHelper::class.java)
-    mActorDefinitionHandlerHelper = Mockito.mock(ActorDefinitionHandlerHelper::class.java)
+    mSourceService = mockk<SourceService>()
+    mDestinationService = mockk<DestinationService>()
+    mActorDefinitionService = mockk<ActorDefinitionService>()
+    mActorDefinitionVersionResolver = mockk<ActorDefinitionVersionResolver>()
+    mActorDefinitionVersionHelper = mockk<ActorDefinitionVersionHelper>()
+    mActorDefinitionHandlerHelper = mockk<ActorDefinitionHandlerHelper>()
     actorDefinitionVersionHandler =
       ActorDefinitionVersionHandler(
         mSourceService!!,
@@ -91,12 +94,6 @@ internal class ActorDefinitionVersionHandlerTest {
 
   @ParameterizedTest
   @CsvSource("true", "false")
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testGetActorDefinitionVersionForSource(isVersionOverrideApplied: Boolean) {
     val sourceId = UUID.randomUUID()
     val actorDefinitionVersion = createActorDefinitionVersion()
@@ -105,56 +102,45 @@ internal class ActorDefinitionVersionHandlerTest {
         .withSourceId(sourceId)
         .withWorkspaceId(WORKSPACE_ID)
 
-    Mockito
-      .`when`(mSourceService!!.getSourceConnection(sourceId))
-      .thenReturn(sourceConnection)
-    Mockito
-      .`when`(mSourceService!!.getSourceDefinitionFromSource(sourceId))
-      .thenReturn(SOURCE_DEFINITION)
-    Mockito
-      .`when`(
-        mActorDefinitionVersionHelper!!.getSourceVersionWithOverrideStatus(
-          SOURCE_DEFINITION,
-          WORKSPACE_ID,
-          sourceId,
-        ),
-      ).thenReturn(ActorDefinitionVersionWithOverrideStatus(actorDefinitionVersion, isVersionOverrideApplied))
+    every { mSourceService!!.getSourceConnection(sourceId) } returns sourceConnection
+    every { mSourceService!!.getSourceDefinitionFromSource(sourceId) } returns SOURCE_DEFINITION
+    every {
+      mActorDefinitionVersionHelper!!.getSourceVersionWithOverrideStatus(
+        SOURCE_DEFINITION,
+        WORKSPACE_ID,
+        sourceId,
+      )
+    } returns ActorDefinitionVersionWithOverrideStatus(actorDefinitionVersion, isVersionOverrideApplied)
+    every { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) } returns Optional.empty()
 
-    val sourceIdRequestBody = SourceIdRequestBody().sourceId(sourceId)
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = sourceId)
     val actorDefinitionVersionRead =
       actorDefinitionVersionHandler!!.getActorDefinitionVersionForSourceId(sourceIdRequestBody)
     val expectedRead =
-      ActorDefinitionVersionRead()
-        .isVersionOverrideApplied(isVersionOverrideApplied)
-        .supportLevel(io.airbyte.api.model.generated.SupportLevel.NONE)
-        .supportState(SupportState.SUPPORTED)
-        .dockerRepository(actorDefinitionVersion.getDockerRepository())
-        .dockerImageTag(actorDefinitionVersion.getDockerImageTag())
-        .supportsRefreshes(false)
-        .supportsFileTransfer(false)
-        .supportsDataActivation(false)
+      ActorDefinitionVersionRead(
+        isVersionOverrideApplied = isVersionOverrideApplied,
+        supportLevel = KotlinSupportLevel.NONE,
+        supportState = SupportState.SUPPORTED,
+        dockerRepository = actorDefinitionVersion.dockerRepository,
+        dockerImageTag = actorDefinitionVersion.dockerImageTag,
+        supportsRefreshes = false,
+        supportsFileTransfer = false,
+        supportsDataActivation = false,
+      )
 
     Assertions.assertEquals(expectedRead, actorDefinitionVersionRead)
-    Mockito.verify<SourceService?>(mSourceService).getSourceConnection(sourceId)
-    Mockito.verify<SourceService?>(mSourceService).getSourceDefinitionFromSource(sourceId)
-    Mockito
-      .verify<ActorDefinitionVersionHelper?>(mActorDefinitionVersionHelper)
-      .getSourceVersionWithOverrideStatus(SOURCE_DEFINITION, WORKSPACE_ID, sourceId)
-    Mockito.verify<ActorDefinitionHandlerHelper?>(mActorDefinitionHandlerHelper).getVersionBreakingChanges(actorDefinitionVersion)
-    Mockito.verifyNoMoreInteractions(mSourceService)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionHandlerHelper)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionVersionHelper)
-    Mockito.verifyNoInteractions(mDestinationService)
+    verify { mSourceService!!.getSourceConnection(sourceId) }
+    verify { mSourceService!!.getSourceDefinitionFromSource(sourceId) }
+    verify { mActorDefinitionVersionHelper!!.getSourceVersionWithOverrideStatus(SOURCE_DEFINITION, WORKSPACE_ID, sourceId) }
+    verify { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) }
+    confirmVerified(mSourceService!!)
+    confirmVerified(mActorDefinitionHandlerHelper!!)
+    confirmVerified(mActorDefinitionVersionHelper!!)
+    verify { mDestinationService!! wasNot Called }
   }
 
   @ParameterizedTest
   @CsvSource("true", "false")
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testGetActorDefinitionVersionForDestination(isVersionOverrideApplied: Boolean) {
     val destinationId = UUID.randomUUID()
     val actorDefinitionVersion = createActorDefinitionVersion()
@@ -163,55 +149,44 @@ internal class ActorDefinitionVersionHandlerTest {
         .withDestinationId(destinationId)
         .withWorkspaceId(WORKSPACE_ID)
 
-    Mockito
-      .`when`(mDestinationService!!.getDestinationConnection(destinationId))
-      .thenReturn(destinationConnection)
-    Mockito
-      .`when`(mDestinationService!!.getDestinationDefinitionFromDestination(destinationId))
-      .thenReturn(DESTINATION_DEFINITION)
-    Mockito
-      .`when`(
-        mActorDefinitionVersionHelper!!.getDestinationVersionWithOverrideStatus(
-          DESTINATION_DEFINITION,
-          WORKSPACE_ID,
-          destinationId,
-        ),
-      ).thenReturn(ActorDefinitionVersionWithOverrideStatus(actorDefinitionVersion, isVersionOverrideApplied))
+    every { mDestinationService!!.getDestinationConnection(destinationId) } returns destinationConnection
+    every { mDestinationService!!.getDestinationDefinitionFromDestination(destinationId) } returns DESTINATION_DEFINITION
+    every {
+      mActorDefinitionVersionHelper!!.getDestinationVersionWithOverrideStatus(
+        DESTINATION_DEFINITION,
+        WORKSPACE_ID,
+        destinationId,
+      )
+    } returns ActorDefinitionVersionWithOverrideStatus(actorDefinitionVersion, isVersionOverrideApplied)
+    every { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) } returns Optional.empty()
 
-    val destinationIdRequestBody = DestinationIdRequestBody().destinationId(destinationId)
+    val destinationIdRequestBody = DestinationIdRequestBody(destinationId = destinationId)
     val actorDefinitionVersionRead =
       actorDefinitionVersionHandler!!.getActorDefinitionVersionForDestinationId(destinationIdRequestBody)
     val expectedRead =
-      ActorDefinitionVersionRead()
-        .isVersionOverrideApplied(isVersionOverrideApplied)
-        .supportLevel(io.airbyte.api.model.generated.SupportLevel.NONE)
-        .supportState(SupportState.SUPPORTED)
-        .dockerRepository(actorDefinitionVersion.getDockerRepository())
-        .dockerImageTag(actorDefinitionVersion.getDockerImageTag())
-        .supportsRefreshes(false)
-        .supportsFileTransfer(false)
-        .supportsDataActivation(false)
+      ActorDefinitionVersionRead(
+        isVersionOverrideApplied = isVersionOverrideApplied,
+        supportLevel = KotlinSupportLevel.NONE,
+        supportState = SupportState.SUPPORTED,
+        dockerRepository = actorDefinitionVersion.dockerRepository,
+        dockerImageTag = actorDefinitionVersion.dockerImageTag,
+        supportsRefreshes = false,
+        supportsFileTransfer = false,
+        supportsDataActivation = false,
+      )
 
     Assertions.assertEquals(expectedRead, actorDefinitionVersionRead)
-    Mockito.verify<DestinationService?>(mDestinationService).getDestinationConnection(destinationId)
-    Mockito.verify<DestinationService?>(mDestinationService).getDestinationDefinitionFromDestination(destinationId)
-    Mockito
-      .verify<ActorDefinitionVersionHelper?>(mActorDefinitionVersionHelper)
-      .getDestinationVersionWithOverrideStatus(DESTINATION_DEFINITION, WORKSPACE_ID, destinationId)
-    Mockito.verify<ActorDefinitionHandlerHelper?>(mActorDefinitionHandlerHelper).getVersionBreakingChanges(actorDefinitionVersion)
-    Mockito.verifyNoMoreInteractions(mDestinationService)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionHandlerHelper)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionVersionHelper)
+    verify { mDestinationService!!.getDestinationConnection(destinationId) }
+    verify { mDestinationService!!.getDestinationDefinitionFromDestination(destinationId) }
+    verify { mActorDefinitionVersionHelper!!.getDestinationVersionWithOverrideStatus(DESTINATION_DEFINITION, WORKSPACE_ID, destinationId) }
+    verify { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) }
+    confirmVerified(mDestinationService!!)
+    confirmVerified(mActorDefinitionHandlerHelper!!)
+    confirmVerified(mActorDefinitionVersionHelper!!)
   }
 
   @ParameterizedTest
   @CsvSource("true", "false")
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testGetActorDefinitionVersionForDestinationWithNormalization(isVersionOverrideApplied: Boolean) {
     val destinationId = UUID.randomUUID()
     val actorDefinitionVersion = createActorDefinitionVersionWithNormalization()
@@ -220,62 +195,49 @@ internal class ActorDefinitionVersionHandlerTest {
         .withDestinationId(destinationId)
         .withWorkspaceId(WORKSPACE_ID)
 
-    Mockito
-      .`when`(mDestinationService!!.getDestinationConnection(destinationId))
-      .thenReturn(destinationConnection)
-    Mockito
-      .`when`(mDestinationService!!.getDestinationDefinitionFromDestination(destinationId))
-      .thenReturn(DESTINATION_DEFINITION)
-    Mockito
-      .`when`(
-        mActorDefinitionVersionHelper!!.getDestinationVersionWithOverrideStatus(
-          DESTINATION_DEFINITION,
-          WORKSPACE_ID,
-          destinationId,
-        ),
-      ).thenReturn(ActorDefinitionVersionWithOverrideStatus(actorDefinitionVersion, isVersionOverrideApplied))
+    every { mDestinationService!!.getDestinationConnection(destinationId) } returns destinationConnection
+    every { mDestinationService!!.getDestinationDefinitionFromDestination(destinationId) } returns DESTINATION_DEFINITION
+    every {
+      mActorDefinitionVersionHelper!!.getDestinationVersionWithOverrideStatus(
+        DESTINATION_DEFINITION,
+        WORKSPACE_ID,
+        destinationId,
+      )
+    } returns ActorDefinitionVersionWithOverrideStatus(actorDefinitionVersion, isVersionOverrideApplied)
+    every { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) } returns Optional.empty()
 
-    val destinationIdRequestBody = DestinationIdRequestBody().destinationId(destinationId)
+    val destinationIdRequestBody = DestinationIdRequestBody(destinationId = destinationId)
     val actorDefinitionVersionRead =
       actorDefinitionVersionHandler!!.getActorDefinitionVersionForDestinationId(destinationIdRequestBody)
     val expectedRead =
-      ActorDefinitionVersionRead()
-        .isVersionOverrideApplied(isVersionOverrideApplied)
-        .supportLevel(io.airbyte.api.model.generated.SupportLevel.NONE)
-        .supportState(SupportState.SUPPORTED)
-        .dockerRepository(actorDefinitionVersion.getDockerRepository())
-        .dockerImageTag(actorDefinitionVersion.getDockerImageTag())
-        .supportsRefreshes(actorDefinitionVersion.getSupportsRefreshes())
-        .supportsFileTransfer(false)
-        .supportsDataActivation(false)
+      ActorDefinitionVersionRead(
+        isVersionOverrideApplied = isVersionOverrideApplied,
+        supportLevel = KotlinSupportLevel.NONE,
+        supportState = SupportState.SUPPORTED,
+        dockerRepository = actorDefinitionVersion.dockerRepository,
+        dockerImageTag = actorDefinitionVersion.dockerImageTag,
+        supportsRefreshes = actorDefinitionVersion.supportsRefreshes,
+        supportsFileTransfer = false,
+        supportsDataActivation = false,
+      )
 
     Assertions.assertEquals(expectedRead, actorDefinitionVersionRead)
-    Mockito.verify<DestinationService?>(mDestinationService).getDestinationConnection(destinationId)
-    Mockito.verify<DestinationService?>(mDestinationService).getDestinationDefinitionFromDestination(destinationId)
-    Mockito
-      .verify<ActorDefinitionVersionHelper?>(mActorDefinitionVersionHelper)
-      .getDestinationVersionWithOverrideStatus(DESTINATION_DEFINITION, WORKSPACE_ID, destinationId)
-    Mockito.verify<ActorDefinitionHandlerHelper?>(mActorDefinitionHandlerHelper).getVersionBreakingChanges(actorDefinitionVersion)
-    Mockito.verifyNoMoreInteractions(mDestinationService)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionHandlerHelper)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionVersionHelper)
-    Mockito.verifyNoInteractions(mSourceService)
+    verify { mDestinationService!!.getDestinationConnection(destinationId) }
+    verify { mDestinationService!!.getDestinationDefinitionFromDestination(destinationId) }
+    verify { mActorDefinitionVersionHelper!!.getDestinationVersionWithOverrideStatus(DESTINATION_DEFINITION, WORKSPACE_ID, destinationId) }
+    verify { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) }
+    confirmVerified(mDestinationService!!)
+    confirmVerified(mActorDefinitionHandlerHelper!!)
+    confirmVerified(mActorDefinitionVersionHelper!!)
+    verify { mSourceService!! wasNot Called }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateActorDefinitionVersionReadWithBreakingChange() {
-    val breakingChanges = Mockito.mock(ActorDefinitionVersionBreakingChanges::class.java)
+    val breakingChanges = ActorDefinitionVersionBreakingChanges(upcomingBreakingChanges = emptyList(), minUpgradeDeadline = LocalDate.of(2026, 1, 1))
 
     val actorDefinitionVersion = createActorDefinitionVersion().withSupportState(ActorDefinitionVersion.SupportState.DEPRECATED)
-    Mockito
-      .`when`(
-        mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(
-          actorDefinitionVersion,
-        ),
-      ).thenReturn(
-        Optional.of(breakingChanges),
-      )
+    every { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) } returns Optional.of(breakingChanges)
 
     val versionWithOverrideStatus =
       ActorDefinitionVersionWithOverrideStatus(actorDefinitionVersion, false)
@@ -283,112 +245,108 @@ internal class ActorDefinitionVersionHandlerTest {
       actorDefinitionVersionHandler!!.createActorDefinitionVersionRead(versionWithOverrideStatus)
 
     val expectedRead =
-      ActorDefinitionVersionRead()
-        .isVersionOverrideApplied(false)
-        .supportLevel(io.airbyte.api.model.generated.SupportLevel.NONE)
-        .supportState(SupportState.DEPRECATED)
-        .dockerRepository(actorDefinitionVersion.getDockerRepository())
-        .dockerImageTag(actorDefinitionVersion.getDockerImageTag())
-        .supportsRefreshes(false)
-        .breakingChanges(breakingChanges)
-        .supportsFileTransfer(false)
-        .supportsDataActivation(false)
+      ActorDefinitionVersionRead(
+        isVersionOverrideApplied = false,
+        supportLevel = KotlinSupportLevel.NONE,
+        supportState = SupportState.DEPRECATED,
+        dockerRepository = actorDefinitionVersion.dockerRepository,
+        dockerImageTag = actorDefinitionVersion.dockerImageTag,
+        supportsRefreshes = false,
+        breakingChanges = breakingChanges,
+        supportsFileTransfer = false,
+        supportsDataActivation = false,
+      )
 
     Assertions.assertEquals(expectedRead, actorDefinitionVersionRead)
-    Mockito.verify<ActorDefinitionHandlerHelper?>(mActorDefinitionHandlerHelper).getVersionBreakingChanges(actorDefinitionVersion)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionHandlerHelper)
-    Mockito.verifyNoInteractions(mActorDefinitionVersionHelper)
-    Mockito.verifyNoInteractions(mSourceService)
-    Mockito.verifyNoInteractions(mDestinationService)
+    verify { mActorDefinitionHandlerHelper!!.getVersionBreakingChanges(actorDefinitionVersion) }
+    confirmVerified(mActorDefinitionHandlerHelper!!)
+    verify { mActorDefinitionVersionHelper!! wasNot Called }
+    verify { mSourceService!! wasNot Called }
+    verify { mDestinationService!! wasNot Called }
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testResolveActorDefinitionVersionByTag() {
     val actorDefinitionId = UUID.randomUUID()
     val actorDefinitionVersion = createActorDefinitionVersion()
     val resolveActorDefinitionVersionResponse =
-      ResolveActorDefinitionVersionResponse()
-        .versionId(actorDefinitionVersion.getVersionId())
-        .dockerRepository(actorDefinitionVersion.getDockerRepository())
-        .dockerImageTag(actorDefinitionVersion.getDockerImageTag())
-        .supportRefreshes(false)
-        .supportFileTransfer(false)
-        .supportDataActivation(false)
+      ResolveActorDefinitionVersionResponse(
+        versionId = actorDefinitionVersion.versionId,
+        dockerRepository = actorDefinitionVersion.dockerRepository,
+        dockerImageTag = actorDefinitionVersion.dockerImageTag,
+        supportRefreshes = false,
+        supportFileTransfer = false,
+        supportDataActivation = false,
+      )
 
-    Mockito
-      .`when`(mSourceService!!.getStandardSourceDefinition(actorDefinitionId))
-      .thenReturn(clone(SOURCE_DEFINITION).withDefaultVersionId(actorDefinitionVersion.getVersionId()))
-    Mockito
-      .`when`(mActorDefinitionService!!.getActorDefinitionVersion(actorDefinitionVersion.getVersionId()))
-      .thenReturn(actorDefinitionVersion)
-    Mockito
-      .`when`(
-        mActorDefinitionVersionResolver!!.resolveVersionForTag(
-          actorDefinitionId,
-          ActorType.SOURCE,
-          actorDefinitionVersion.getDockerRepository(),
-          actorDefinitionVersion.getDockerImageTag(),
-        ),
-      ).thenReturn(Optional.of<ActorDefinitionVersion>(actorDefinitionVersion))
+    every { mSourceService!!.getStandardSourceDefinition(actorDefinitionId) } returns
+      clone(SOURCE_DEFINITION).withDefaultVersionId(actorDefinitionVersion.versionId)
+    every { mActorDefinitionService!!.getActorDefinitionVersion(actorDefinitionVersion.versionId) } returns actorDefinitionVersion
+    every {
+      mActorDefinitionVersionResolver!!.resolveVersionForTag(
+        actorDefinitionId,
+        ActorType.SOURCE,
+        actorDefinitionVersion.dockerRepository,
+        actorDefinitionVersion.dockerImageTag,
+      )
+    } returns Optional.of<ActorDefinitionVersion>(actorDefinitionVersion)
 
     val resolvedActorDefinitionVersion =
       actorDefinitionVersionHandler!!.resolveActorDefinitionVersionByTag(
-        ResolveActorDefinitionVersionRequestBody()
-          .actorDefinitionId(actorDefinitionId)
-          .actorType(io.airbyte.api.model.generated.ActorType.SOURCE)
-          .dockerImageTag(actorDefinitionVersion.getDockerImageTag()),
+        ResolveActorDefinitionVersionRequestBody(
+          actorDefinitionId = actorDefinitionId,
+          actorType = KotlinActorType.SOURCE,
+          dockerImageTag = actorDefinitionVersion.dockerImageTag,
+        ),
       )
 
     Assertions.assertEquals(resolveActorDefinitionVersionResponse, resolvedActorDefinitionVersion)
-    Mockito.verify<ActorDefinitionVersionResolver?>(mActorDefinitionVersionResolver).resolveVersionForTag(
-      actorDefinitionId,
-      ActorType.SOURCE,
-      actorDefinitionVersion.getDockerRepository(),
-      actorDefinitionVersion.getDockerImageTag(),
-    )
-    Mockito.verify<ActorDefinitionService?>(mActorDefinitionService).getActorDefinitionVersion(actorDefinitionVersion.getVersionId())
-    Mockito.verifyNoMoreInteractions(mActorDefinitionVersionResolver)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionService)
-    Mockito.verifyNoInteractions(mActorDefinitionVersionHelper)
-    Mockito.verifyNoInteractions(mDestinationService)
+    verify {
+      mActorDefinitionVersionResolver!!.resolveVersionForTag(
+        actorDefinitionId,
+        ActorType.SOURCE,
+        actorDefinitionVersion.dockerRepository,
+        actorDefinitionVersion.dockerImageTag,
+      )
+    }
+    verify { mActorDefinitionService!!.getActorDefinitionVersion(actorDefinitionVersion.versionId) }
+    confirmVerified(mActorDefinitionVersionResolver!!)
+    confirmVerified(mActorDefinitionService!!)
+    verify { mActorDefinitionVersionHelper!! wasNot Called }
+    verify { mDestinationService!! wasNot Called }
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testResolveMissingActorDefinitionVersionByTag() {
     val actorDefinitionId = UUID.randomUUID()
     val defaultVersionId = UUID.randomUUID()
     val dockerRepository = "airbyte/source-pg"
     val dockerImageTag = "1.0.2"
 
-    Mockito
-      .`when`(mSourceService!!.getStandardSourceDefinition(actorDefinitionId))
-      .thenReturn(clone(SOURCE_DEFINITION).withDefaultVersionId(defaultVersionId))
-    Mockito
-      .`when`(mActorDefinitionService!!.getActorDefinitionVersion(defaultVersionId))
-      .thenReturn(ActorDefinitionVersion().withDockerRepository(dockerRepository))
+    every { mSourceService!!.getStandardSourceDefinition(actorDefinitionId) } returns clone(SOURCE_DEFINITION).withDefaultVersionId(defaultVersionId)
+    every { mActorDefinitionService!!.getActorDefinitionVersion(defaultVersionId) } returns
+      ActorDefinitionVersion().withDockerRepository(dockerRepository)
 
-    Mockito
-      .`when`(
-        mActorDefinitionVersionResolver!!.resolveVersionForTag(
-          actorDefinitionId,
-          ActorType.SOURCE,
-          dockerRepository,
-          dockerImageTag,
-        ),
-      ).thenReturn(Optional.empty<ActorDefinitionVersion>())
+    every {
+      mActorDefinitionVersionResolver!!.resolveVersionForTag(
+        actorDefinitionId,
+        ActorType.SOURCE,
+        dockerRepository,
+        dockerImageTag,
+      )
+    } returns Optional.empty<ActorDefinitionVersion>()
 
     val resolveVersionRequestBody =
-      ResolveActorDefinitionVersionRequestBody()
-        .actorDefinitionId(actorDefinitionId)
-        .actorType(io.airbyte.api.model.generated.ActorType.SOURCE)
-        .dockerImageTag(dockerImageTag)
+      ResolveActorDefinitionVersionRequestBody(
+        actorDefinitionId = actorDefinitionId,
+        actorType = KotlinActorType.SOURCE,
+        dockerImageTag = dockerImageTag,
+      )
 
     val exception =
       Assertions.assertThrows(
         NotFoundException::class.java,
-        Executable { actorDefinitionVersionHandler!!.resolveActorDefinitionVersionByTag(resolveVersionRequestBody) },
+        { actorDefinitionVersionHandler!!.resolveActorDefinitionVersionByTag(resolveVersionRequestBody) },
       )
     Assertions.assertEquals(
       String.format(
@@ -398,14 +356,12 @@ internal class ActorDefinitionVersionHandlerTest {
       ),
       exception.message,
     )
-    Mockito
-      .verify<ActorDefinitionVersionResolver?>(mActorDefinitionVersionResolver)
-      .resolveVersionForTag(actorDefinitionId, ActorType.SOURCE, dockerRepository, dockerImageTag)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionVersionResolver)
-    Mockito.verify<ActorDefinitionService?>(mActorDefinitionService).getActorDefinitionVersion(defaultVersionId)
-    Mockito.verifyNoMoreInteractions(mActorDefinitionService)
-    Mockito.verifyNoInteractions(mActorDefinitionVersionHelper)
-    Mockito.verifyNoInteractions(mDestinationService)
+    verify { mActorDefinitionVersionResolver!!.resolveVersionForTag(actorDefinitionId, ActorType.SOURCE, dockerRepository, dockerImageTag) }
+    confirmVerified(mActorDefinitionVersionResolver!!)
+    verify { mActorDefinitionService!!.getActorDefinitionVersion(defaultVersionId) }
+    confirmVerified(mActorDefinitionService!!)
+    verify { mActorDefinitionVersionHelper!! wasNot Called }
+    verify { mDestinationService!! wasNot Called }
   }
 
   companion object {

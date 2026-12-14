@@ -1,20 +1,21 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.handler
 
 import io.airbyte.config.WorkloadPriority
 import io.airbyte.workload.repository.domain.Workload
-import io.airbyte.workload.repository.domain.WorkloadLabel
 import io.airbyte.workload.repository.domain.WorkloadStatus
+import io.airbyte.workload.repository.domain.WorkloadSummaryDTO
 import io.airbyte.workload.repository.domain.WorkloadType
 import java.util.UUID
 
 typealias ApiWorkloadStatus = io.airbyte.workload.api.domain.WorkloadStatus
 typealias DomainWorkload = Workload
 typealias ApiWorkload = io.airbyte.workload.api.domain.Workload
-typealias DomainWorkloadLabel = WorkloadLabel
+typealias DomainWorkloadDTO = WorkloadSummaryDTO
+typealias ApiWorkloadSummary = io.airbyte.workload.api.domain.WorkloadSummary
 typealias ApiWorkloadLabel = io.airbyte.workload.api.domain.WorkloadLabel
 typealias ApiWorkloadType = io.airbyte.config.WorkloadType
 typealias ApiWorkloadQueueStats = io.airbyte.workload.api.domain.WorkloadQueueStats
@@ -48,6 +49,7 @@ fun ApiWorkloadType.toDomain(): WorkloadType =
     ApiWorkloadType.DISCOVER -> WorkloadType.DISCOVER
     ApiWorkloadType.SPEC -> WorkloadType.SPEC
     ApiWorkloadType.SYNC -> WorkloadType.SYNC
+    ApiWorkloadType.CONNECT -> WorkloadType.CONNECT
   }
 
 fun WorkloadType.toApi(): ApiWorkloadType =
@@ -56,6 +58,7 @@ fun WorkloadType.toApi(): ApiWorkloadType =
     WorkloadType.DISCOVER -> ApiWorkloadType.DISCOVER
     WorkloadType.SPEC -> ApiWorkloadType.SPEC
     WorkloadType.SYNC -> ApiWorkloadType.SYNC
+    WorkloadType.CONNECT -> ApiWorkloadType.CONNECT
   }
 
 fun DomainWorkload.toApi(): ApiWorkload =
@@ -63,7 +66,7 @@ fun DomainWorkload.toApi(): ApiWorkload =
     id = this.id,
     dataplaneId = this.dataplaneId,
     status = this.status.toApi(),
-    labels = this.workloadLabels?.map { it.toApi() }?.toMutableList() ?: mutableListOf(),
+    labels = this.getLabels(),
     inputPayload = this.inputPayload,
     workspaceId = this.workspaceId,
     organizationId = this.organizationId,
@@ -78,16 +81,18 @@ fun DomainWorkload.toApi(): ApiWorkload =
     priority = this.priority?.let { WorkloadPriority.fromInt(it) },
   )
 
-fun DomainWorkloadLabel.toApi(): ApiWorkloadLabel =
-  ApiWorkloadLabel(
-    key = this.key,
-    value = this.value,
-  )
+private fun DomainWorkload.getLabels(): MutableList<ApiWorkloadLabel> =
+  this.labels
+    ?.map { (key, value) -> ApiWorkloadLabel(key = key, value = value) }
+    ?.toMutableList()
+    ?: mutableListOf()
 
-fun ApiWorkloadLabel.toDomain(): DomainWorkloadLabel =
-  DomainWorkloadLabel(
-    key = this.key,
-    value = this.value,
+fun DomainWorkloadDTO.toApi(): ApiWorkloadSummary =
+  ApiWorkloadSummary(
+    id = id,
+    autoId = autoId.toString(),
+    status = status.toApi(),
+    deadline = deadline,
   )
 
 fun DomainWorkloadQueueStats.toApi(): ApiWorkloadQueueStats =

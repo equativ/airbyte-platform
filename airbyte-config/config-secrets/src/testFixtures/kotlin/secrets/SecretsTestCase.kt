@@ -1,18 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets
 
 import com.fasterxml.jackson.databind.JsonNode
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.lang.Exceptions
 import io.airbyte.commons.resources.Resources
 import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate
 import io.airbyte.config.secrets.persistence.SecretPersistence
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import java.io.IOException
-import java.util.Arrays
 import java.util.UUID
 import java.util.function.Consumer
 
@@ -27,43 +25,20 @@ interface SecretsTestCase {
   val persistenceUpdater: Consumer<SecretPersistence>
   val spec: ConnectorSpecification
     get() =
-      Exceptions.toRuntime<ConnectorSpecification> {
-        ConnectorSpecification().withConnectionSpecification(
-          getNodeResource(name, "spec.json"),
-        )
-      }
+      ConnectorSpecification().withConnectionSpecification(
+        getNodeResource(name, "spec.json"),
+      )
   val fullConfig: JsonNode
-    get() {
-      return Exceptions.toRuntime<JsonNode> {
-        getNodeResource(name, "full_config.json")
-      }
-    }
+    get() = getNodeResource(name, "full_config.json")
   val partialConfig: JsonNode
-    get() {
-      return Exceptions.toRuntime<JsonNode> {
-        getNodeResource(name, "partial_config.json")
-      }
-    }
+    get() = getNodeResource(name, "partial_config.json")
   val sortedPartialConfig: JsonNode
-    get() {
-      return Exceptions.toRuntime<JsonNode> {
-        getNodeResource(name, "partial_config.json")
-      }
-    }
+    get() = getNodeResource(name, "partial_config.json")
   val updateConfig: JsonNode
-    get() {
-      return Exceptions.toRuntime<JsonNode> {
-        getNodeResource(name, "update_config.json")
-      }
-    }
+    get() = getNodeResource(name, "update_config.json")
   val updatedPartialConfig: JsonNode
-    get() {
-      return Exceptions.toRuntime<JsonNode> {
-        getNodeResource(name, "updated_partial_config.json")
-      }
-    }
+    get() = getNodeResource(name, "updated_partial_config.json")
 
-  @Throws(IOException::class)
   fun getNodeResource(
     testCase: String,
     fileName: String,
@@ -72,16 +47,12 @@ interface SecretsTestCase {
   @get:Throws(IOException::class)
   val expectedSecretsPaths: List<String>
     get() {
-      return Arrays
-        .stream(
-          Resources
-            .read("$name/expectedPaths")
-            .trim { it <= ' ' }
-            .split(";".toRegex())
-            .dropLastWhile { it.isEmpty() }
-            .toTypedArray(),
-        ).sorted()
-        .toList()
+      return Resources
+        .read("$name/expectedPaths")
+        .trim()
+        .split(";")
+        .filter { it.isNotEmpty() }
+        .sorted()
     }
 
   companion object {

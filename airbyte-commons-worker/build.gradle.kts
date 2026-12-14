@@ -4,13 +4,11 @@ plugins {
 }
 
 dependencies {
-  annotationProcessor(platform(libs.micronaut.platform))
-  annotationProcessor(libs.bundles.micronaut.annotation.processor)
 
   ksp(platform(libs.micronaut.platform))
   ksp(libs.bundles.micronaut.annotation.processor)
 
-  api(libs.google.cloud.pubsub)
+  implementation(libs.google.cloud.pubsub)
 
   implementation(platform(libs.micronaut.platform))
   implementation(libs.bundles.micronaut)
@@ -22,11 +20,9 @@ dependencies {
   implementation(libs.bundles.kubernetes.client)
   implementation(libs.java.jwt)
   implementation(libs.gson)
-  implementation(libs.guava)
   implementation(libs.temporal.sdk) {
     exclude(module = "guava")
   }
-  implementation(libs.bundles.datadog)
   implementation(libs.failsafe.okhttp)
   implementation(libs.google.cloud.storage)
   implementation(libs.okhttp)
@@ -37,7 +33,7 @@ dependencies {
   implementation(libs.kotlin.coroutines)
   implementation(libs.kotlin.coroutines.sl4j)
 
-  implementation(project(":oss:airbyte-api:server-api"))
+  implementation(project(":oss:airbyte-api:server-api-client"))
   implementation(project(":oss:airbyte-api:workload-api"))
   implementation(project(":oss:airbyte-analytics"))
   implementation(project(":oss:airbyte-commons"))
@@ -61,10 +57,6 @@ dependencies {
   implementation(project(":oss:airbyte-worker-models"))
   implementation(libs.jakarta.validation.api)
 
-  testAnnotationProcessor(platform(libs.micronaut.platform))
-  testAnnotationProcessor(libs.bundles.micronaut.annotation.processor)
-  testAnnotationProcessor(libs.bundles.micronaut.test.annotation.processor)
-
   kspTest(platform(libs.micronaut.platform))
   kspTest(libs.bundles.micronaut.annotation.processor)
   kspTest(libs.bundles.micronaut.test.annotation.processor)
@@ -73,19 +65,13 @@ dependencies {
   testImplementation(libs.mockk)
   testImplementation(libs.json.path)
   testImplementation(libs.json.smart)
-  testImplementation(libs.bundles.mockito.inline)
-  testImplementation(libs.mockito.kotlin)
-  testImplementation(libs.mockk)
   testImplementation(libs.postgresql)
   testImplementation(libs.platform.testcontainers.postgresql)
   testImplementation(libs.docker.java)
   testImplementation(libs.docker.java.transport.httpclient5)
   testImplementation(libs.reactor.test)
-  testImplementation(libs.mockk)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
-  testImplementation(libs.mockk)
   testImplementation(libs.bundles.logback)
   testImplementation(libs.kotlin.coroutines.test)
 

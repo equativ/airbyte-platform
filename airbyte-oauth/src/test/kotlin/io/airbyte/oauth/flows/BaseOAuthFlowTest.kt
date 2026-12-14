@@ -1,26 +1,30 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.flows
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.collect.ImmutableMap
 import io.airbyte.api.problems.throwable.generated.ResourceNotFoundProblem
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.DestinationOAuthParameter
 import io.airbyte.config.SourceOAuthParameter
-import io.airbyte.config.persistence.ConfigNotFoundException
 import io.airbyte.data.services.OAuthService
+import io.airbyte.oauth.AUTH_CODE_KEY
 import io.airbyte.oauth.BaseOAuthFlow
+import io.airbyte.oauth.CLIENT_ID_KEY
+import io.airbyte.oauth.CLIENT_SECRET_KEY
 import io.airbyte.oauth.MoreOAuthParameters
+import io.airbyte.oauth.REFRESH_TOKEN_KEY
 import io.airbyte.protocol.models.v0.OAuthConfigSpecification
 import io.airbyte.validation.json.JsonValidationException
-import org.junit.jupiter.api.Assertions
+import io.mockk.every
+import io.mockk.mockk
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.ArgumentMatchers
-import org.mockito.Mockito
 import java.io.IOException
 import java.net.http.HttpClient
 import java.net.http.HttpResponse
@@ -38,10 +42,9 @@ abstract class BaseOAuthFlowTest {
   private lateinit var destinationOAuthParameter: DestinationOAuthParameter
 
   @BeforeEach
-  @Throws(JsonValidationException::class, IOException::class)
   fun setup() {
-    httpClient = Mockito.mock(HttpClient::class.java)
-    oAuthService = Mockito.mock(OAuthService::class.java)
+    httpClient = mockk()
+    oAuthService = mockk()
     oauthFlow = oAuthFlow
 
     workspaceId = UUID.randomUUID()
@@ -51,17 +54,17 @@ abstract class BaseOAuthFlowTest {
         .withOauthParameterId(UUID.randomUUID())
         .withSourceDefinitionId(definitionId)
         .withConfiguration(oAuthParamConfig)
-    Mockito
-      .`when`(oAuthService.getSourceOAuthParameterOptional(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull()))
-      .thenReturn(Optional.of(sourceOAuthParameter))
+    every {
+      oAuthService.getSourceOAuthParameterOptional(any(), any())
+    } returns Optional.of(sourceOAuthParameter)
     destinationOAuthParameter =
       DestinationOAuthParameter()
         .withOauthParameterId(UUID.randomUUID())
         .withDestinationDefinitionId(definitionId)
         .withConfiguration(oAuthParamConfig)
-    Mockito
-      .`when`(oAuthService.getDestinationOAuthParameterOptional(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull()))
-      .thenReturn(Optional.of(destinationOAuthParameter))
+    every {
+      oAuthService.getDestinationOAuthParameterOptional(any(), any())
+    } returns Optional.of(destinationOAuthParameter)
   }
 
   /**
@@ -80,50 +83,44 @@ abstract class BaseOAuthFlowTest {
 
   protected open val expectedOutput: Map<String, String>
     /**
-     * Redefine if the oauth flow implementation does not return `refresh_token`. (maybe for example
+     * Redefine if the oauth flow implementation does not return `refresh_token`. (maybe, for example,
      * using `access_token` like in the `GithubOAuthFlowTest` instead?).
      *
-     * @return the full output expected to be returned by this oauth flow + all its instance wide
+     * @return the full output expected to be returned by this oauth flow and all its instance wide
      * variables
      */
     get() =
-      java.util.Map.of(
-        REFRESH_TOKEN,
-        "refresh_token_response",
-        CLIENT_ID,
-        MoreOAuthParameters.SECRET_MASK,
-        "client_secret",
-        MoreOAuthParameters.SECRET_MASK,
+      mapOf(
+        REFRESH_TOKEN_KEY to "refresh_token_response",
+        CLIENT_ID_KEY to MoreOAuthParameters.SECRET_MASK,
+        CLIENT_SECRET_KEY to MoreOAuthParameters.SECRET_MASK,
       )
 
   protected open val completeOAuthOutputSpecification: JsonNode
     /**
-     * Redefine if the oauth flow implementation does not return `refresh_token`. (maybe for example
+     * Redefine if the oauth flow implementation does not return `refresh_token`. (maybe, for example,
      * using `access_token` like in the `GithubOAuthFlowTest` instead?)
      *
      * @return the output specification used to identify what the oauth flow should be returning
      */
     get() =
       getJsonSchema(
-        java.util.Map.of<String, Any>(
-          REFRESH_TOKEN,
-          java.util.Map.of(TYPE, "string"),
+        mapOf(
+          REFRESH_TOKEN_KEY to mapOf(TYPE to "string"),
         ),
       )
 
   protected open val expectedFilteredOutput: Map<String, String>
     /**
-     * Redefine if the oauth flow implementation does not return `refresh_token`. (maybe for example
+     * Redefine if the oauth flow implementation does not return `refresh_token`. (maybe, for example,
      * using `access_token` like in the `GithubOAuthFlowTest` instead?)
      *
      * @return the filtered outputs once it is filtered by the output specifications
      */
     get() =
-      java.util.Map.of(
-        REFRESH_TOKEN,
-        "refresh_token_response",
-        CLIENT_ID,
-        MoreOAuthParameters.SECRET_MASK,
+      mapOf(
+        REFRESH_TOKEN_KEY to "refresh_token_response",
+        CLIENT_ID_KEY to MoreOAuthParameters.SECRET_MASK,
       )
 
   protected val completeOAuthServerOutputSpecification: JsonNode
@@ -132,9 +129,8 @@ abstract class BaseOAuthFlowTest {
          */
     get() =
       getJsonSchema(
-        java.util.Map.of<String, Any>(
-          CLIENT_ID,
-          java.util.Map.of(TYPE, "string"),
+        mapOf(
+          CLIENT_ID_KEY to mapOf(TYPE to "string"),
         ),
       )
 
@@ -167,7 +163,7 @@ abstract class BaseOAuthFlowTest {
      *
      * @return the input configuration sent to oauth flow (values from connector config)
      */
-    get() = getJsonSchema(java.util.Map.of())
+    get() = getJsonSchema(emptyMap())
 
   protected open val oAuthParamConfig: JsonNode?
         /*
@@ -175,14 +171,13 @@ abstract class BaseOAuthFlowTest {
          */
     get() =
       Jsons.jsonNode(
-        ImmutableMap
-          .builder<Any, Any>()
-          .put(CLIENT_ID, "test_client_id")
-          .put("client_secret", "test_client_secret")
-          .build(),
+        mapOf(
+          CLIENT_ID_KEY to "test_client_id",
+          CLIENT_SECRET_KEY to "test_client_secret",
+        ),
       )
 
-  protected fun getoAuthConfigSpecification(): OAuthConfigSpecification =
+  protected fun getOauthConfigSpecification(): OAuthConfigSpecification =
     OAuthConfigSpecification()
       .withOauthUserInputFromConnectorConfigSpecification(userInputFromConnectorConfigSpecification)
       .withCompleteOauthOutputSpecification(completeOAuthOutputSpecification)
@@ -199,11 +194,9 @@ abstract class BaseOAuthFlowTest {
 
   protected open val queryParams: Map<String, Any>
     get() =
-      java.util.Map.of<String, Any>(
-        CODE,
-        TEST_CODE,
-        STATE,
-        constantState,
+      mapOf(
+        AUTH_CODE_KEY to TEST_CODE,
+        STATE to constantState,
       )
 
   protected open val mockedResponse: String
@@ -214,32 +207,30 @@ abstract class BaseOAuthFlowTest {
 
   protected open val oAuthConfigSpecification: OAuthConfigSpecification
     get() =
-      getoAuthConfigSpecification() // change property types to induce json validation errors.
+      getOauthConfigSpecification() // change property types to induce JSON validation errors.
         .withCompleteOauthServerOutputSpecification(
           getJsonSchema(
-            java.util.Map.of<String, Any>(
-              CLIENT_ID,
-              java.util.Map.of(TYPE, "integer"),
+            mapOf(
+              CLIENT_ID_KEY to mapOf(TYPE to "integer"),
             ),
           ),
         ).withCompleteOauthOutputSpecification(
           getJsonSchema(
-            java.util.Map.of<String, Any>(
-              REFRESH_TOKEN,
-              java.util.Map.of(TYPE, "integer"),
+            mapOf(
+              REFRESH_TOKEN_KEY to mapOf(TYPE to "integer"),
             ),
           ),
         )
 
   @Test
   fun testGetDefaultOutputPath() {
-    Assertions.assertEquals(expectedOutputPath, oauthFlow.getDefaultOAuthOutputPath())
+    assertEquals(expectedOutputPath, oauthFlow.getDefaultOAuthOutputPath())
   }
 
   @Test
   fun testValidateInputOAuthConfigurationFailure() {
-    val invalidInputOAuthConfiguration = Jsons.jsonNode(java.util.Map.of("UnexpectedRandomField", 42))
-    Assertions.assertThrows(
+    val invalidInputOAuthConfiguration = Jsons.jsonNode(mapOf("UnexpectedRandomField" to 42))
+    assertThrows(
       JsonValidationException::class.java,
     ) {
       oauthFlow.getSourceConsentUrl(
@@ -247,11 +238,11 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         invalidInputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         Jsons.emptyObject(),
       )
     }
-    Assertions.assertThrows(
+    assertThrows(
       JsonValidationException::class.java,
     ) {
       oauthFlow.getDestinationConsentUrl(
@@ -259,49 +250,47 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         invalidInputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         Jsons.emptyObject(),
       )
     }
-    Assertions.assertThrows(
+    assertThrows(
       JsonValidationException::class.java,
     ) {
       oauthFlow.completeSourceOAuth(
         workspaceId,
         definitionId,
-        java.util.Map.of(),
+        emptyMap(),
         REDIRECT_URL,
         invalidInputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         sourceOAuthParameter.configuration,
       )
     }
-    Assertions.assertThrows(
+    assertThrows(
       JsonValidationException::class.java,
     ) {
       oauthFlow.completeDestinationOAuth(
         workspaceId,
         definitionId,
-        java.util.Map.of(),
+        emptyMap(),
         REDIRECT_URL,
         invalidInputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         destinationOAuthParameter.configuration,
       )
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class)
   fun testGetConsentUrlEmptyOAuthParameters() {
-    Mockito
-      .`when`(
-        oAuthService.getSourceOAuthParameterOptional(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull()),
-      ).thenReturn(Optional.empty())
-    Mockito
-      .`when`(oAuthService.getDestinationOAuthParameterOptional(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull()))
-      .thenReturn(Optional.empty())
-    Assertions.assertThrows(
+    every {
+      oAuthService.getSourceOAuthParameterOptional(any(), any())
+    } returns Optional.empty()
+    every {
+      oAuthService.getDestinationOAuthParameterOptional(any(), any())
+    } returns Optional.empty()
+    assertThrows(
       ResourceNotFoundProblem::class.java,
     ) {
       oauthFlow.getSourceConsentUrl(
@@ -309,11 +298,11 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         null,
       )
     }
-    Assertions.assertThrows(
+    assertThrows(
       ResourceNotFoundProblem::class.java,
     ) {
       oauthFlow.getDestinationConsentUrl(
@@ -321,32 +310,31 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         null,
       )
     }
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class)
   fun testGetConsentUrlIncompleteOAuthParameters() {
     val sourceOAuthParameter =
       SourceOAuthParameter()
         .withOauthParameterId(UUID.randomUUID())
         .withSourceDefinitionId(definitionId)
         .withConfiguration(Jsons.emptyObject())
-    Mockito
-      .`when`(oAuthService.getSourceOAuthParameterOptional(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull()))
-      .thenReturn(Optional.of(sourceOAuthParameter))
+    every {
+      oAuthService.getSourceOAuthParameterOptional(any(), any())
+    } returns Optional.of(sourceOAuthParameter)
     val destinationOAuthParameter =
       DestinationOAuthParameter()
         .withOauthParameterId(UUID.randomUUID())
         .withDestinationDefinitionId(definitionId)
         .withConfiguration(Jsons.emptyObject())
-    Mockito
-      .`when`(oAuthService.getDestinationOAuthParameterOptional(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull()))
-      .thenReturn(Optional.of(destinationOAuthParameter))
-    Assertions.assertThrows(
+    every {
+      oAuthService.getDestinationOAuthParameterOptional(any(), any())
+    } returns Optional.of(destinationOAuthParameter)
+    assertThrows(
       IllegalArgumentException::class.java,
     ) {
       oauthFlow.getSourceConsentUrl(
@@ -354,11 +342,11 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         sourceOAuthParameter.configuration,
       )
     }
-    Assertions.assertThrows(
+    assertThrows(
       IllegalArgumentException::class.java,
     ) {
       oauthFlow.getDestinationConsentUrl(
@@ -366,21 +354,16 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         destinationOAuthParameter.configuration,
       )
     }
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testGetSourceConsentUrlEmptyOAuthSpec() {
     if (hasDependencyOnConnectorConfigValues()) {
-      Assertions.assertThrows(
+      assertThrows(
         IOException::class.java,
         {
           oauthFlow.getSourceConsentUrl(
@@ -404,19 +387,14 @@ abstract class BaseOAuthFlowTest {
           null,
           sourceOAuthParameter.configuration,
         )
-      Assertions.assertEquals(expectedConsentUrl, consentUrl)
+      assertEquals(expectedConsentUrl, consentUrl)
     }
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testGetDestinationConsentUrlEmptyOAuthSpec() {
     if (hasDependencyOnConnectorConfigValues()) {
-      Assertions.assertThrows(
+      assertThrows(
         IOException::class.java,
         {
           oauthFlow.getDestinationConsentUrl(
@@ -440,16 +418,11 @@ abstract class BaseOAuthFlowTest {
           null,
           destinationOAuthParameter.configuration,
         )
-      Assertions.assertEquals(expectedConsentUrl, consentUrl)
+      assertEquals(expectedConsentUrl, consentUrl)
     }
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testGetSourceConsentUrl() {
     val consentUrl =
       oauthFlow.getSourceConsentUrl(
@@ -457,18 +430,13 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         sourceOAuthParameter.configuration,
       )
-    Assertions.assertEquals(expectedConsentUrl, consentUrl)
+    assertEquals(expectedConsentUrl, consentUrl)
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testGetDestinationConsentUrl() {
     val consentUrl =
       oauthFlow.getDestinationConsentUrl(
@@ -476,16 +444,16 @@ abstract class BaseOAuthFlowTest {
         definitionId,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         destinationOAuthParameter.configuration,
       )
-    Assertions.assertEquals(expectedConsentUrl, consentUrl)
+    assertEquals(expectedConsentUrl, consentUrl)
   }
 
   @Test
   fun testCompleteOAuthMissingCode() {
-    val queryParams = java.util.Map.of<String, Any>()
-    Assertions.assertThrows(
+    val queryParams = emptyMap<String, Any>()
+    assertThrows(
       IOException::class.java,
     ) {
       oauthFlow.completeSourceOAuth(
@@ -498,17 +466,17 @@ abstract class BaseOAuthFlowTest {
     }
   }
 
+  @Suppress("UNCHECKED_CAST")
   @Test
-  @Throws(IOException::class, InterruptedException::class, ConfigNotFoundException::class)
   open fun testDeprecatedCompleteSourceOAuth() {
     val returnedCredentials = expectedOutput
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(Jsons.serialize(returnedCredentials))
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns Jsons.serialize(returnedCredentials)
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
 
     if (hasDependencyOnConnectorConfigValues()) {
-      Assertions.assertThrows(
+      assertThrows(
         IOException::class.java,
         { oauthFlow.completeSourceOAuth(workspaceId, definitionId, queryParams, REDIRECT_URL, sourceOAuthParameter.configuration) },
         "OAuth Flow Implementations with dependencies on connector config can't be supported in the deprecated APIs",
@@ -517,18 +485,17 @@ abstract class BaseOAuthFlowTest {
       var actualRawQueryParams: Map<String, Any> =
         oauthFlow.completeSourceOAuth(workspaceId, definitionId, queryParams, REDIRECT_URL, sourceOAuthParameter.configuration)
       for (node in expectedOutputPath) {
-        Assertions.assertNotNull(actualRawQueryParams[node])
+        assertNotNull(actualRawQueryParams[node])
         actualRawQueryParams = actualRawQueryParams[node] as Map<String, Any>
       }
-      val expectedOutput = returnedCredentials
       val actualQueryParams = actualRawQueryParams
-      Assertions.assertEquals(
-        expectedOutput.size,
+      assertEquals(
+        returnedCredentials.size,
         actualQueryParams.size,
-        String.format(EXPECTED_BUT_GOT, expectedOutput.size, actualQueryParams, expectedOutput),
+        String.format(EXPECTED_BUT_GOT, returnedCredentials.size, actualQueryParams, returnedCredentials),
       )
-      expectedOutput.forEach { (key: String?, value: String?) ->
-        Assertions.assertEquals(
+      returnedCredentials.forEach { (key: String?, value: String?) ->
+        assertEquals(
           value,
           actualQueryParams[key],
         )
@@ -536,17 +503,17 @@ abstract class BaseOAuthFlowTest {
     }
   }
 
+  @Suppress("UNCHECKED_CAST")
   @Test
-  @Throws(IOException::class, ConfigNotFoundException::class, InterruptedException::class)
   open fun testDeprecatedCompleteDestinationOAuth() {
     val returnedCredentials = expectedOutput
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(Jsons.serialize(returnedCredentials))
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns Jsons.serialize(returnedCredentials)
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
 
     if (hasDependencyOnConnectorConfigValues()) {
-      Assertions.assertThrows(
+      assertThrows(
         IOException::class.java,
         {
           oauthFlow.completeDestinationOAuth(
@@ -569,18 +536,17 @@ abstract class BaseOAuthFlowTest {
           destinationOAuthParameter.configuration,
         )
       for (node in expectedOutputPath) {
-        Assertions.assertNotNull(actualRawQueryParams[node])
+        assertNotNull(actualRawQueryParams[node])
         actualRawQueryParams = actualRawQueryParams[node] as Map<String, Any>
       }
-      val expectedOutput = returnedCredentials
       val actualQueryParams = actualRawQueryParams
-      Assertions.assertEquals(
-        expectedOutput.size,
+      assertEquals(
+        returnedCredentials.size,
         actualQueryParams.size,
-        String.format(EXPECTED_BUT_GOT, expectedOutput.size, actualQueryParams, expectedOutput),
+        String.format(EXPECTED_BUT_GOT, returnedCredentials.size, actualQueryParams, returnedCredentials),
       )
-      expectedOutput.forEach { (key: String?, value: String?) ->
-        Assertions.assertEquals(
+      returnedCredentials.forEach { (key: String?, value: String?) ->
+        assertEquals(
           value,
           actualQueryParams[key],
         )
@@ -589,16 +555,10 @@ abstract class BaseOAuthFlowTest {
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testEmptyOutputCompleteSourceOAuth() {
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(mockedResponse)
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns mockedResponse
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
     val actualQueryParams =
       oauthFlow.completeSourceOAuth(
@@ -610,7 +570,7 @@ abstract class BaseOAuthFlowTest {
         emptyOAuthConfigSpecification,
         sourceOAuthParameter.configuration,
       )
-    Assertions.assertEquals(
+    assertEquals(
       0,
       actualQueryParams.size,
       String.format("Expected no values but got %s", actualQueryParams),
@@ -618,16 +578,10 @@ abstract class BaseOAuthFlowTest {
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testEmptyOutputCompleteDestinationOAuth() {
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(mockedResponse)
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns mockedResponse
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
     val actualQueryParams =
       oauthFlow.completeDestinationOAuth(
@@ -639,7 +593,7 @@ abstract class BaseOAuthFlowTest {
         emptyOAuthConfigSpecification,
         destinationOAuthParameter.configuration,
       )
-    Assertions.assertEquals(
+    assertEquals(
       0,
       actualQueryParams.size,
       String.format("Expected no values but got %s", actualQueryParams),
@@ -647,16 +601,10 @@ abstract class BaseOAuthFlowTest {
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testEmptyInputCompleteSourceOAuth() {
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(mockedResponse)
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns mockedResponse
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
     val actualQueryParams =
       oauthFlow.completeSourceOAuth(
@@ -665,17 +613,17 @@ abstract class BaseOAuthFlowTest {
         queryParams,
         REDIRECT_URL,
         Jsons.emptyObject(),
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         sourceOAuthParameter.configuration,
       )
     val expectedOutput = expectedFilteredOutput
-    Assertions.assertEquals(
+    assertEquals(
       expectedOutput.size,
       actualQueryParams.size,
       String.format(EXPECTED_BUT_GOT, expectedOutput.size, actualQueryParams, expectedOutput),
     )
     expectedOutput.forEach { (key: String?, value: String?) ->
-      Assertions.assertEquals(
+      assertEquals(
         value,
         actualQueryParams[key],
       )
@@ -683,16 +631,10 @@ abstract class BaseOAuthFlowTest {
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testEmptyInputCompleteDestinationOAuth() {
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(mockedResponse)
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns mockedResponse
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
     val actualQueryParams =
       oauthFlow.completeDestinationOAuth(
@@ -701,17 +643,17 @@ abstract class BaseOAuthFlowTest {
         queryParams,
         REDIRECT_URL,
         Jsons.emptyObject(),
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         destinationOAuthParameter.configuration,
       )
     val expectedOutput = expectedFilteredOutput
-    Assertions.assertEquals(
+    assertEquals(
       expectedOutput.size,
       actualQueryParams.size,
       String.format(EXPECTED_BUT_GOT, expectedOutput.size, actualQueryParams, expectedOutput),
     )
     expectedOutput.forEach { (key: String?, value: String?) ->
-      Assertions.assertEquals(
+      assertEquals(
         value,
         actualQueryParams[key],
       )
@@ -719,16 +661,10 @@ abstract class BaseOAuthFlowTest {
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testCompleteSourceOAuth() {
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(mockedResponse)
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns mockedResponse
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
     val actualQueryParams =
       oauthFlow.completeSourceOAuth(
@@ -737,17 +673,17 @@ abstract class BaseOAuthFlowTest {
         queryParams,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         sourceOAuthParameter.configuration,
       )
     val expectedOutput = expectedFilteredOutput
-    Assertions.assertEquals(
+    assertEquals(
       expectedOutput.size,
       actualQueryParams.size,
       String.format(EXPECTED_BUT_GOT, expectedOutput.size, actualQueryParams, expectedOutput),
     )
     expectedOutput.forEach { (key: String?, value: String?) ->
-      Assertions.assertEquals(
+      assertEquals(
         value,
         actualQueryParams[key],
       )
@@ -755,16 +691,10 @@ abstract class BaseOAuthFlowTest {
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testCompleteDestinationOAuth() {
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(mockedResponse)
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns mockedResponse
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
     val actualQueryParams =
       oauthFlow.completeDestinationOAuth(
@@ -773,17 +703,17 @@ abstract class BaseOAuthFlowTest {
         queryParams,
         REDIRECT_URL,
         inputOAuthConfiguration,
-        getoAuthConfigSpecification(),
+        getOauthConfigSpecification(),
         destinationOAuthParameter.configuration,
       )
     val expectedOutput = expectedFilteredOutput
-    Assertions.assertEquals(
+    assertEquals(
       expectedOutput.size,
       actualQueryParams.size,
       String.format(EXPECTED_BUT_GOT, expectedOutput.size, actualQueryParams, expectedOutput),
     )
     expectedOutput.forEach { (key: String?, value: String?) ->
-      Assertions.assertEquals(
+      assertEquals(
         value,
         actualQueryParams[key],
       )
@@ -791,19 +721,13 @@ abstract class BaseOAuthFlowTest {
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-  )
   open fun testValidateOAuthOutputFailure() {
-    val response = Mockito.mock(HttpResponse::class.java)
-    Mockito.`when`(response.body()).thenReturn(mockedResponse)
-    Mockito.`when`(httpClient.send(ArgumentMatchers.any(), ArgumentMatchers.any<HttpResponse.BodyHandler<*>>())).thenReturn(response)
+    val response = mockk<HttpResponse<String>>()
+    every { response.body() } returns mockedResponse
+    every { httpClient.send(any(), any<HttpResponse.BodyHandler<String>>()) } returns response
     val queryParams = queryParams
     val oAuthConfigSpecification = oAuthConfigSpecification
-    Assertions.assertThrows(
+    assertThrows(
       JsonValidationException::class.java,
     ) {
       oauthFlow.completeSourceOAuth(
@@ -816,7 +740,7 @@ abstract class BaseOAuthFlowTest {
         sourceOAuthParameter.configuration,
       )
     }
-    Assertions.assertThrows(
+    assertThrows(
       JsonValidationException::class.java,
     ) {
       oauthFlow.completeDestinationOAuth(
@@ -833,23 +757,17 @@ abstract class BaseOAuthFlowTest {
 
   companion object {
     private const val REDIRECT_URL = "https://airbyte.io"
-    private const val REFRESH_TOKEN = "refresh_token"
-    private const val CLIENT_ID = "client_id"
     private const val TYPE = "type"
-    private const val CODE = "code"
     private const val TEST_CODE = "test_code"
     private const val STATE = "state"
     private const val EXPECTED_BUT_GOT = "Expected %s values but got\n\t%s\ninstead of\n\t%s"
 
     internal fun getJsonSchema(properties: Map<String, Any>): JsonNode =
       Jsons.jsonNode(
-        java.util.Map.of(
-          TYPE,
-          "object",
-          "additionalProperties",
-          "false",
-          "properties",
-          properties,
+        mapOf(
+          TYPE to "object",
+          "additionalProperties" to "false",
+          "properties" to properties,
         ),
       )
   }

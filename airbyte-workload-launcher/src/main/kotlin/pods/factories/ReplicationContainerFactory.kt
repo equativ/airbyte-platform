@@ -1,21 +1,22 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods.factories
 
+import io.airbyte.micronaut.runtime.AirbyteWorkerConfig
 import io.airbyte.workers.pod.FileConstants.DEST_DIR
 import io.airbyte.workers.pod.FileConstants.SOURCE_DIR
 import io.airbyte.workload.launcher.constants.ContainerConstants.DESTINATION_CONTAINER_NAME
 import io.airbyte.workload.launcher.constants.ContainerConstants.ORCHESTRATOR_CONTAINER_NAME
 import io.airbyte.workload.launcher.constants.ContainerConstants.SOURCE_CONTAINER_NAME
+import io.airbyte.workload.launcher.constants.EnvVarConstants
 import io.airbyte.workload.launcher.context.WorkloadSecurityContextProvider
 import io.fabric8.kubernetes.api.model.Container
 import io.fabric8.kubernetes.api.model.ContainerBuilder
 import io.fabric8.kubernetes.api.model.EnvVar
 import io.fabric8.kubernetes.api.model.ResourceRequirements
 import io.fabric8.kubernetes.api.model.VolumeMount
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 
@@ -25,7 +26,7 @@ class ReplicationContainerFactory(
   @Named("orchestratorEnvVars") private val orchestratorEnvVars: List<EnvVar>,
   @Named("readEnvVars") private val sourceEnvVars: List<EnvVar>,
   @Named("writeEnvVars") private val destinationEnvVars: List<EnvVar>,
-  @Value("\${airbyte.worker.job.kube.main.container.image-pull-policy}") private val imagePullPolicy: String,
+  private val airbyteWorkerConfig: AirbyteWorkerConfig,
 ) {
   internal fun createOrchestrator(
     resourceReqs: ResourceRequirements?,
@@ -39,7 +40,7 @@ class ReplicationContainerFactory(
     return ContainerBuilder()
       .withName(ORCHESTRATOR_CONTAINER_NAME)
       .withImage(image)
-      .withImagePullPolicy(imagePullPolicy)
+      .withImagePullPolicy(airbyteWorkerConfig.job.kubernetes.main.container.imagePullPolicy)
       .withCommand("sh", "-c", mainCommand)
       .withResources(resourceReqs)
       .withEnv(envVars)
@@ -59,10 +60,16 @@ class ReplicationContainerFactory(
     return ContainerBuilder()
       .withName(SOURCE_CONTAINER_NAME)
       .withImage(image)
-      .withImagePullPolicy(imagePullPolicy)
+      .withImagePullPolicy(airbyteWorkerConfig.job.kubernetes.main.container.imagePullPolicy)
       .withCommand("sh", "-c", mainCommand)
-      .withEnv(sourceEnvVars + runtimeEnvVars)
-      .withWorkingDir(SOURCE_DIR)
+      .withEnv(
+        (
+          sourceEnvVars.filterNot {
+            it.name in EnvVarConstants.SYNC_IDENTITY_NAMES || it.name.startsWith(EnvVarConstants.FUSION_COPY_PREFIX) ||
+              it.name == EnvVarConstants.FUSION_COPY_ENDPOINT || it.name == EnvVarConstants.AWS_ENDPOINT_URL
+          } + runtimeEnvVars
+        ).associateBy { it.name }.values.toList(),
+      ).withWorkingDir(SOURCE_DIR)
       .withVolumeMounts(volumeMounts)
       .withSecurityContext(workloadSecurityContextProvider.rootlessContainerSecurityContext())
       .withResources(resourceReqs)
@@ -80,10 +87,16 @@ class ReplicationContainerFactory(
     return ContainerBuilder()
       .withName(DESTINATION_CONTAINER_NAME)
       .withImage(image)
-      .withImagePullPolicy(imagePullPolicy)
+      .withImagePullPolicy(airbyteWorkerConfig.job.kubernetes.main.container.imagePullPolicy)
       .withCommand("sh", "-c", mainCommand)
-      .withEnv(destinationEnvVars + runtimeEnvVars)
-      .withWorkingDir(DEST_DIR)
+      .withEnv(
+        (
+          destinationEnvVars.filterNot {
+            it.name in EnvVarConstants.SYNC_IDENTITY_NAMES || it.name.startsWith(EnvVarConstants.FUSION_COPY_PREFIX) ||
+              it.name == EnvVarConstants.FUSION_COPY_ENDPOINT || it.name == EnvVarConstants.AWS_ENDPOINT_URL
+          } + runtimeEnvVars
+        ).associateBy { it.name }.values.toList(),
+      ).withWorkingDir(DEST_DIR)
       .withVolumeMounts(volumeMounts)
       .withSecurityContext(workloadSecurityContextProvider.rootlessContainerSecurityContext())
       .withResources(resourceReqs)

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.model
@@ -16,6 +16,7 @@ fun OpenApiWorkloadType.toInternalApi(): io.airbyte.config.WorkloadType =
     OpenApiWorkloadType.DISCOVER -> InternalApiWorkloadType.DISCOVER
     OpenApiWorkloadType.SPEC -> InternalApiWorkloadType.SPEC
     OpenApiWorkloadType.SYNC -> InternalApiWorkloadType.SYNC
+    OpenApiWorkloadType.CONNECT -> InternalApiWorkloadType.CONNECT
   }
 
 fun OpenApiWorkload.toLauncherInput(): LauncherInput =

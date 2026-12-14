@@ -1,11 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.metrics.lib
 
-import datadog.trace.api.DDTags
-import datadog.trace.api.interceptor.MutableSpan
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.lib.ApmTraceConstants.Tags.ATTEMPT_NUMBER_KEY
 import io.airbyte.metrics.lib.ApmTraceConstants.Tags.CONNECTION_ID_KEY
@@ -17,77 +15,78 @@ import io.airbyte.metrics.lib.ApmTraceUtils.addTagsToRootSpan
 import io.airbyte.metrics.lib.ApmTraceUtils.addTagsToTrace
 import io.airbyte.metrics.lib.ApmTraceUtils.formatTag
 import io.airbyte.metrics.lib.ApmTraceUtils.recordErrorOnRootSpan
-import io.opentracing.Span
-import io.opentracing.Tracer
-import io.opentracing.log.Fields
-import io.opentracing.tag.Tags
-import io.opentracing.util.GlobalTracerTestUtil
-import org.junit.After
-import org.junit.Before
+import io.mockk.clearMocks
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkAll
+import io.mockk.verify
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.context.Context
+import io.opentelemetry.context.ContextKey
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.nio.file.Path
-import java.util.List
 import java.util.UUID
 
 /**
  * Test suite for the [ApmTraceUtils] class.
  */
 internal class ApmTraceUtilsTest {
-  @Before
-  @After
-  fun clearGlobalTracer() {
-    GlobalTracerTestUtil.resetGlobalTracer()
+  @AfterEach
+  fun tearDown() {
+    unmockkAll()
   }
 
   @Test
   fun testAddingTags() {
-    val span = Mockito.mock(Span::class.java)
-    val tracer = Mockito.mock(Tracer::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(span)
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    val span = mockk<Span>(relaxed = true)
+
+    mockkStatic(Span::class)
+    every { Span.current() } returns span
+
     addTagsToTrace(TAGS)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, TAG_1), VALUE_1)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, TAG_2), VALUE_2)
+
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, TAG_1), VALUE_1) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, TAG_2), VALUE_2) }
   }
 
   @Test
   fun convertsAndAddsAttributes() {
-    val span = Mockito.mock(Span::class.java)
-    val tracer = Mockito.mock(Tracer::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(span)
+    val span = mockk<Span>(relaxed = true)
 
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    mockkStatic(Span::class)
+    every { Span.current() } returns span
 
-    val attrs = List.of(MetricAttribute(TAG_1, VALUE_1), MetricAttribute(TAG_2, VALUE_2))
+    val attrs = listOf(MetricAttribute(TAG_1, VALUE_1), MetricAttribute(TAG_2, VALUE_2))
     addTagsToTrace(attrs)
 
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, TAG_1), VALUE_1)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, TAG_2), VALUE_2)
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, TAG_1), VALUE_1) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, TAG_2), VALUE_2) }
   }
 
   @Test
   fun testAddingTagsWithPrefix() {
-    val span = Mockito.mock(Span::class.java)
-    val tracer = Mockito.mock(Tracer::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(span)
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    val span = mockk<Span>(relaxed = true)
     val tagPrefix = PREFIX
+
+    mockkStatic(Span::class)
+    every { Span.current() } returns span
+
     addTagsToTrace(TAGS, tagPrefix)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, tagPrefix, TAG_1), VALUE_1)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, tagPrefix, TAG_2), VALUE_2)
+
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, tagPrefix, TAG_1), VALUE_1) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, tagPrefix, TAG_2), VALUE_2) }
   }
 
   @Test
   fun testAddingTagsToSpanWithPrefix() {
     val tagPrefix = PREFIX
-    val span = Mockito.mock(Span::class.java)
+    val span = mockk<Span>(relaxed = true)
     addTagsToTrace(span, TAGS, tagPrefix)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, tagPrefix, TAG_1), VALUE_1)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, tagPrefix, TAG_2), VALUE_2)
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, tagPrefix, TAG_1), VALUE_1) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, tagPrefix, TAG_2), VALUE_2) }
   }
 
   @Test
@@ -110,116 +109,94 @@ internal class ApmTraceUtilsTest {
 
   @Test
   fun testAddingTagsToRootSpan() {
-    val activeSpan =
-      Mockito.mock(
-        Span::class.java,
-        Mockito.withSettings().extraInterfaces(
-          MutableSpan::class.java,
-        ),
-      )
-    val tracer = Mockito.mock(Tracer::class.java)
-    val localRootSpan = Mockito.mock(MutableSpan::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(activeSpan)
-    Mockito.`when`((activeSpan as MutableSpan).localRootSpan).thenReturn(localRootSpan)
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    val rootSpan = mockk<Span>(relaxed = true)
+    val context = mockk<Context>()
+
+    every { context.get(any<ContextKey<Span>>()) } returns rootSpan
+
+    mockkStatic(Context::class)
+    every { Context.current() } returns context
+
     addTagsToRootSpan(TAGS)
-    Mockito.verify<MutableSpan>(localRootSpan, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, TAG_1), VALUE_1)
-    Mockito.verify<MutableSpan>(localRootSpan, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, TAG_2), VALUE_2)
+
+    verify(exactly = 1) { rootSpan.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, TAG_1), VALUE_1) }
+    verify(exactly = 1) { rootSpan.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, TAG_2), VALUE_2) }
   }
 
   @Test
   fun testAddingTagsToRootSpanWhenActiveSpanIsNull() {
-    val tracer = Mockito.mock(Tracer::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(null)
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    // When there's no active span, this should not throw
     Assertions.assertDoesNotThrow { addTagsToRootSpan(TAGS) }
   }
 
   @Test
   fun testAddingTagsWithNullChecks() {
-    val span = Mockito.mock(Span::class.java)
-    val tracer = Mockito.mock(Tracer::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(span)
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    val span = mockk<Span>(relaxed = true)
 
     val connectionID = UUID.randomUUID()
     val jobId = UUID.randomUUID().toString()
     val jobRoot = Path.of("dev", "null")
     val attemptNumber = 2L
 
+    mockkStatic(Span::class)
+    every { Span.current() } returns span
+
     addTagsToTrace(connectionID, attemptNumber, jobId, jobRoot)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString())
-    Mockito
-      .verify<Span>(span, Mockito.times(1))
-      .setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString())
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString())
 
-    Mockito.clearInvocations(span)
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString()) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString()) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString()) }
+
+    clearMocks(span, answers = false)
     addTagsToTrace(null, null, jobId, jobRoot)
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString())
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString())
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString())
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString()) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString()) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString()) }
 
-    Mockito.clearInvocations(span)
+    clearMocks(span, answers = false)
     addTagsToTrace(connectionID, null, jobId, null)
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString())
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString())
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId)
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString())
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString()) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString()) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString()) }
 
-    Mockito.clearInvocations(span)
+    clearMocks(span, answers = false)
     addTagsToTrace(null, attemptNumber, jobId, null)
-    Mockito
-      .verify<Span>(span, Mockito.times(1))
-      .setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString())
-    Mockito.verify<Span>(span, Mockito.times(1)).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId)
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), jobRoot.toString())
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString())
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString()) }
+    verify(exactly = 1) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), jobRoot.toString()) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString()) }
 
-    Mockito.clearInvocations(span)
+    clearMocks(span, answers = false)
     addTagsToTrace(null as UUID?, null, null, null)
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString())
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString())
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId)
-    Mockito.verify<Span>(span, Mockito.never()).setTag(kotlin.String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString())
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, CONNECTION_ID_KEY), connectionID.toString()) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, ATTEMPT_NUMBER_KEY), attemptNumber.toString()) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ID_KEY), jobId) }
+    verify(exactly = 0) { span.setAttribute(String.format(TAG_FORMAT, TAG_PREFIX, JOB_ROOT_KEY), jobRoot.toString()) }
   }
 
   @Test
   fun testRecordErrorOnRootSpan() {
-    val activeSpan =
-      Mockito.mock(
-        Span::class.java,
-        Mockito.withSettings().extraInterfaces(
-          MutableSpan::class.java,
-        ),
-      )
-    val tracer = Mockito.mock(Tracer::class.java)
-    val localRootSpan = Mockito.mock(MutableSpan::class.java)
-    val exception = Mockito.mock(Throwable::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(activeSpan)
-    Mockito.`when`((activeSpan as MutableSpan).localRootSpan).thenReturn(localRootSpan)
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    val rootSpan = mockk<Span>(relaxed = true)
+    val context = mockk<Context>()
+    val exception = RuntimeException("Test exception")
+
+    every { context.get(any<ContextKey<Span>>()) } returns rootSpan
+
+    mockkStatic(Context::class)
+    every { Context.current() } returns context
 
     recordErrorOnRootSpan(exception)
-    Mockito.verify<Span>(activeSpan, Mockito.times(1)).setTag(Tags.ERROR, true)
-    Mockito.verify<Span>(activeSpan, Mockito.times(1)).log(java.util.Map.of(Fields.ERROR_OBJECT, exception))
 
-    Mockito.verify(localRootSpan, Mockito.times(1)).setError(true)
-    Mockito.verify(localRootSpan, Mockito.times(1)).setTag(DDTags.ERROR_MSG, exception.message)
-    Mockito.verify(localRootSpan, Mockito.times(1)).setTag(DDTags.ERROR_TYPE, exception.javaClass.name)
-    val expectedErrorString = StringWriter()
-    exception.printStackTrace(PrintWriter(expectedErrorString))
-    Mockito.verify(localRootSpan, Mockito.times(1)).setTag(DDTags.ERROR_STACK, expectedErrorString.toString())
+    verify(exactly = 1) { rootSpan.recordException(exception) }
   }
 
   @Test
   fun testRecordErrorOnRootSpanWhenActiveSpanIsNull() {
-    val exception = Mockito.mock(Throwable::class.java)
-    val tracer = Mockito.mock(Tracer::class.java)
-    Mockito.`when`(tracer.activeSpan()).thenReturn(null)
-    GlobalTracerTestUtil.setGlobalTracerUnconditionally(tracer)
+    val exception = RuntimeException("Test exception")
+    // When there's no active span, this should not throw
     Assertions.assertDoesNotThrow { recordErrorOnRootSpan(exception) }
   }
 
@@ -229,6 +206,6 @@ internal class ApmTraceUtilsTest {
     private const val VALUE_1 = "foo"
     private const val VALUE_2 = "bar"
     private const val PREFIX = "prefix"
-    private val TAGS: Map<String?, Any?> = java.util.Map.of<String?, Any?>(TAG_1, VALUE_1, TAG_2, VALUE_2)
+    private val TAGS: Map<String?, Any?> = mapOf<String?, Any?>(TAG_1 to VALUE_1, TAG_2 to VALUE_2)
   }
 }

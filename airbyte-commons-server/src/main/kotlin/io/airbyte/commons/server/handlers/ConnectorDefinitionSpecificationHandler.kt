@@ -1,17 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import io.airbyte.api.model.generated.AdvancedAuth
-import io.airbyte.api.model.generated.DestinationDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.DestinationDefinitionSpecificationRead
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.SourceDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.SourceDefinitionSpecificationRead
-import io.airbyte.api.model.generated.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.AdvancedAuth
+import io.airbyte.api.server.generated.models.DestinationDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.DestinationDefinitionSpecificationRead
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.SourceDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.SourceDefinitionSpecificationRead
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SynchronousJobRead
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.server.converters.JobConverter
 import io.airbyte.commons.server.converters.OauthModelConverter.getAdvancedAuth
 import io.airbyte.commons.server.scheduler.SynchronousJobMetadata.Companion.mock
@@ -20,18 +21,20 @@ import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.OAuthService
 import io.airbyte.data.services.SourceService
 import io.airbyte.domain.models.EntitledConnectorSpec
 import io.airbyte.domain.models.OrganizationId
 import io.airbyte.domain.services.entitlements.ConnectorConfigEntitlementService
-import io.airbyte.persistence.job.WorkspaceHelper
+import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.protocol.models.v0.DestinationSyncMode
 import io.airbyte.validation.json.JsonValidationException
 import jakarta.inject.Singleton
 import java.io.IOException
 import java.util.UUID
+import io.airbyte.api.server.generated.models.DestinationSyncMode as KotlinDestinationSyncMode
 
 /**
  * This class is responsible for getting the specification for a given connector. It is used by the
@@ -57,7 +60,6 @@ open class ConnectorDefinitionSpecificationHandler(
    * @throws ConfigNotFoundException - if the source does not exist.
    * @throws IOException - if there is an error reading the specification.
    */
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun getSpecificationForSourceId(sourceIdRequestBody: SourceIdRequestBody): SourceDefinitionSpecificationRead {
     val source = sourceService.getSourceConnection(sourceIdRequestBody.sourceId)
     val sourceDefinition = sourceService.getStandardSourceDefinition(source.sourceDefinitionId)
@@ -78,12 +80,6 @@ open class ConnectorDefinitionSpecificationHandler(
    * @throws ConfigNotFoundException - if the source does not exist.
    * @throws IOException - if there is an error reading the specification.
    */
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun getSourceDefinitionSpecification(sourceDefinitionIdWithWorkspaceId: SourceDefinitionIdWithWorkspaceId): SourceDefinitionSpecificationRead {
     val sourceDefinitionId = sourceDefinitionIdWithWorkspaceId.sourceDefinitionId
     val source = sourceService.getStandardSourceDefinition(sourceDefinitionId)
@@ -104,7 +100,6 @@ open class ConnectorDefinitionSpecificationHandler(
    * @throws ConfigNotFoundException - if the destination does not exist.
    * @throws IOException - if there is an error reading the specification.
    */
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun getSpecificationForDestinationId(destinationIdRequestBody: DestinationIdRequestBody): DestinationDefinitionSpecificationRead {
     val destination = destinationService.getDestinationConnection(destinationIdRequestBody.destinationId)
     val destinationDefinition =
@@ -136,7 +131,6 @@ open class ConnectorDefinitionSpecificationHandler(
    * @throws ConfigNotFoundException - if the destination does not exist.
    * @throws IOException - if there is an error reading the specification.
    */
-  @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
   fun getDestinationSpecification(
     destinationDefinitionIdWithWorkspaceId: DestinationDefinitionIdWithWorkspaceId,
   ): DestinationDefinitionSpecificationRead {
@@ -155,40 +149,28 @@ open class ConnectorDefinitionSpecificationHandler(
     )
   }
 
-  @VisibleForTesting
-  @Throws(IOException::class)
+  @InternalForTesting
   fun getSourceSpecificationRead(
     sourceDefinition: StandardSourceDefinition,
     entitledConnectorSpec: EntitledConnectorSpec,
     workspaceId: UUID,
   ): SourceDefinitionSpecificationRead {
     val spec = entitledConnectorSpec.spec
-    val specRead =
-      SourceDefinitionSpecificationRead()
-        .jobInfo(jobConverter.getSynchronousJobRead(mock(JobConfig.ConfigType.GET_SPEC)))
-        .connectionSpecification(spec.connectionSpecification)
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
+    val advancedAuth = getKotlinAdvancedAuth(spec)
+    val globalCredentialsAvailable =
+      advancedAuth?.let { oAuthService.getSourceOAuthParameterOptional(workspaceId, sourceDefinition.sourceDefinitionId).isPresent }
 
-    if (spec.documentationUrl != null) {
-      specRead.documentationUrl(spec.documentationUrl.toString())
-    }
-
-    val advancedAuth = getAdvancedAuth(spec)
-    advancedAuth.ifPresent { advancedAuth: AdvancedAuth? ->
-      specRead.advancedAuth =
-        advancedAuth
-    }
-    if (advancedAuth.isPresent) {
-      val sourceOAuthParameter =
-        oAuthService.getSourceOAuthParameterOptional(workspaceId, sourceDefinition.sourceDefinitionId)
-      specRead.advancedAuthGlobalCredentialsAvailable = sourceOAuthParameter.isPresent
-    }
-
-    return specRead
+    return SourceDefinitionSpecificationRead(
+      jobInfo = getSpecJobInfo(),
+      connectionSpecification = spec.connectionSpecification,
+      sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+      documentationUrl = spec.documentationUrl?.toString(),
+      advancedAuth = advancedAuth,
+      advancedAuthGlobalCredentialsAvailable = globalCredentialsAvailable,
+    )
   }
 
-  @VisibleForTesting
-  @Throws(IOException::class)
+  @InternalForTesting
   fun getDestinationSpecificationRead(
     destinationDefinition: StandardDestinationDefinition,
     entitledConnectorSpec: EntitledConnectorSpec,
@@ -196,55 +178,52 @@ open class ConnectorDefinitionSpecificationHandler(
     workspaceId: UUID,
   ): DestinationDefinitionSpecificationRead {
     val spec = entitledConnectorSpec.spec
-    val specRead =
-      DestinationDefinitionSpecificationRead()
-        .jobInfo(jobConverter.getSynchronousJobRead(mock(JobConfig.ConfigType.GET_SPEC)))
-        .supportedDestinationSyncModes(getFinalDestinationSyncModes(spec.supportedDestinationSyncModes, supportsRefreshes))
-        .connectionSpecification(spec.connectionSpecification)
-        .documentationUrl(spec.documentationUrl.toString())
-        .destinationDefinitionId(destinationDefinition.destinationDefinitionId)
+    val advancedAuth = getKotlinAdvancedAuth(spec)
+    val globalCredentialsAvailable =
+      advancedAuth?.let { oAuthService.getDestinationOAuthParameterOptional(workspaceId, destinationDefinition.destinationDefinitionId).isPresent }
 
-    val advancedAuth = getAdvancedAuth(spec)
-    advancedAuth.ifPresent { advancedAuth: AdvancedAuth? ->
-      specRead.advancedAuth =
-        advancedAuth
-    }
-    if (advancedAuth.isPresent) {
-      val destinationOAuthParameter =
-        oAuthService.getDestinationOAuthParameterOptional(workspaceId, destinationDefinition.destinationDefinitionId)
-      specRead.advancedAuthGlobalCredentialsAvailable = destinationOAuthParameter.isPresent
-    }
-
-    return specRead
+    return DestinationDefinitionSpecificationRead(
+      jobInfo = getSpecJobInfo(),
+      supportedDestinationSyncModes = getFinalDestinationSyncModes(spec.supportedDestinationSyncModes, supportsRefreshes),
+      connectionSpecification = spec.connectionSpecification,
+      documentationUrl = spec.documentationUrl.toString(),
+      destinationDefinitionId = destinationDefinition.destinationDefinitionId,
+      advancedAuth = advancedAuth,
+      advancedAuthGlobalCredentialsAvailable = globalCredentialsAvailable,
+    )
   }
+
+  private fun getSpecJobInfo(): SynchronousJobRead = jobConverter.getSynchronousJobRead(mock(JobConfig.ConfigType.GET_SPEC))
+
+  private fun getKotlinAdvancedAuth(spec: ConnectorSpecification): AdvancedAuth? = getAdvancedAuth(spec).orElse(null)
 
   private fun getFinalDestinationSyncModes(
     syncModes: List<DestinationSyncMode>,
     supportsRefreshes: Boolean,
-  ): List<io.airbyte.api.model.generated.DestinationSyncMode> {
-    val finalSyncModes: MutableList<io.airbyte.api.model.generated.DestinationSyncMode> = ArrayList()
+  ): List<KotlinDestinationSyncMode> {
+    val finalSyncModes: MutableList<KotlinDestinationSyncMode> = ArrayList()
     var hasDedup = false
     var hasOverwrite = false
     for (syncMode in syncModes) {
       when (syncMode) {
-        DestinationSyncMode.APPEND -> finalSyncModes.add(io.airbyte.api.model.generated.DestinationSyncMode.APPEND)
+        DestinationSyncMode.APPEND -> finalSyncModes.add(KotlinDestinationSyncMode.APPEND)
         DestinationSyncMode.APPEND_DEDUP -> {
-          finalSyncModes.add(io.airbyte.api.model.generated.DestinationSyncMode.APPEND_DEDUP)
+          finalSyncModes.add(KotlinDestinationSyncMode.APPEND_DEDUP)
           hasDedup = true
         }
 
         DestinationSyncMode.OVERWRITE -> {
-          finalSyncModes.add(io.airbyte.api.model.generated.DestinationSyncMode.OVERWRITE)
+          finalSyncModes.add(KotlinDestinationSyncMode.OVERWRITE)
           hasOverwrite = true
         }
 
-        DestinationSyncMode.UPDATE -> finalSyncModes.add(io.airbyte.api.model.generated.DestinationSyncMode.UPDATE)
-        DestinationSyncMode.SOFT_DELETE -> finalSyncModes.add(io.airbyte.api.model.generated.DestinationSyncMode.SOFT_DELETE)
+        DestinationSyncMode.UPDATE -> finalSyncModes.add(KotlinDestinationSyncMode.UPDATE)
+        DestinationSyncMode.SOFT_DELETE -> finalSyncModes.add(KotlinDestinationSyncMode.SOFT_DELETE)
         else -> throw IllegalStateException("Unexpected value: $syncMode")
       }
     }
     if (supportsRefreshes && hasDedup && hasOverwrite) {
-      finalSyncModes.add(io.airbyte.api.model.generated.DestinationSyncMode.OVERWRITE_DEDUP)
+      finalSyncModes.add(KotlinDestinationSyncMode.OVERWRITE_DEDUP)
     }
     return finalSyncModes
   }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.domain.services.entitlements
@@ -72,7 +72,7 @@ class ConnectorConfigEntitlementService(
 
     val missingEntitlements =
       entitlementRequirements.entries
-        .filterNot { (_, requirement) -> entitlementService.checkEntitlement(organizationId.value, requirement.entitlement).isEntitled }
+        .filterNot { (_, requirement) -> entitlementService.checkEntitlement(organizationId, requirement.entitlement).isEntitled }
 
     val spec = actorDefinitionVersion.spec
 
@@ -130,7 +130,7 @@ class ConnectorConfigEntitlementService(
       }
 
     for ((_, requirement) in usedProperties) {
-      entitlementService.ensureEntitled(organizationId.value, requirement.entitlement)
+      entitlementService.ensureEntitled(organizationId, requirement.entitlement)
     }
   }
 }

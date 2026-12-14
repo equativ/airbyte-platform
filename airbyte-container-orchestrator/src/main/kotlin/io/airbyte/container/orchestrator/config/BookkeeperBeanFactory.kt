@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.config
@@ -46,6 +46,7 @@ class BookkeeperBeanFactory {
       replicationWorkerHelper = replicationWorkerHelper,
       source = source,
       streamStatusCompletionTracker = streamStatusCompletionTracker,
+      missingStateInjector = null,
     ),
     MessageProcessor(
       replicationWorkerHelper = replicationWorkerHelper,

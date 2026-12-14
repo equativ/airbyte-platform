@@ -1,65 +1,63 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
 
+import io.airbyte.config.AuthProvider
 import io.airbyte.config.DataplaneGroup
 import io.airbyte.config.Permission
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.data.services.DataplaneGroupService
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.SecretPersistenceConfigService
 import io.airbyte.data.services.WorkspaceService
+import io.airbyte.data.services.impls.jooq.OrganizationServiceJooqImpl
 import io.airbyte.data.services.impls.jooq.WorkspaceServiceJooqImpl
 import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
 import io.airbyte.test.utils.BaseConfigDatabaseTest
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import java.io.IOException
 import java.util.UUID
 
 internal class PermissionPersistenceTest : BaseConfigDatabaseTest() {
   private var permissionPersistence: PermissionPersistence? = null
-  private var organizationPersistence: OrganizationPersistence? = null
+  private var organizationService: OrganizationService? = null
 
   @BeforeEach
-  @Throws(Exception::class)
   fun beforeEach() {
     permissionPersistence = PermissionPersistence(database)
-    organizationPersistence = OrganizationPersistence(database)
+    organizationService = OrganizationServiceJooqImpl(database)
     truncateAllTables()
     setupTestData()
   }
 
-  @Throws(Exception::class)
   private fun setupTestData() {
     val userPersistence = UserPersistence(database)
-    val dataplaneGroupService = Mockito.mock<DataplaneGroupService>(DataplaneGroupService::class.java)
-    Mockito
-      .`when`<DataplaneGroup?>(
-        dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(
-          org.mockito.kotlin.any<UUID>(),
-          org.mockito.kotlin.any<String>(),
-        ),
-      ).thenReturn(DataplaneGroup().withId(UUID.randomUUID()))
+    val dataplaneGroupService = mockk<DataplaneGroupService>()
+    every {
+      dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(any<UUID>(), any<String>())
+    } returns DataplaneGroup().withId(UUID.randomUUID())
 
     // Create organizations first (default organization is included in MockData.organizations())
     for (organization in MockData.organizations()) {
-      organizationPersistence!!.createOrganization(organization!!)
+      organizationService!!.writeOrganization(organization!!)
     }
 
     val workspaceService: WorkspaceService =
       WorkspaceServiceJooqImpl(
         database,
-        Mockito.mock<TestClient?>(TestClient::class.java),
-        Mockito.mock<SecretsRepositoryReader?>(SecretsRepositoryReader::class.java),
-        Mockito.mock<SecretsRepositoryWriter?>(SecretsRepositoryWriter::class.java),
-        Mockito.mock<SecretPersistenceConfigService?>(SecretPersistenceConfigService::class.java),
-        Mockito.mock<MetricClient?>(MetricClient::class.java),
+        mockk<TestClient>(relaxed = true),
+        mockk<SecretsRepositoryReader>(relaxed = true),
+        mockk<SecretsRepositoryWriter>(relaxed = true),
+        mockk<SecretPersistenceConfigService>(relaxed = true),
+        mockk<MetricClient>(relaxed = true),
+        transactions = configTransactions,
       )
     // write workspace table
     for (workspace in MockData.standardWorkspaces()) {
@@ -77,14 +75,12 @@ internal class PermissionPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(IOException::class)
   fun listUsersInOrganizationTest() {
     val userPermissions = permissionPersistence!!.listUsersInOrganization(MockData.ORGANIZATION_ID_1)
     Assertions.assertEquals(2, userPermissions.size)
   }
 
   @Test
-  @Throws(IOException::class)
   fun listInstanceUsersTest() {
     val userPermissions = permissionPersistence!!.listInstanceAdminUsers()
     Assertions.assertEquals(1, userPermissions.size)
@@ -93,7 +89,6 @@ internal class PermissionPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(Exception::class)
   fun findUsersInWorkspaceTest() {
     val permissionType =
       permissionPersistence!!
@@ -102,7 +97,6 @@ internal class PermissionPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(Exception::class)
   fun findUsersInOrganizationTest() {
     val permissionType =
       permissionPersistence!!
@@ -111,7 +105,35 @@ internal class PermissionPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(Exception::class)
+  fun crossProviderIdentityRepeatPreservesWorkspaceAndOrganizationPermissionResolution() {
+    val userPersistence = UserPersistence(database)
+    val authUserId = MockData.CREATOR_USER_ID_5.toString()
+
+    Assertions.assertTrue(
+      userPersistence.writeAuthUser(
+        MockData.CREATOR_USER_ID_5,
+        authUserId,
+        AuthProvider.GOOGLE_IDENTITY_PLATFORM,
+      ),
+    )
+
+    Assertions.assertEquals(
+      1,
+      userPersistence
+        .listAuthUsersForUser(MockData.CREATOR_USER_ID_5)
+        .count { it.authUserId == authUserId },
+    )
+    Assertions.assertEquals(
+      Permission.PermissionType.WORKSPACE_ADMIN,
+      permissionPersistence!!.findPermissionTypeForUserAndWorkspace(MockData.WORKSPACE_ID_2, authUserId),
+    )
+    Assertions.assertEquals(
+      Permission.PermissionType.ORGANIZATION_READER,
+      permissionPersistence!!.findPermissionTypeForUserAndOrganization(MockData.ORGANIZATION_ID_2, authUserId),
+    )
+  }
+
+  @Test
   fun listPermissionsForOrganizationTest() {
     val actualPermissions = permissionPersistence!!.listPermissionsForOrganization(MockData.ORGANIZATION_ID_1)
     val expectedPermissions =

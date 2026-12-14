@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.test.utils
 
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.config.Permission
 import io.airbyte.config.persistence.PermissionPersistenceHelper
 import io.airbyte.db.Database
@@ -17,12 +17,16 @@ import io.airbyte.db.instance.configs.ConfigsDatabaseMigrator
 import io.airbyte.db.instance.configs.ConfigsDatabaseTestProvider
 import io.airbyte.db.instance.configs.jooq.generated.Tables
 import io.airbyte.db.instance.test.TestDatabaseProviders
+import io.micronaut.context.ApplicationContext
+import io.micronaut.inject.qualifiers.Qualifiers
+import io.micronaut.transaction.TransactionOperations
 import org.jooq.DSLContext
 import org.jooq.SQLDialect
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.testcontainers.containers.PostgreSQLContainer
 import java.io.IOException
+import java.sql.Connection
 import java.sql.SQLException
 import java.time.OffsetDateTime
 import javax.sql.DataSource
@@ -72,8 +76,10 @@ import javax.sql.DataSource
 open class BaseConfigDatabaseTest {
   companion object {
     @JvmField
-    @get:VisibleForTesting
+    @get:InternalForTesting
     var database: Database? = null
+    lateinit var configTransactions: TransactionOperations<Connection>
+    private lateinit var transactionContext: ApplicationContext
 
     // keep these private, do not expose outside this class!
     private var container: PostgreSQLContainer<*>? = null
@@ -88,7 +94,6 @@ open class BaseConfigDatabaseTest {
      * @throws IOException - failure when interacting with db.
      */
     @BeforeAll
-    @Throws(DatabaseInitializationException::class, IOException::class)
     @JvmStatic
     fun dbSetup() {
       createDbContainer()
@@ -103,9 +108,9 @@ open class BaseConfigDatabaseTest {
      * @throws Exception - exception while closing resources
      */
     @AfterAll
-    @Throws(Exception::class)
     @JvmStatic
     fun dbDown() {
+      transactionContext.close()
       close(dataSource)
       container!!.close()
     }
@@ -118,7 +123,6 @@ open class BaseConfigDatabaseTest {
      * @throws SQLException - failure in truncate query.
      */
     @JvmStatic
-    @Throws(SQLException::class)
     protected fun truncateAllTables() {
       database!!.query { ctx: DSLContext ->
         ctx
@@ -135,7 +139,9 @@ open class BaseConfigDatabaseTest {
               actor_definition_version,
               actor_definition_workspace_grant,
               actor_oauth_parameter,
+              airbyte_release,
               auth_user,
+              billing_notification_settings,
               commands,
               connection,
               connection_operation,
@@ -143,23 +149,30 @@ open class BaseConfigDatabaseTest {
               connection_tag,
               connector_builder_project,
               connector_rollout,
-              config_template,
-              connection_template,
               dataplane,
               dataplane_client_credentials,
+              dataplane_diagnostic,
               dataplane_group,
+              dataplane_network_config,
+              dataplane_heartbeat_log,
+              data_worker_usage,
+              data_worker_usage_reservation,
               declarative_manifest,
+              "group",
+              group_member,
               notification_configuration,
+              observability_jobs_stats,
+              observability_stream_stats,
               operation,
-              orchestration,
-              orchestration_task,
-              orchestration_run,
               organization,
+              organization_domain_verification,
               organization_email_domain,
               organization_payment_config,
-              partial_user_config,
               permission,
+              private_link,
               schema_management,
+              scim_configuration,
+              scim_resource_mapping,
               sso_config,
               state,
               stream_generation,
@@ -168,8 +181,9 @@ open class BaseConfigDatabaseTest {
               tag,
               ${'"'}user${'"'},
               user_invitation,
-              workspace,
-              workspace_service_account
+              workload,
+              workload_queue,
+              workspace
             
             """.trimIndent(),
           )
@@ -183,7 +197,6 @@ open class BaseConfigDatabaseTest {
      * implemented here for tests only.
      */
     @JvmStatic
-    @Throws(SQLException::class)
     protected fun writePermission(permission: Permission) {
       val permissionType =
         PermissionPersistenceHelper.convertConfigPermissionTypeToJooqPermissionType(permission.permissionType)
@@ -215,9 +228,30 @@ open class BaseConfigDatabaseTest {
       container!!.start()
     }
 
-    @Throws(DatabaseInitializationException::class, IOException::class)
     private fun setDb() {
       dataSource = Databases.createDataSource(container!!)
+      transactionContext =
+        ApplicationContext
+          .builder()
+          .packages("io.micronaut")
+          .properties(
+            mapOf(
+              "datasources.config.url" to container!!.jdbcUrl,
+              "datasources.config.username" to container!!.username,
+              "datasources.config.password" to container!!.password,
+              "datasources.config.driverClassName" to container!!.driverClassName,
+              "datasources.config.db-type" to "postgres",
+              "datasources.config.dialect" to "POSTGRES",
+              "INTERNAL_API_HOST" to "http://localhost:8080",
+            ),
+          ).start()
+      @Suppress("UNCHECKED_CAST")
+      val transactions =
+        transactionContext.getBean(
+          TransactionOperations::class.java,
+          Qualifiers.byName("config"),
+        ) as TransactionOperations<Connection>
+      configTransactions = transactions
       dslContext = create(dataSource!!, SQLDialect.POSTGRES)
       val databaseProviders =
         TestDatabaseProviders(
@@ -228,7 +262,6 @@ open class BaseConfigDatabaseTest {
       databaseProviders.createNewJobsDatabase()
     }
 
-    @Throws(IOException::class, DatabaseInitializationException::class)
     private fun migrateDb() {
       val flyway =
         create(

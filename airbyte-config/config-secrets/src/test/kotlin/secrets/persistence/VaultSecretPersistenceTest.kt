@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets.persistence
 
 import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate
+import io.airbyte.micronaut.runtime.AirbyteSecretsManagerConfig.AirbyteSecretsManagerStoreConfig.VaultSecretsManagerConfig
 import org.assertj.core.api.Assertions
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -20,11 +21,19 @@ internal class VaultSecretPersistenceTest {
 
   @BeforeEach
   fun setUp() {
-    vaultContainer = VaultContainer("hashicorp/vault").withVaultToken("vault-dev-token-id")
+    vaultContainer = VaultContainer("hashicorp/vault:1.21.4").withVaultToken("vault-dev-token-id")
     vaultContainer.start()
     val vaultAddress = "http://${vaultContainer.host}:${vaultContainer.firstMappedPort}"
-    vaultClient = VaultClient(address = vaultAddress, token = "vault-dev-token-id")
-    persistence = VaultSecretPersistence(vaultClient = vaultClient, pathPrefix = "secret/testing")
+    vaultClient =
+      SystemVaultClient(
+        systemConfig =
+          VaultSecretsManagerConfig(
+            address = vaultAddress,
+            prefix = "secret/testing",
+            token = "vault-dev-token-id",
+          ),
+      )
+    persistence = VaultSecretPersistence(vaultClient = vaultClient)
     baseCoordinate = "airbyte_VaultSecretPersistenceIntegrationTest_coordinate_${Random.nextInt() % 20000}"
   }
 

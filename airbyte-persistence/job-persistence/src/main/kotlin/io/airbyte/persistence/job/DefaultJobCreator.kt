@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.version.Version
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.ConfiguredAirbyteCatalog
@@ -53,7 +53,6 @@ import io.airbyte.featureflag.UseResourceRequirementsVariant
 import io.airbyte.featureflag.Workspace
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.annotation.Nullable
-import java.io.IOException
 import java.util.Optional
 import java.util.UUID
 import java.util.function.Consumer
@@ -71,7 +70,6 @@ class DefaultJobCreator(
   private val streamRefreshesRepository: StreamRefreshesRepository,
   @param:Nullable private val variantOverride: String?,
 ) : JobCreator {
-  @Throws(IOException::class)
   override fun createSyncJob(
     source: SourceConnection,
     destination: DestinationConnection,
@@ -123,7 +121,6 @@ class DefaultJobCreator(
     return jobPersistence.enqueueJob(standardSync.connectionId.toString(), jobConfig, isScheduled)
   }
 
-  @Throws(IOException::class)
   override fun createRefreshConnection(
     source: SourceConnection,
     destination: DestinationConnection,
@@ -198,7 +195,7 @@ class DefaultJobCreator(
     return jobPersistence.enqueueJob(standardSync.connectionId.toString(), jobConfig, false)
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getResumableFullRefresh(
     standardSync: StandardSync,
     supportResumableFullRefresh: Boolean,
@@ -217,7 +214,6 @@ class DefaultJobCreator(
       .collect(Collectors.toSet())
   }
 
-  @Throws(IOException::class)
   override fun createResetConnectionJob(
     destination: DestinationConnection,
     standardSync: StandardSync,
@@ -297,10 +293,10 @@ class DefaultJobCreator(
 
     if (!isReset) {
       if (source == null || source.isEmpty) {
-        log.error(
+        log.error {
           "`source` is expected for all jobs except reset, but was not present. " +
-            "Resource requirements set for the source are being skipped.",
-        )
+            "Resource requirements set for the source are being skipped."
+        }
         return syncResourceRequirements
       }
       val mergedSrcResourceReq =
@@ -425,7 +421,7 @@ class DefaultJobCreator(
     try {
       return parse(destOverrides)
     } catch (e: Exception) {
-      log.warn("Could not parse DESTINATION resource overrides '{}' from feature flag string: {}", destOverrides, e.message)
+      log.warn { "Could not parse DESTINATION resource overrides '$destOverrides' from feature flag string: ${e.message}" }
       return null
     }
   }
@@ -435,7 +431,7 @@ class DefaultJobCreator(
     try {
       return parse(orchestratorOverrides)
     } catch (e: Exception) {
-      log.warn("Could not parse ORCHESTRATOR resource overrides '{}' from feature flag string: {}", orchestratorOverrides, e.message)
+      log.warn { "Could not parse ORCHESTRATOR resource overrides '$orchestratorOverrides' from feature flag string: ${e.message}" }
       return null
     }
   }
@@ -445,7 +441,7 @@ class DefaultJobCreator(
     try {
       return parse(sourceOverrides)
     } catch (e: Exception) {
-      log.warn("Could not parse SOURCE resource overrides '{}' from feature flag string: {}", sourceOverrides, e.message)
+      log.warn { "Could not parse SOURCE resource overrides '$sourceOverrides' from feature flag string: ${e.message}" }
       return null
     }
   }

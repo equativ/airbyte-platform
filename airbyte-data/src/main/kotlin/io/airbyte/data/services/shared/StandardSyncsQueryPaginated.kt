@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
@@ -17,7 +17,7 @@ import java.util.UUID
  * @param pageSize limit
  * @param rowOffset offset
  */
-@JvmRecord
+
 data class StandardSyncsQueryPaginated(
   @field:Nonnull @param:Nonnull val workspaceIds: List<UUID>,
   val tagIds: List<UUID>,

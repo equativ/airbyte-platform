@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
 
-import io.airbyte.config.Configs.AirbyteEdition
 import io.airbyte.config.DataplaneGroup
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.DataplaneGroupService
@@ -57,6 +56,19 @@ class DataplaneGroupServiceTestJooqImpl(
         ?: throw ConfigNotFoundException(DataplaneGroup::class.toString(), id.toString())
     }
 
+  override fun getDataplaneGroup(
+    id: UUID,
+    organizationId: UUID,
+  ): DataplaneGroup =
+    database.query { ctx: DSLContext ->
+      ctx
+        .selectFrom(Tables.DATAPLANE_GROUP)
+        .where(Tables.DATAPLANE_GROUP.ID.eq(id))
+        .and(Tables.DATAPLANE_GROUP.ORGANIZATION_ID.eq(organizationId))
+        .fetchOneInto(DataplaneGroup::class.java)
+        ?: throw ConfigNotFoundException(DataplaneGroup::class.toString(), id.toString())
+    }
+
   override fun getDataplaneGroupByOrganizationIdAndName(
     organizationId: UUID,
     name: String,
@@ -92,8 +104,7 @@ class DataplaneGroupServiceTestJooqImpl(
     }
 
   // Not needed for test implementation
-  override fun getDefaultDataplaneGroupForAirbyteEdition(airbyteEdition: AirbyteEdition): DataplaneGroup =
-    throw UnsupportedOperationException("Not implemented for test service")
+  override fun getDefaultDataplaneGroup(): DataplaneGroup = throw UnsupportedOperationException("Not implemented for test service")
 
   override fun getOrganizationIdFromDataplaneGroup(dataplaneGroupId: UUID): UUID =
     database.query { ctx: DSLContext ->

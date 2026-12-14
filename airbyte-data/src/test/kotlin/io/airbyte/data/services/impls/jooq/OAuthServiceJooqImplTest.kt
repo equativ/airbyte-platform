@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
-import com.fasterxml.jackson.databind.JsonNode
 import io.airbyte.commons.json.Jsons.deserialize
 import io.airbyte.config.ActorType
 import io.airbyte.config.DestinationOAuthParameter
@@ -12,14 +11,14 @@ import io.airbyte.config.ScopeType
 import io.airbyte.config.SecretPersistenceConfig
 import io.airbyte.config.SourceOAuthParameter
 import io.airbyte.config.secrets.SecretsRepositoryReader
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.SecretPersistenceConfigService
 import io.airbyte.data.services.WorkspaceService
-import io.airbyte.db.ContextQueryFunction
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
 import io.airbyte.test.utils.BaseConfigDatabaseTest
+import io.mockk.every
+import io.mockk.mockk
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
 import org.jooq.impl.SQLDataType
@@ -27,9 +26,6 @@ import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import java.io.IOException
-import java.sql.SQLException
 import java.util.Optional
 import java.util.UUID
 
@@ -40,30 +36,27 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
   private lateinit var workspaceService: WorkspaceService
 
   @BeforeEach
-  @Throws(IOException::class, SQLException::class, ConfigNotFoundException::class)
   fun setUp() {
-    val featureFlagClient: FeatureFlagClient = Mockito.mock(TestClient::class.java, Mockito.withSettings().withoutAnnotations())
-    secretsRepositoryReader =
-      Mockito.mock(SecretsRepositoryReader::class.java, Mockito.withSettings().withoutAnnotations())
-    secretPersistenceConfigService =
-      Mockito.mock(SecretPersistenceConfigService::class.java, Mockito.withSettings().withoutAnnotations())
-    val metricClient = Mockito.mock(MetricClient::class.java)
+    val featureFlagClient: FeatureFlagClient = mockk<TestClient>()
+    secretsRepositoryReader = mockk<SecretsRepositoryReader>()
+    secretPersistenceConfigService = mockk<SecretPersistenceConfigService>()
+    val metricClient = mockk<MetricClient>()
 
-    workspaceService = Mockito.mock(WorkspaceService::class.java)
-    Mockito
-      .`when`(workspaceService.getOrganizationIdFromWorkspaceId(WORKSPACE_ID))
-      .thenReturn(Optional.of<UUID>(ORGANIZATION_ID))
-    Mockito.`when`(workspaceService.getOrganizationIdFromWorkspaceId(A_DIFFERENT_WORKSPACE_ID)).thenReturn(
-      Optional.of<UUID>(
-        A_DIFFERENT_ORGANIZATION_ID,
-      ),
-    )
+    workspaceService = mockk<WorkspaceService>()
+    every {
+      workspaceService.getOrganizationIdFromWorkspaceId(WORKSPACE_ID)
+    } returns Optional.of(ORGANIZATION_ID)
+    every {
+      workspaceService.getOrganizationIdFromWorkspaceId(A_DIFFERENT_WORKSPACE_ID)
+    } returns Optional.of(A_DIFFERENT_ORGANIZATION_ID)
 
-    val secretPersistenceConfig = Mockito.mock(SecretPersistenceConfig::class.java)
-    Mockito
-      .`when`(secretPersistenceConfigService.get(ScopeType.ORGANIZATION, ORGANIZATION_ID))
-      .thenReturn(secretPersistenceConfig)
-    Mockito.`when`<JsonNode?>(secretsRepositoryReader.hydrateConfigFromDefaultSecretPersistence(CONFIG)).thenReturn(CONFIG)
+    val secretPersistenceConfig = mockk<SecretPersistenceConfig>()
+    every {
+      secretPersistenceConfigService.get(ScopeType.ORGANIZATION, ORGANIZATION_ID)
+    } returns secretPersistenceConfig
+    every {
+      secretsRepositoryReader.hydrateConfigFromDefaultSecretPersistence(CONFIG)
+    } returns CONFIG
 
     oAuthService =
       OAuthServiceJooqImpl(
@@ -78,27 +71,23 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     deleteActorOAuthParams()
   }
 
-  @Throws(SQLException::class)
   private fun deleteActorOAuthParams() {
-    database!!.query<Int?>(
-      ContextQueryFunction { ctx: DSLContext? ->
-        ctx!!
-          .deleteFrom(ACTOR_OAUTH_PARAMETER_TABLE)
-          .where(ACTOR_DEFINITION_ID_COLUMN.eq(ACTOR_DEFINITION_ID))
-          .execute()
-      },
-    )
+    database!!.query<Int?> { ctx: DSLContext? ->
+      ctx!!
+        .deleteFrom(ACTOR_OAUTH_PARAMETER_TABLE)
+        .where(ACTOR_DEFINITION_ID_COLUMN.eq(ACTOR_DEFINITION_ID))
+        .execute()
+    }
   }
 
   @Nested
   internal inner class SourceOauthTests {
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetInstanceWideSourceOAuthParam() {
       createActorOAuthParameter(ID, Optional.empty(), Optional.empty(), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
 
@@ -108,20 +97,18 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetNoInstanceWideSourceOAuthParam() {
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
-      Assertions.assertTrue(fetchedOAuthParam.isEmpty())
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+      Assertions.assertTrue(fetchedOAuthParam.isEmpty)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetWorkspaceSourceOAuthParam() {
       createActorOAuthParameter(ID, Optional.of<UUID>(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
 
@@ -131,23 +118,21 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetWorkspaceSourceOAuthParamWithDifferentWorkspaceId() {
       createActorOAuthParameter(ID, Optional.of<UUID>(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(A_DIFFERENT_WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(A_DIFFERENT_WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
-      Assertions.assertTrue(fetchedOAuthParam.isEmpty())
+      Assertions.assertTrue(fetchedOAuthParam.isEmpty)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetOrganizationSourceOAuthParam() {
       createActorOAuthParameter(ID, Optional.empty(), Optional.of<UUID>(ORGANIZATION_ID), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
 
@@ -157,18 +142,16 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetOrganizationSourceOAuthParamWrongOrg() {
       createActorOAuthParameter(ID, Optional.empty(), Optional.of<UUID>(A_DIFFERENT_ORGANIZATION_ID), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
-      Assertions.assertTrue(fetchedOAuthParam.isEmpty())
+      Assertions.assertTrue(fetchedOAuthParam.isEmpty)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testOrganizationSourceOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedFirst() {
       val instanceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -177,14 +160,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(organizationWideParamId, Optional.empty(), Optional.of<UUID>(ORGANIZATION_ID), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(organizationWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testOrganizationSourceOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedLast() {
       val instanceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -193,14 +175,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(instanceWideParamId, Optional.empty(), Optional.empty(), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(organizationWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceSourceOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedFirst() {
       val instanceWideParamId = UUID.randomUUID()
       val workspaceWideParamId = UUID.randomUUID()
@@ -217,14 +198,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       oAuthService.writeSourceOAuthParam(orgWideParam)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceSourceOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedLast() {
       val instanceWideParamId = UUID.randomUUID()
       val workspaceWideParamId = UUID.randomUUID()
@@ -233,14 +213,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(instanceWideParamId, Optional.empty(), Optional.empty(), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceSourceOverridesArePrioritizedOverOrgWideOverridesWithWorkspaceOverrideCreatedFirst() {
       val workspaceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -249,14 +228,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(organizationWideParamId, Optional.empty(), Optional.of<UUID>(ORGANIZATION_ID), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceSourceOverridesArePrioritizedOverOrgWideOverridesWithWorkspaceOverrideCreatedLast() {
       val workspaceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -265,7 +243,7 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(workspaceWideParamId, Optional.of<UUID>(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE)
 
       val fetchedOAuthParam =
-        oAuthService.getSourceOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
@@ -273,14 +251,148 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
   }
 
   @Nested
+  internal inner class OrganizationOverrideDeleteSourceTests {
+    @Test
+    fun testDeleteOrganizationSourceOverrideRemovesOnlyTargetDefinition() {
+      val firstDefinitionId = ACTOR_DEFINITION_ID
+      val secondDefinitionId = UUID.randomUUID()
+      val firstParamId = UUID.randomUUID()
+      val secondParamId = UUID.randomUUID()
+
+      createActorOAuthParameter(firstParamId, Optional.empty(), Optional.of(ORGANIZATION_ID), ActorType.SOURCE, firstDefinitionId)
+      createActorOAuthParameter(secondParamId, Optional.empty(), Optional.of(ORGANIZATION_ID), ActorType.SOURCE, secondDefinitionId)
+
+      val deleted = oAuthService.deleteSourceOAuthParamByDefinitionId(ORGANIZATION_ID, firstDefinitionId)
+      Assertions.assertEquals(1, deleted)
+
+      Assertions.assertTrue(
+        oAuthService
+          .getSourceOAuthParamByDefinitionIdOptional(Optional.empty(), Optional.of(ORGANIZATION_ID), firstDefinitionId)
+          .isEmpty,
+      )
+      Assertions.assertTrue(
+        oAuthService
+          .getSourceOAuthParamByDefinitionIdOptional(Optional.empty(), Optional.of(ORGANIZATION_ID), secondDefinitionId)
+          .isPresent,
+      )
+    }
+
+    @Test
+    fun testDeleteOrganizationSourceOverrideDoesNotAffectOtherOrganizations() {
+      val definitionId = ACTOR_DEFINITION_ID
+      val orgParamId = UUID.randomUUID()
+      val otherOrgParamId = UUID.randomUUID()
+
+      createActorOAuthParameter(orgParamId, Optional.empty(), Optional.of(ORGANIZATION_ID), ActorType.SOURCE, definitionId)
+      createActorOAuthParameter(otherOrgParamId, Optional.empty(), Optional.of(A_DIFFERENT_ORGANIZATION_ID), ActorType.SOURCE, definitionId)
+
+      val deleted = oAuthService.deleteSourceOAuthParamByDefinitionId(ORGANIZATION_ID, definitionId)
+      Assertions.assertEquals(1, deleted)
+
+      Assertions.assertTrue(
+        oAuthService
+          .getSourceOAuthParamByDefinitionIdOptional(Optional.empty(), Optional.of(ORGANIZATION_ID), definitionId)
+          .isEmpty,
+      )
+      Assertions.assertTrue(
+        oAuthService
+          .getSourceOAuthParamByDefinitionIdOptional(Optional.empty(), Optional.of(A_DIFFERENT_ORGANIZATION_ID), definitionId)
+          .isPresent,
+      )
+    }
+
+    @Test
+    fun testDeleteOrganizationSourceOverrideDoesNotRemoveWorkspaceOverride() {
+      val definitionId = ACTOR_DEFINITION_ID
+      val organizationParamId = UUID.randomUUID()
+      val workspaceParamId = UUID.randomUUID()
+
+      createActorOAuthParameter(organizationParamId, Optional.empty(), Optional.of(ORGANIZATION_ID), ActorType.SOURCE, definitionId)
+      createActorOAuthParameter(workspaceParamId, Optional.of(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE, definitionId)
+
+      val deleted = oAuthService.deleteSourceOAuthParamByDefinitionId(ORGANIZATION_ID, definitionId)
+      Assertions.assertEquals(1, deleted)
+
+      val fetchedOAuthParam =
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, definitionId)
+
+      Assertions.assertTrue(fetchedOAuthParam.isPresent)
+      Assertions.assertEquals(WORKSPACE_ID, fetchedOAuthParam.get().workspaceId)
+      Assertions.assertEquals(workspaceParamId, fetchedOAuthParam.get().oauthParameterId)
+    }
+  }
+
+  @Nested
+  internal inner class WorkspaceOverrideDeleteSourceTests {
+    @Test
+    fun testDeleteWorkspaceSourceOverrideRemovesOnlyTargetDefinition() {
+      val firstDefinitionId = ACTOR_DEFINITION_ID
+      val secondDefinitionId = UUID.randomUUID()
+      val firstParamId = UUID.randomUUID()
+      val secondParamId = UUID.randomUUID()
+
+      createActorOAuthParameter(firstParamId, Optional.of(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE, firstDefinitionId)
+      createActorOAuthParameter(secondParamId, Optional.of(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE, secondDefinitionId)
+
+      val deleted = oAuthService.deleteSourceOAuthParamByWorkspaceId(WORKSPACE_ID, firstDefinitionId)
+      Assertions.assertEquals(1, deleted)
+
+      Assertions.assertTrue(
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, firstDefinitionId).isEmpty,
+      )
+      Assertions.assertTrue(
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, secondDefinitionId).isPresent,
+      )
+    }
+
+    @Test
+    fun testDeleteWorkspaceSourceOverrideDoesNotAffectOtherWorkspaces() {
+      val definitionId = ACTOR_DEFINITION_ID
+      val wsParamId = UUID.randomUUID()
+      val otherWsParamId = UUID.randomUUID()
+
+      createActorOAuthParameter(wsParamId, Optional.of(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE, definitionId)
+      createActorOAuthParameter(otherWsParamId, Optional.of(A_DIFFERENT_WORKSPACE_ID), Optional.empty(), ActorType.SOURCE, definitionId)
+
+      val deleted = oAuthService.deleteSourceOAuthParamByWorkspaceId(WORKSPACE_ID, definitionId)
+      Assertions.assertEquals(1, deleted)
+
+      Assertions.assertTrue(
+        oAuthService.getSourceOAuthParameterOptional(WORKSPACE_ID, definitionId).isEmpty,
+      )
+      Assertions.assertTrue(
+        oAuthService.getSourceOAuthParameterOptional(A_DIFFERENT_WORKSPACE_ID, definitionId).isPresent,
+      )
+    }
+
+    @Test
+    fun testDeleteWorkspaceSourceOverrideDoesNotRemoveOrganizationOverride() {
+      val definitionId = ACTOR_DEFINITION_ID
+      val workspaceParamId = UUID.randomUUID()
+      val organizationParamId = UUID.randomUUID()
+
+      createActorOAuthParameter(workspaceParamId, Optional.of(WORKSPACE_ID), Optional.empty(), ActorType.SOURCE, definitionId)
+      createActorOAuthParameter(organizationParamId, Optional.empty(), Optional.of(ORGANIZATION_ID), ActorType.SOURCE, definitionId)
+
+      val deleted = oAuthService.deleteSourceOAuthParamByWorkspaceId(WORKSPACE_ID, definitionId)
+      Assertions.assertEquals(1, deleted)
+
+      Assertions.assertTrue(
+        oAuthService
+          .getSourceOAuthParamByDefinitionIdOptional(Optional.empty(), Optional.of(ORGANIZATION_ID), definitionId)
+          .isPresent,
+      )
+    }
+  }
+
+  @Nested
   internal inner class DestinationOAuthTests {
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetInstanceWideDestinatonOAuthParam() {
       createActorOAuthParameter(ID, Optional.empty(), Optional.empty(), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
 
@@ -290,20 +402,18 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetNoInstanceWideDestinationOAuthParam() {
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
-      Assertions.assertTrue(fetchedOAuthParam.isEmpty())
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+      Assertions.assertTrue(fetchedOAuthParam.isEmpty)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetWorkspaceDestinationOAuthParam() {
       createActorOAuthParameter(ID, Optional.of<UUID>(WORKSPACE_ID), Optional.empty(), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
 
@@ -313,23 +423,21 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetWorkspaceDestinationOAuthParamWithDifferentWorkspaceId() {
       createActorOAuthParameter(ID, Optional.of<UUID>(WORKSPACE_ID), Optional.empty(), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(A_DIFFERENT_WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(A_DIFFERENT_WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
-      Assertions.assertTrue(fetchedOAuthParam.isEmpty())
+      Assertions.assertTrue(fetchedOAuthParam.isEmpty)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetOrganizationDestinationOAuthParam() {
       createActorOAuthParameter(ID, Optional.empty(), Optional.of<UUID>(ORGANIZATION_ID), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
 
@@ -339,18 +447,16 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testGetOrganizationDestinationOAuthParamWrongOrg() {
       createActorOAuthParameter(ID, Optional.empty(), Optional.of<UUID>(A_DIFFERENT_ORGANIZATION_ID), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
-      Assertions.assertTrue(fetchedOAuthParam.isEmpty())
+      Assertions.assertTrue(fetchedOAuthParam.isEmpty)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testOrganizationDestinationOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedFirst() {
       val instanceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -359,14 +465,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(organizationWideParamId, Optional.empty(), Optional.of<UUID>(ORGANIZATION_ID), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(organizationWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testOrganizationDestinationOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedLast() {
       val instanceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -375,14 +480,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(instanceWideParamId, Optional.empty(), Optional.empty(), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(organizationWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceDestinationOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedFirst() {
       val instanceWideParamId = UUID.randomUUID()
       val workspaceWideParamId = UUID.randomUUID()
@@ -391,14 +495,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(workspaceWideParamId, Optional.of<UUID>(WORKSPACE_ID), Optional.empty(), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceDestinationOverridesArePrioritizedOverOrgWideOverridesWithInstanceWideCreatedLast() {
       val instanceWideParamId = UUID.randomUUID()
       val workspaceWideParamId = UUID.randomUUID()
@@ -407,14 +510,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(instanceWideParamId, Optional.empty(), Optional.empty(), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceDestinationOverridesArePrioritizedOverOrgWideOverridesWithWorkspaceOverrideCreatedFirst() {
       val workspaceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -423,14 +525,13 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(organizationWideParamId, Optional.empty(), Optional.of<UUID>(ORGANIZATION_ID), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
 
     @Test
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun testWorkspaceDestinationOverridesArePrioritizedOverOrgWideOverridesWithWorkspaceOverrideCreatedLast() {
       val workspaceWideParamId = UUID.randomUUID()
       val organizationWideParamId = UUID.randomUUID()
@@ -439,24 +540,24 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
       createActorOAuthParameter(workspaceWideParamId, Optional.of<UUID>(WORKSPACE_ID), Optional.empty(), ActorType.DESTINATION)
 
       val fetchedOAuthParam =
-        oAuthService.getDestinationOAuthParameterWithSecretsOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
+        oAuthService.getDestinationOAuthParameterOptional(WORKSPACE_ID, ACTOR_DEFINITION_ID)
 
       Assertions.assertTrue(fetchedOAuthParam.isPresent)
       Assertions.assertEquals(workspaceWideParamId, fetchedOAuthParam.get().oauthParameterId)
     }
   }
 
-  @Throws(IOException::class)
   private fun createActorOAuthParameter(
     id: UUID?,
     workspaceId: Optional<UUID>,
     organizationId: Optional<UUID>,
     actorType: ActorType?,
+    actorDefinitionId: UUID = ACTOR_DEFINITION_ID,
   ) {
     if (actorType == ActorType.SOURCE) {
       val param =
         SourceOAuthParameter()
-          .withSourceDefinitionId(ACTOR_DEFINITION_ID)
+          .withSourceDefinitionId(actorDefinitionId)
           .withOauthParameterId(id)
           .withWorkspaceId(workspaceId.orElse(null))
           .withOrganizationId(organizationId.orElse(null))
@@ -465,12 +566,57 @@ internal class OAuthServiceJooqImplTest : BaseConfigDatabaseTest() {
     } else {
       val param =
         DestinationOAuthParameter()
-          .withDestinationDefinitionId(ACTOR_DEFINITION_ID)
+          .withDestinationDefinitionId(actorDefinitionId)
           .withOauthParameterId(id)
           .withWorkspaceId(workspaceId.orElse(null))
           .withOrganizationId(organizationId.orElse(null))
           .withConfiguration(CONFIG)
       oAuthService.writeDestinationOAuthParam(param)
+    }
+  }
+
+  @Nested
+  internal inner class ReassignWorkspaceOAuthParamsTests {
+    // Fresh workspaces per test: other test classes leave overrides on the shared WORKSPACE_ID behind.
+    private val fromWorkspaceId = UUID.randomUUID()
+    private val toWorkspaceId = UUID.randomUUID()
+
+    @BeforeEach
+    fun stubWorkspaces() {
+      every { workspaceService.getOrganizationIdFromWorkspaceId(fromWorkspaceId) } returns Optional.of(ORGANIZATION_ID)
+      every { workspaceService.getOrganizationIdFromWorkspaceId(toWorkspaceId) } returns Optional.of(ORGANIZATION_ID)
+    }
+
+    @Test
+    fun movesOverridesToTheTargetWorkspace() {
+      createActorOAuthParameter(ID, Optional.of(fromWorkspaceId), Optional.empty(), ActorType.SOURCE)
+
+      val moved = oAuthService.reassignWorkspaceOAuthParams(fromWorkspaceId, toWorkspaceId)
+
+      Assertions.assertEquals(1, moved)
+      Assertions.assertTrue(oAuthService.getSourceOAuthParameterOptional(fromWorkspaceId, ACTOR_DEFINITION_ID).isEmpty)
+      val fetched = oAuthService.getSourceOAuthParameterOptional(toWorkspaceId, ACTOR_DEFINITION_ID)
+      Assertions.assertTrue(fetched.isPresent)
+      Assertions.assertEquals(toWorkspaceId, fetched.get().workspaceId)
+    }
+
+    @Test
+    fun dropsOverridesTheTargetWorkspaceAlreadyHas() {
+      createActorOAuthParameter(ID, Optional.of(fromWorkspaceId), Optional.empty(), ActorType.SOURCE)
+      val existingId = UUID.randomUUID()
+      createActorOAuthParameter(existingId, Optional.of(toWorkspaceId), Optional.empty(), ActorType.SOURCE)
+
+      val moved = oAuthService.reassignWorkspaceOAuthParams(fromWorkspaceId, toWorkspaceId)
+
+      Assertions.assertEquals(0, moved)
+      Assertions.assertTrue(oAuthService.getSourceOAuthParameterOptional(fromWorkspaceId, ACTOR_DEFINITION_ID).isEmpty)
+      val fetched = oAuthService.getSourceOAuthParameterOptional(toWorkspaceId, ACTOR_DEFINITION_ID)
+      Assertions.assertEquals(existingId, fetched.get().oauthParameterId)
+    }
+
+    @Test
+    fun isANoOpWhenTheWorkspaceHasNoOverrides() {
+      Assertions.assertEquals(0, oAuthService.reassignWorkspaceOAuthParams(fromWorkspaceId, toWorkspaceId))
     }
   }
 

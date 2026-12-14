@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.connector.rollout.shared
@@ -10,25 +10,21 @@ import io.airbyte.config.ConfigOriginType
 import io.airbyte.config.ConfigResourceType
 import io.airbyte.config.ConfigScopeType
 import io.airbyte.config.ConnectionSummary
-import io.airbyte.config.ConnectionWithLatestJob
 import io.airbyte.config.ConnectorEnumRolloutState
 import io.airbyte.config.ConnectorEnumRolloutStrategy
 import io.airbyte.config.ConnectorRollout
 import io.airbyte.config.ConnectorRolloutFilters
 import io.airbyte.config.CustomerTier
 import io.airbyte.config.CustomerTierFilter
-import io.airbyte.config.Job
 import io.airbyte.config.JobBypassFilter
-import io.airbyte.config.JobConfig
-import io.airbyte.config.JobConfig.ConfigType
 import io.airbyte.config.JobStatus
-import io.airbyte.config.JobSyncConfig
 import io.airbyte.config.Operator
 import io.airbyte.config.Schedule
 import io.airbyte.config.ScopedConfiguration
 import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.exceptions.OrganizationAttributeException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectionService
@@ -39,6 +35,7 @@ import io.airbyte.data.services.ScopedConfigurationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.shared.ActorWorkspaceOrganizationIds
 import io.airbyte.data.services.shared.ConfigScopeMapWithId
+import io.airbyte.data.services.shared.LatestJobHealthSummary
 import io.mockk.clearAllMocks
 import io.mockk.every
 import io.mockk.mockk
@@ -160,48 +157,18 @@ class RolloutActorFinderTest {
       syncs: List<ConnectionSummary>,
       nFailure: Int,
       nPinnedToReleaseCandidate: Int,
-    ): List<Job> =
+    ): List<LatestJobHealthSummary> =
       syncs.mapIndexed { index, connection ->
         val jobStatus = if (index < nFailure) JobStatus.FAILED else JobStatus.SUCCEEDED
-        Job(
-          0,
-          ConfigType.SYNC,
-          connection.connectionId.toString(),
-          JobConfig().apply {
-            sync =
-              JobSyncConfig().apply {
-                sourceDockerImageIsDefault =
-                  if (index < nPinnedToReleaseCandidate) {
-                    false
-                  } else {
-                    true
-                  }
-                sourceDefinitionVersionId =
-                  if (index < nPinnedToReleaseCandidate) {
-                    RELEASE_CANDIDATE_VERSION_ID
-                  } else {
-                    SOURCE_ACTOR_DEFINITION_VERSION_ID
-                  }
-                destinationDockerImageIsDefault =
-                  if (index < nPinnedToReleaseCandidate) {
-                    false
-                  } else {
-                    true
-                  }
-                destinationDefinitionVersionId =
-                  if (index < nPinnedToReleaseCandidate) {
-                    RELEASE_CANDIDATE_VERSION_ID
-                  } else {
-                    DESTINATION_ACTOR_DEFINITION_VERSION_ID
-                  }
-              }
-          },
-          emptyList(),
-          jobStatus,
-          0L,
-          0L,
-          0L,
-          true,
+        LatestJobHealthSummary(
+          scope = connection.connectionId.toString(),
+          status = jobStatus,
+          sourceDefinitionVersionId =
+            if (index < nPinnedToReleaseCandidate) RELEASE_CANDIDATE_VERSION_ID else SOURCE_ACTOR_DEFINITION_VERSION_ID,
+          destinationDefinitionVersionId =
+            if (index < nPinnedToReleaseCandidate) RELEASE_CANDIDATE_VERSION_ID else DESTINATION_ACTOR_DEFINITION_VERSION_ID,
+          sourceDockerImageIsDefault = index >= nPinnedToReleaseCandidate,
+          destinationDockerImageIsDefault = index >= nPinnedToReleaseCandidate,
         )
       }
 
@@ -228,38 +195,16 @@ class RolloutActorFinderTest {
       versionId: UUID?,
       isDefault: Boolean,
       scope: String = UUID.randomUUID().toString(),
-      createdAt: Long = System.currentTimeMillis(),
       status: JobStatus = JobStatus.SUCCEEDED,
-    ): Job {
-      val syncConfig =
-        JobSyncConfig().apply {
-          if (actorType == ActorType.SOURCE) {
-            sourceDefinitionVersionId = versionId
-            sourceDockerImageIsDefault = isDefault
-          } else {
-            destinationDefinitionVersionId = versionId
-            destinationDockerImageIsDefault = isDefault
-          }
-        }
-
-      val jobConfig =
-        JobConfig().apply {
-          sync = syncConfig
-        }
-
-      return Job(
-        0,
-        ConfigType.SYNC,
-        scope,
-        jobConfig,
-        emptyList(),
-        status,
-        createdAt,
-        createdAt,
-        createdAt,
-        true,
+    ): LatestJobHealthSummary =
+      LatestJobHealthSummary(
+        scope = scope,
+        status = status,
+        sourceDefinitionVersionId = if (actorType == ActorType.SOURCE) versionId else null,
+        destinationDefinitionVersionId = if (actorType == ActorType.DESTINATION) versionId else null,
+        sourceDockerImageIsDefault = if (actorType == ActorType.SOURCE) isDefault else null,
+        destinationDockerImageIsDefault = if (actorType == ActorType.DESTINATION) isDefault else null,
       )
-    }
   }
 
   @BeforeEach
@@ -294,7 +239,6 @@ class RolloutActorFinderTest {
         // Second call returns empty, ending pagination
         emptyList(),
       )
-    every { organizationCustomerAttributesService.getOrganizationTiers() } returns emptyMap()
 
     val actorSelectionInfo =
       rolloutActorFinder.getActorSelectionInfo(
@@ -314,8 +258,9 @@ class RolloutActorFinderTest {
       actorDefinitionVersionUpdater.getUpgradeCandidates(any(), any())
       connectionService.listConnectionSummaryByActorDefinitionIdAndActorIds(any(), any(), any())
       jobService.findLatestJobPerScope(any(), any(), any())
-      organizationCustomerAttributesService.getOrganizationTiers()
     }
+
+    verify(exactly = 0) { organizationCustomerAttributesService.getOrganizationTiers() }
 
     assertEquals(CONFIG_SCOPE_MAP.size * TARGET_PERCENTAGE / 100, actorSelectionInfo.actorIdsToPin.size)
     assertEquals(4, actorSelectionInfo.nActors)
@@ -365,7 +310,6 @@ class RolloutActorFinderTest {
       actorDefinitionVersionUpdater.getUpgradeCandidates(any(), any())
       connectionService.listConnectionSummaryByActorDefinitionIdAndActorIds(any(), any(), any())
       jobService.findLatestJobPerScope(any(), any(), any())
-      organizationCustomerAttributesService.getOrganizationTiers()
     }
 
     assertEquals(0, actorSelectionInfo.actorIdsToPin.size)
@@ -465,35 +409,15 @@ class RolloutActorFinderTest {
     val paginatedJobBatches =
       mockConnectionSyncs
         .map { connection ->
-          Job(
-            0,
-            ConfigType.SYNC,
-            connection.connectionId.toString(),
-            JobConfig().apply {
-              sync =
-                JobSyncConfig().apply {
-                  sourceDockerImageIsDefault = true
-                  sourceDefinitionVersionId =
-                    if (actorType == ActorType.SOURCE) {
-                      RELEASE_CANDIDATE_VERSION_ID
-                    } else {
-                      SOURCE_ACTOR_DEFINITION_VERSION_ID
-                    }
-                  destinationDockerImageIsDefault = true
-                  destinationDefinitionVersionId =
-                    if (actorType == ActorType.DESTINATION) {
-                      RELEASE_CANDIDATE_VERSION_ID
-                    } else {
-                      DESTINATION_ACTOR_DEFINITION_VERSION_ID
-                    }
-                }
-            },
-            emptyList(),
-            JobStatus.SUCCEEDED,
-            0L,
-            0L,
-            0L,
-            true,
+          LatestJobHealthSummary(
+            scope = connection.connectionId.toString(),
+            status = JobStatus.SUCCEEDED,
+            sourceDefinitionVersionId =
+              if (actorType == ActorType.SOURCE) RELEASE_CANDIDATE_VERSION_ID else SOURCE_ACTOR_DEFINITION_VERSION_ID,
+            destinationDefinitionVersionId =
+              if (actorType == ActorType.DESTINATION) RELEASE_CANDIDATE_VERSION_ID else DESTINATION_ACTOR_DEFINITION_VERSION_ID,
+            sourceDockerImageIsDefault = true,
+            destinationDockerImageIsDefault = true,
           )
         }.chunked(1000)
 
@@ -540,26 +464,14 @@ class RolloutActorFinderTest {
     destinationVersion: UUID = UUID.randomUUID(),
     sourceVersionIsDefault: Boolean = false,
     destinationVersionIsDefault: Boolean = false,
-  ): Job =
-    Job(
-      0,
-      ConfigType.SYNC,
-      UUID.randomUUID().toString(),
-      JobConfig().apply {
-        sync =
-          JobSyncConfig().apply {
-            sourceDockerImageIsDefault = sourceVersionIsDefault
-            sourceDefinitionVersionId = sourceVersion
-            destinationDockerImageIsDefault = destinationVersionIsDefault
-            destinationDefinitionVersionId = destinationVersion
-          }
-      },
-      emptyList(),
-      status,
-      0L,
-      0L,
-      0L,
-      true,
+  ): LatestJobHealthSummary =
+    LatestJobHealthSummary(
+      scope = UUID.randomUUID().toString(),
+      status = status,
+      sourceDefinitionVersionId = sourceVersion,
+      destinationDefinitionVersionId = destinationVersion,
+      sourceDockerImageIsDefault = sourceVersionIsDefault,
+      destinationDockerImageIsDefault = destinationVersionIsDefault,
     )
 
   private fun createMockConnectionWithJob(
@@ -643,43 +555,23 @@ class RolloutActorFinderTest {
       actorDefinitionVersionId = DESTINATION_ACTOR_DEFINITION_VERSION_ID
     }
     val job1 =
-      Job(
-        1,
-        ConfigType.SYNC,
-        ORGANIZATION_1_WORKSPACE_1_ACTOR_ID.toString(),
-        JobConfig().apply {
-          sync =
-            JobSyncConfig().apply {
-              sourceDefinitionVersionId = SOURCE_ACTOR_DEFINITION_VERSION_ID
-              destinationDefinitionVersionId = DESTINATION_ACTOR_DEFINITION_VERSION_ID
-            }
-        },
-        emptyList(),
-        JobStatus.SUCCEEDED,
-        0L,
-        0L,
-        0L,
-        true,
+      LatestJobHealthSummary(
+        scope = ORGANIZATION_1_WORKSPACE_1_ACTOR_ID.toString(),
+        status = JobStatus.SUCCEEDED,
+        sourceDefinitionVersionId = SOURCE_ACTOR_DEFINITION_VERSION_ID,
+        destinationDefinitionVersionId = DESTINATION_ACTOR_DEFINITION_VERSION_ID,
+        sourceDockerImageIsDefault = null,
+        destinationDockerImageIsDefault = null,
       )
 
     val job2 =
-      Job(
-        2,
-        ConfigType.SYNC,
-        ORGANIZATION_1_WORKSPACE_2_ACTOR_ID.toString(),
-        JobConfig().apply {
-          sync =
-            JobSyncConfig().apply {
-              sourceDefinitionVersionId = UUID.randomUUID()
-              destinationDefinitionVersionId = UUID.randomUUID()
-            }
-        },
-        emptyList(),
-        JobStatus.SUCCEEDED,
-        0L,
-        0L,
-        0L,
-        true,
+      LatestJobHealthSummary(
+        scope = ORGANIZATION_1_WORKSPACE_2_ACTOR_ID.toString(),
+        status = JobStatus.SUCCEEDED,
+        sourceDefinitionVersionId = UUID.randomUUID(),
+        destinationDefinitionVersionId = UUID.randomUUID(),
+        sourceDockerImageIsDefault = null,
+        destinationDockerImageIsDefault = null,
       )
 
     assertEquals(true, rolloutActorFinder.jobDefinitionVersionIdEq(actorType, job1, actorDefinitionVersionId))
@@ -690,47 +582,44 @@ class RolloutActorFinderTest {
   @EnumSource(ActorType::class)
   fun `test jobDockerImageIsDefault`(actorType: ActorType) {
     val job1 =
-      Job(
-        1,
-        ConfigType.SYNC,
-        ORGANIZATION_1_WORKSPACE_1_ACTOR_ID.toString(),
-        JobConfig().apply {
-          sync =
-            JobSyncConfig().apply {
-              sourceDockerImageIsDefault = true
-              destinationDockerImageIsDefault = true
-            }
-        },
-        emptyList(),
-        JobStatus.SUCCEEDED,
-        0L,
-        0L,
-        0L,
-        true,
+      LatestJobHealthSummary(
+        scope = ORGANIZATION_1_WORKSPACE_1_ACTOR_ID.toString(),
+        status = JobStatus.SUCCEEDED,
+        sourceDefinitionVersionId = null,
+        destinationDefinitionVersionId = null,
+        sourceDockerImageIsDefault = true,
+        destinationDockerImageIsDefault = true,
       )
 
     val job2 =
-      Job(
-        2,
-        ConfigType.SYNC,
-        ORGANIZATION_1_WORKSPACE_2_ACTOR_ID.toString(),
-        JobConfig().apply {
-          sync =
-            JobSyncConfig().apply {
-              sourceDockerImageIsDefault = false
-              destinationDockerImageIsDefault = false
-            }
-        },
-        emptyList(),
-        JobStatus.SUCCEEDED,
-        0L,
-        0L,
-        0L,
-        true,
+      LatestJobHealthSummary(
+        scope = ORGANIZATION_1_WORKSPACE_2_ACTOR_ID.toString(),
+        status = JobStatus.SUCCEEDED,
+        sourceDefinitionVersionId = null,
+        destinationDefinitionVersionId = null,
+        sourceDockerImageIsDefault = false,
+        destinationDockerImageIsDefault = false,
       )
 
     assertEquals(true, rolloutActorFinder.jobDockerImageIsDefault(actorType, job1))
     assertEquals(false, rolloutActorFinder.jobDockerImageIsDefault(actorType, job2))
+  }
+
+  @ParameterizedTest
+  @EnumSource(ActorType::class)
+  fun `missing health fields do not match`(actorType: ActorType) {
+    val job =
+      LatestJobHealthSummary(
+        scope = UUID.randomUUID().toString(),
+        status = JobStatus.SUCCEEDED,
+        sourceDefinitionVersionId = null,
+        destinationDefinitionVersionId = null,
+        sourceDockerImageIsDefault = null,
+        destinationDockerImageIsDefault = null,
+      )
+
+    assertFalse(rolloutActorFinder.jobDefinitionVersionIdEq(actorType, job, UUID.randomUUID()))
+    assertFalse(rolloutActorFinder.jobDockerImageIsDefault(actorType, job))
   }
 
   @ParameterizedTest
@@ -774,7 +663,6 @@ class RolloutActorFinderTest {
       scopedConfigurationService.listScopedConfigurationsWithValues(any(), any(), any(), any(), any(), any())
       connectionService.listConnectionSummaryByActorDefinitionIdAndActorIds(any(), any(), any())
       jobService.findLatestJobPerScope(any(), any(), any())
-      organizationCustomerAttributesService.getOrganizationTiers()
     }
 
     assertEquals(1, actorSelectionInfo.actorIdsToPin.size)
@@ -830,7 +718,6 @@ class RolloutActorFinderTest {
       scopedConfigurationService.listScopedConfigurationsWithValues(any(), any(), any(), any(), any(), any())
       connectionService.listConnectionSummaryByActorDefinitionIdAndActorIds(any(), any(), any())
       jobService.findLatestJobPerScope(any(), any(), any())
-      organizationCustomerAttributesService.getOrganizationTiers()
     }
 
     assertEquals(1, actorSelectionInfo.actorIdsToPin.size)
@@ -875,7 +762,6 @@ class RolloutActorFinderTest {
       actorDefinitionVersionUpdater.getConfigScopeMaps(any())
       actorDefinitionVersionUpdater.getUpgradeCandidates(any(), any())
       scopedConfigurationService.listScopedConfigurationsWithValues(any(), any(), any(), any(), any(), any())
-      organizationCustomerAttributesService.getOrganizationTiers()
     }
 
     verify(exactly = 0) {
@@ -959,7 +845,6 @@ class RolloutActorFinderTest {
       scopedConfigurationService.listScopedConfigurationsWithValues(any(), any(), any(), any(), any(), any())
       connectionService.listConnectionSummaryByActorDefinitionIdAndActorIds(any(), any(), any())
       jobService.findLatestJobPerScope(any(), any(), any())
-      organizationCustomerAttributesService.getOrganizationTiers()
     }
 
     // We already exceed the target percentage so shouldn't pin something new
@@ -1060,13 +945,6 @@ class RolloutActorFinderTest {
   @ParameterizedTest
   @EnumSource(ActorType::class)
   fun `test filterByTier excludes no organizations when no filter is present`(actorType: ActorType) {
-    val organizationTiers =
-      mapOf(
-        ORGANIZATION_ID_1 to CustomerTier.TIER_0,
-        ORGANIZATION_ID_2 to CustomerTier.TIER_2,
-      )
-    every { organizationCustomerAttributesService.getOrganizationTiers() } returns organizationTiers
-
     val candidates =
       listOf(
         ConfigScopeMapWithId(
@@ -1092,18 +970,14 @@ class RolloutActorFinderTest {
 
     assertEquals(3, filteredCandidates.size)
 
-    verify { organizationCustomerAttributesService.getOrganizationTiers() }
+    verify(exactly = 0) { organizationCustomerAttributesService.getOrganizationTiers() }
   }
 
-  @ParameterizedTest
-  @EnumSource(ActorType::class)
-  fun `test filterByTier includes organizations with null tier with Tier 2`(actorType: ActorType) {
-    val organizationTiers =
-      mapOf(
-        ORGANIZATION_ID_1 to null,
-        ORGANIZATION_ID_2 to CustomerTier.TIER_2,
-      )
-    every { organizationCustomerAttributesService.getOrganizationTiers() } returns organizationTiers
+  @Test
+  fun `test filterByTier returns all candidates when tier data is unavailable and no filter is present`() {
+    every {
+      organizationCustomerAttributesService.getOrganizationTiers()
+    } throws OrganizationAttributeException("tier data unavailable")
 
     val candidates =
       listOf(
@@ -1111,32 +985,58 @@ class RolloutActorFinderTest {
           id = UUID.randomUUID(),
           scopeMap = mapOf(ConfigScopeType.ORGANIZATION to ORGANIZATION_ID_1),
         ),
-        ConfigScopeMapWithId(
-          id = UUID.randomUUID(),
-          scopeMap = mapOf(ConfigScopeType.ORGANIZATION to ORGANIZATION_ID_2),
-        ),
-        ConfigScopeMapWithId(
-          id = UUID.randomUUID(),
-          scopeMap = mapOf(ConfigScopeType.ORGANIZATION to null),
-        ),
       )
 
     val filteredCandidates =
       rolloutActorFinder.filterByTier(
         createMockConnectorRollout(UUID.randomUUID()),
         candidates,
+        emptyList(),
+      )
+
+    assertEquals(candidates, filteredCandidates.toList())
+    verify(exactly = 0) { organizationCustomerAttributesService.getOrganizationTiers() }
+  }
+
+  @ParameterizedTest
+  @EnumSource(CustomerTier::class)
+  fun `test filterByTier always excludes organizations with null tier`(filterTier: CustomerTier) {
+    val organizationTiers =
+      mapOf(
+        ORGANIZATION_ID_1 to null, // unknown tier -> must always be excluded
+        ORGANIZATION_ID_2 to filterTier, // matches the filter -> included
+      )
+    every { organizationCustomerAttributesService.getOrganizationTiers() } returns organizationTiers
+
+    val nullTierCandidate =
+      ConfigScopeMapWithId(
+        id = UUID.randomUUID(),
+        scopeMap = mapOf(ConfigScopeType.ORGANIZATION to ORGANIZATION_ID_1),
+      )
+    val matchingCandidate =
+      ConfigScopeMapWithId(
+        id = UUID.randomUUID(),
+        scopeMap = mapOf(ConfigScopeType.ORGANIZATION to ORGANIZATION_ID_2),
+      )
+
+    val filteredCandidates =
+      rolloutActorFinder.filterByTier(
+        createMockConnectorRollout(UUID.randomUUID()),
+        listOf(nullTierCandidate, matchingCandidate),
         listOf(
           CustomerTierFilter(
             AttributeName.TIER,
             Operator.IN,
-            listOf(CustomerTier.TIER_2),
+            listOf(filterTier),
           ),
         ),
       )
 
-    assertEquals(2, filteredCandidates.size)
+    assertEquals(listOf(matchingCandidate), filteredCandidates)
 
-    verify { organizationCustomerAttributesService.getOrganizationTiers() }
+    verify {
+      organizationCustomerAttributesService.getOrganizationTiers()
+    }
   }
 
   @ParameterizedTest
@@ -1314,13 +1214,17 @@ class RolloutActorFinderTest {
 
     val connectionSummaryMap = mockConnectionSummaries.associateBy { it.connectionId }
 
+    // Manual connections are excluded from the latest-job lookup when includeManual = false.
+    val nonManualSummaries = mockConnectionSummaries.filter { it.manual != true }
+    val nonManualSummaryMap = nonManualSummaries.associateBy { it.connectionId }
+
     val mockJobs =
       connectionSummaryMap.mapValues { (_, conn) ->
         jobWithVersionAndDefaultFlag(actorType, null, true, scope = conn.connectionId.toString())
       }
 
     val mockConnectionWithJobs =
-      mockConnectionSummaries.map {
+      nonManualSummaries.map {
         ConnectionWithLatestJob(it, mockJobs[it.connectionId])
       }
 
@@ -1338,7 +1242,7 @@ class RolloutActorFinderTest {
     every {
       spyFinder.getConnectionsWithLatestJob(
         connectorRollout,
-        connectionSummaryMap,
+        nonManualSummaryMap,
         actorType,
         any(),
         null,
@@ -1363,6 +1267,11 @@ class RolloutActorFinderTest {
     assertTrue(frequencies == frequencies.sorted(), "Connections should be sorted by frequency")
 
     assertFalse(result.any { it.connection.manual == true }, "Should exclude manual connections")
+
+    // The latest-job lookup should be performed only for non-manual connections.
+    verify {
+      spyFinder.getConnectionsWithLatestJob(connectorRollout, nonManualSummaryMap, actorType, any(), null)
+    }
   }
 
   @Test
@@ -1474,6 +1383,68 @@ class RolloutActorFinderTest {
       )
 
     assertEquals(1, candidates.size, "Only the connection with the succeeded job should pass the filter")
+  }
+
+  @Test
+  fun `getActorIdsWithFailingLatestJob returns only actors with failing jobs`() {
+    val actorDefinitionId = SOURCE_ACTOR_DEFINITION_ID
+    val failingActorId = UUID.randomUUID()
+    val succeededActorId = UUID.randomUUID()
+    val actorWithNoJobsId = UUID.randomUUID()
+    val connections =
+      listOf(
+        ConnectionSummary(UUID.randomUUID(), false, null, failingActorId, UUID.randomUUID()),
+        ConnectionSummary(UUID.randomUUID(), false, null, succeededActorId, UUID.randomUUID()),
+        ConnectionSummary(UUID.randomUUID(), false, null, actorWithNoJobsId, UUID.randomUUID()),
+      )
+    val connectorRollout = createMockConnectorRollout(actorDefinitionId)
+
+    every { sourceService.getStandardSourceDefinition(actorDefinitionId) } returns StandardSourceDefinition()
+    every {
+      connectionService.listConnectionSummaryByActorDefinitionIdAndActorIds(
+        actorDefinitionId,
+        ActorType.SOURCE.value(),
+        listOf(failingActorId, succeededActorId, actorWithNoJobsId),
+      )
+    } returns connections
+    every { jobService.findLatestJobPerScope(any(), any(), any()) } returns
+      listOf(
+        jobWithVersionAndDefaultFlag(
+          actorType = ActorType.SOURCE,
+          versionId = null,
+          isDefault = true,
+          scope = connections[0].connectionId.toString(),
+          status = JobStatus.FAILED,
+        ),
+        jobWithVersionAndDefaultFlag(
+          actorType = ActorType.SOURCE,
+          versionId = null,
+          isDefault = true,
+          scope = connections[1].connectionId.toString(),
+          status = JobStatus.SUCCEEDED,
+        ),
+      )
+
+    val failingActorIds =
+      rolloutActorFinder.getActorIdsWithFailingLatestJob(
+        connectorRollout,
+        listOf(failingActorId, succeededActorId, actorWithNoJobsId),
+      )
+
+    assertEquals(setOf(failingActorId), failingActorIds)
+  }
+
+  @Test
+  fun `getActorIdsWithFailingLatestJob returns empty without service calls for empty input`() {
+    val result = rolloutActorFinder.getActorIdsWithFailingLatestJob(createMockConnectorRollout(SOURCE_ACTOR_DEFINITION_ID), emptyList())
+
+    assertEquals(emptySet<UUID>(), result)
+    verify(exactly = 0) {
+      sourceService.getStandardSourceDefinition(any())
+      destinationService.getStandardDestinationDefinition(any())
+      connectionService.listConnectionSummaryByActorDefinitionIdAndActorIds(any(), any(), any())
+      jobService.findLatestJobPerScope(any(), any(), any())
+    }
   }
 
   @ParameterizedTest

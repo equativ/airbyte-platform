@@ -1,14 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.specs
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.api.client.util.Preconditions
 import com.google.cloud.storage.Blob
 import com.google.cloud.storage.Storage
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.Configs.AirbyteEdition
 import io.airbyte.protocol.models.AirbyteProtocolSchema
@@ -58,7 +57,7 @@ class GcsBucketSpecFetcher {
    */
   fun attemptFetch(dockerImage: String): Optional<ConnectorSpecification> {
     val dockerImageComponents = dockerImage.split(":".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
-    Preconditions.checkArgument(dockerImageComponents.size == 2, "Invalidate docker image: $dockerImage")
+    require(dockerImageComponents.size == 2) { "Invalidate docker image: $dockerImage" }
     val dockerImageName = dockerImageComponents[0]
     val dockerImageTag = dockerImageComponents[1]
 
@@ -84,7 +83,7 @@ class GcsBucketSpecFetcher {
     )
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getSpecAsBlob(
     dockerImageName: String,
     dockerImageTag: String,
@@ -99,7 +98,7 @@ class GcsBucketSpecFetcher {
     return getSpecAsBlob(dockerImageName, dockerImageTag, DEFAULT_SPEC_FILE, AirbyteEdition.COMMUNITY)
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getSpecAsBlob(
     dockerImageName: String,
     dockerImageTag: String,
@@ -127,7 +126,6 @@ class GcsBucketSpecFetcher {
     const val DEFAULT_SPEC_FILE: String = "spec.json"
     const val CLOUD_SPEC_FILE: String = "spec.cloud.json"
 
-    @Throws(JsonValidationException::class)
     private fun validateConfig(json: JsonNode) {
       val jsonSchemaValidator = JsonSchemaValidator()
       val specJsonSchema = JsonSchemaValidator.getSchema(AirbyteProtocolSchema.PROTOCOL.file, "ConnectorSpecification")

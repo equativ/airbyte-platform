@@ -2,10 +2,10 @@ import React, { useEffect, useState } from "react";
 import { FormProvider, useForm } from "react-hook-form";
 import { FormattedMessage, useIntl } from "react-intl";
 
-import { encryptionMapperSchema } from "components/connection/ConnectionForm/schemas/mapperSchema";
-import { FormControlErrorMessage } from "components/forms/FormControl";
+import { FormControlErrorMessage } from "components/ui/forms/FormControl";
 import { Text } from "components/ui/Text";
 
+import { encryptionMapperSchema } from "area/connection/components/ConnectionForm/schemas/mapperSchema";
 import {
   EncryptionMapperAlgorithm,
   StreamMapperType,
@@ -33,8 +33,10 @@ interface EncryptionFormProps {
 }
 
 export const EncryptionForm: React.FC<EncryptionFormProps> = ({ streamDescriptorKey, mapping }) => {
-  const { updateLocalMapping, validatingStreams } = useMappingContext();
+  const { updateLocalMapping, validatingStreams, isMappingsFeatureEnabled, isAdvancedMappingsFeatureEnabled } =
+    useMappingContext();
   const isStreamValidating = validatingStreams.has(streamDescriptorKey);
+  const isDisabled = isStreamValidating || !isMappingsFeatureEnabled || !isAdvancedMappingsFeatureEnabled;
   const { formatMessage } = useIntl();
   const [algorithm] = useState<EncryptionMapperAlgorithm>(
     mapping.mapperConfiguration.algorithm || EncryptionMapperAlgorithm.RSA
@@ -81,7 +83,7 @@ export const EncryptionForm: React.FC<EncryptionFormProps> = ({ streamDescriptor
         <MappingRowContent>
           <MappingRowItem>
             <MappingTypeListBox
-              disabled={isStreamValidating}
+              disabled={isDisabled}
               selectedValue={StreamMapperType.encryption}
               streamDescriptorKey={streamDescriptorKey}
               mappingId={mapping.id}
@@ -92,7 +94,7 @@ export const EncryptionForm: React.FC<EncryptionFormProps> = ({ streamDescriptor
               mappingId={mapping.id}
               streamDescriptorKey={streamDescriptorKey}
               name="targetField"
-              disabled={isStreamValidating}
+              disabled={isDisabled}
             />
           </MappingRowItem>
           <MappingRowItem>
@@ -105,7 +107,7 @@ export const EncryptionForm: React.FC<EncryptionFormProps> = ({ streamDescriptor
               <MappingFormTextInput
                 placeholder={formatMessage({ id: "connections.mappings.encryption.publicKey" })}
                 name="publicKey"
-                disabled={isStreamValidating}
+                disabled={isDisabled}
               />
               <FormControlErrorMessage<EncryptionMapperConfiguration> name="publicKey" />
             </MappingRowItem>

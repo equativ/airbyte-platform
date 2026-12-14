@@ -1,0 +1,221 @@
+/*
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
+ */
+
+package io.airbyte.domain.services.auth
+
+import io.airbyte.config.ConfigNotFoundType
+import io.airbyte.config.StandardWorkspace
+import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.repositories.ActorRepository
+import io.airbyte.data.repositories.ConnectionAuthorizationMetadata
+import io.airbyte.data.services.ConnectionTimelineEventService
+import io.airbyte.data.services.PrivateLinkService
+import io.airbyte.data.services.WorkspaceService
+import io.airbyte.domain.models.PrivateLink
+import io.airbyte.domain.models.PrivateLinkServiceConfig
+import io.airbyte.domain.models.PrivateLinkServiceType
+import io.airbyte.domain.models.PrivateLinkStatus
+import io.airbyte.domain.models.auth.AuthorizationResourceNotFoundException
+import io.airbyte.domain.models.auth.WorkspaceAndOrganization
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Test
+import java.io.IOException
+import java.util.Optional
+import java.util.UUID
+
+class AuthorizationPrivateLinkAndEventLookupTest {
+  private val id = UUID.randomUUID()
+  private val workspace = UUID.randomUUID()
+  private val organization = UUID.randomUUID()
+  private val connection = UUID.randomUUID()
+  private val workspaces = mockk<WorkspaceService>()
+  private val privateLinks = mockk<PrivateLinkService>()
+  private val events = mockk<ConnectionTimelineEventService>()
+  private val actorRepository = mockk<ActorRepository>()
+  private val service =
+    AuthorizationDataService(
+      workspaces = workspaces,
+      permissions = mockk(),
+      actors = mockk(),
+      connections = mockk(),
+      operations = mockk(),
+      jobs = mockk(),
+      organizations = mockk(),
+      dataplanes = mockk(),
+      dataplaneGroups = mockk(),
+      groups = mockk(),
+      verifications = mockk(),
+      secretStorages = mockk(),
+      tags = mockk(),
+      projects = mockk(),
+      commands = mockk(),
+      users = mockk(),
+      invitations = mockk(),
+      privateLinks = privateLinks,
+      connectionEvents = events,
+      actorRepository = actorRepository,
+      attempts = mockk(),
+      entitlements = mockk(),
+      featureFlags = mockk(),
+    )
+
+  private val link =
+    PrivateLink(
+      id = id,
+      workspaceId = workspace,
+      dataplaneGroupId = UUID.randomUUID(),
+      name = "test link",
+      status = PrivateLinkStatus.AVAILABLE,
+      serviceType = PrivateLinkServiceType.ENDPOINT,
+      serviceConfig = PrivateLinkServiceConfig.Endpoint("service", "us-east-1"),
+    )
+
+  init {
+    every { privateLinks.getPrivateLink(id) } returns link
+    every { workspaces.getStandardWorkspaceNoSecrets(workspace, false) } returns
+      StandardWorkspace().withWorkspaceId(workspace).withOrganizationId(organization)
+    every { events.findConnectionIdForEvent(id) } returns Optional.of(connection)
+    every { actorRepository.findConnectionAuthorizationMetadata(connection) } returns
+      Optional.of(ConnectionAuthorizationMetadata(workspace, organization, false))
+  }
+
+  @Test
+  fun `private link resolves saved workspace and reads changed ownership on every call`() {
+    assertEquals(WorkspaceAndOrganization(workspace, organization), service.privateLinkWorkspaceAndOrganization(id))
+
+    val movedWorkspace = UUID.randomUUID()
+    val movedOrganization = UUID.randomUUID()
+    every { privateLinks.getPrivateLink(id) } returns link.copy(workspaceId = movedWorkspace)
+    every { workspaces.getStandardWorkspaceNoSecrets(movedWorkspace, false) } returns
+      StandardWorkspace().withWorkspaceId(movedWorkspace).withOrganizationId(movedOrganization)
+    assertEquals(WorkspaceAndOrganization(movedWorkspace, movedOrganization), service.privateLinkWorkspaceAndOrganization(id))
+
+    every { workspaces.getStandardWorkspaceNoSecrets(movedWorkspace, false) } returns
+      StandardWorkspace().withWorkspaceId(movedWorkspace).withOrganizationId(organization)
+    assertEquals(WorkspaceAndOrganization(movedWorkspace, organization), service.privateLinkWorkspaceAndOrganization(id))
+  }
+
+  @Test
+  fun `missing private link becomes resource not found`() {
+    every { privateLinks.getPrivateLink(id) } throws NoSuchElementException("private link missing")
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.privateLinkWorkspaceAndOrganization(id) }
+  }
+
+  @Test
+  fun `private link with absent or wrong saved identity fails before workspace lookup`() {
+    for (savedId in listOf(null, UUID.randomUUID())) {
+      every { privateLinks.getPrivateLink(id) } returns link.copy(id = savedId)
+      assertThrows(AuthorizationResourceNotFoundException::class.java) { service.privateLinkWorkspaceAndOrganization(id) }
+    }
+    verify(exactly = 0) { workspaces.getStandardWorkspaceNoSecrets(any(), any()) }
+  }
+
+  @Test
+  fun `private link missing workspace or organization stays not found`() {
+    every { workspaces.getStandardWorkspaceNoSecrets(workspace, false) } throws
+      ConfigNotFoundException(ConfigNotFoundType.STANDARD_WORKSPACE, workspace)
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.privateLinkWorkspaceAndOrganization(id) }
+
+    every { workspaces.getStandardWorkspaceNoSecrets(workspace, false) } returns StandardWorkspace().withWorkspaceId(workspace)
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.privateLinkWorkspaceAndOrganization(id) }
+  }
+
+  @Test
+  fun `private link and workspace dependency errors propagate unchanged`() {
+    val linkFailure = IOException("private links unavailable")
+    every { privateLinks.getPrivateLink(id) } throws linkFailure
+    assertSame(linkFailure, assertThrows(IOException::class.java) { service.privateLinkWorkspaceAndOrganization(id) })
+
+    every { privateLinks.getPrivateLink(id) } returns link
+    val workspaceFailure = IOException("workspaces unavailable")
+    every { workspaces.getStandardWorkspaceNoSecrets(workspace, false) } throws workspaceFailure
+    assertSame(workspaceFailure, assertThrows(IOException::class.java) { service.privateLinkWorkspaceAndOrganization(id) })
+  }
+
+  @Test
+  fun `private link missing exception translation does not hide downstream bugs`() {
+    val failure = NoSuchElementException("unexpected workspace failure")
+    every { workspaces.getStandardWorkspaceNoSecrets(workspace, false) } throws failure
+    assertSame(failure, assertThrows(NoSuchElementException::class.java) { service.privateLinkWorkspaceAndOrganization(id) })
+  }
+
+  @Test
+  fun `connection event authorization never reads payload or user identifiers`() {
+    assertEquals(WorkspaceAndOrganization(workspace, organization), service.connectionEventWorkspaceAndOrganization(id, connection))
+    verify(exactly = 0) { events.getEvent(any()) }
+  }
+
+  @Test
+  fun `connection event resolves its saved parent and reads changed ownership on every call`() {
+    assertEquals(WorkspaceAndOrganization(workspace, organization), service.connectionEventWorkspaceAndOrganization(id, connection))
+
+    val movedWorkspace = UUID.randomUUID()
+    val movedOrganization = UUID.randomUUID()
+    every { actorRepository.findConnectionAuthorizationMetadata(connection) } returns
+      Optional.of(ConnectionAuthorizationMetadata(movedWorkspace, movedOrganization, false))
+    assertEquals(WorkspaceAndOrganization(movedWorkspace, movedOrganization), service.connectionEventWorkspaceAndOrganization(id, connection))
+
+    val movedConnection = UUID.randomUUID()
+    every { events.findConnectionIdForEvent(id) } returns Optional.of(movedConnection)
+    every { actorRepository.findConnectionAuthorizationMetadata(movedConnection) } returns
+      Optional.of(ConnectionAuthorizationMetadata(movedWorkspace, movedOrganization, false))
+    assertEquals(WorkspaceAndOrganization(movedWorkspace, movedOrganization), service.connectionEventWorkspaceAndOrganization(id, movedConnection))
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) }
+  }
+
+  @Test
+  fun `missing connection event becomes resource not found`() {
+    every { events.findConnectionIdForEvent(id) } returns Optional.empty()
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) }
+  }
+
+  @Test
+  fun `connection event without saved parent fails before parent lookup`() {
+    every { events.findConnectionIdForEvent(id) } returns Optional.empty()
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) }
+    verify(exactly = 0) { actorRepository.findConnectionAuthorizationMetadata(any()) }
+  }
+
+  @Test
+  fun `connection event from another connection in the same workspace fails before tenant lookup`() {
+    val otherConnection = UUID.randomUUID()
+    every { actorRepository.findConnectionAuthorizationMetadata(otherConnection) } returns
+      Optional.of(ConnectionAuthorizationMetadata(workspace, organization, false))
+    every { events.findConnectionIdForEvent(id) } returns Optional.of(otherConnection)
+
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) }
+    verify(exactly = 0) { actorRepository.findConnectionAuthorizationMetadata(any()) }
+  }
+
+  @Test
+  fun `connection event missing saved connection actor or shared workspace stays not found`() {
+    // The query returns no row for each of these, so they share one not-found path.
+    every { actorRepository.findConnectionAuthorizationMetadata(connection) } returns Optional.empty()
+    assertThrows(AuthorizationResourceNotFoundException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) }
+  }
+
+  @Test
+  fun `connection event parent and actor dependency errors propagate unchanged`() {
+    val eventFailure = IOException("events unavailable")
+    every { events.findConnectionIdForEvent(id) } throws eventFailure
+    assertSame(eventFailure, assertThrows(IOException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) })
+
+    every { events.findConnectionIdForEvent(id) } returns Optional.of(connection)
+    val connectionFailure = IOException("connections unavailable")
+    every { actorRepository.findConnectionAuthorizationMetadata(connection) } throws connectionFailure
+    assertSame(connectionFailure, assertThrows(IOException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) })
+  }
+
+  @Test
+  fun `connection event missing exception translation does not hide downstream bugs`() {
+    val failure = NoSuchElementException("unexpected connection failure")
+    every { actorRepository.findConnectionAuthorizationMetadata(connection) } throws failure
+    assertSame(failure, assertThrows(NoSuchElementException::class.java) { service.connectionEventWorkspaceAndOrganization(id, connection) })
+  }
+}

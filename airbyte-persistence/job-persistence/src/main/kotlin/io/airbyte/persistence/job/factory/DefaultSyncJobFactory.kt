@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.factory
 
-import com.google.common.collect.Lists
 import io.airbyte.commons.version.Version
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.StandardSyncOperation
@@ -12,13 +11,13 @@ import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.ConfigInjector
 import io.airbyte.config.persistence.ConfigNotFoundException
 import io.airbyte.config.persistence.domain.StreamRefresh
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.OperationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.persistence.job.DefaultJobCreator
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.persistence.job.helper.model.JobCreatorInput
 import io.airbyte.validation.json.JsonValidationException
 import java.io.IOException
@@ -114,7 +113,6 @@ class DefaultSyncJobFactory(
     }
   }
 
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   private fun getJobCreatorInput(connectionId: UUID): JobCreatorInput {
     val standardSync = connectionService.getStandardSync(connectionId)
     val workspaceId = workspaceHelper.getWorkspaceForSourceId(standardSync.sourceId)
@@ -158,11 +156,7 @@ class DefaultSyncJobFactory(
     val destinationImageVersionDefault =
       actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId)
 
-    val standardSyncOperations: MutableList<StandardSyncOperation> = Lists.newArrayList()
-    for (operationId in standardSync.operationIds) {
-      val standardSyncOperation = operationService.getStandardSyncOperation(operationId)
-      standardSyncOperations.add(standardSyncOperation)
-    }
+    val standardSyncOperations: List<StandardSyncOperation> = standardSync.operationIds.map { operationService.getStandardSyncOperation(it) }
 
     // for OSS users, make it possible to ignore default actor-level resource requirements
     if (!connectorSpecificResourceDefaultsEnabled) {

@@ -1,14 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.services
 
-import io.airbyte.featureflag.TestClient
 import io.airbyte.workload.common.DefaultDeadlineValues
 import io.airbyte.workload.repository.WorkloadQueueRepository
 import io.airbyte.workload.repository.WorkloadRepository
 import io.airbyte.workload.repository.domain.Workload
+import io.airbyte.workload.repository.domain.WorkloadLabel
 import io.airbyte.workload.repository.domain.WorkloadStatus
 import io.airbyte.workload.repository.domain.WorkloadType
 import io.airbyte.workload.signal.SignalSender
@@ -21,6 +21,7 @@ import org.junit.jupiter.api.assertThrows
 import java.time.OffsetDateTime
 import java.util.Optional
 import java.util.UUID
+import io.airbyte.config.WorkloadType as ConfigWorkloadType
 
 class WorkloadServiceTest {
   private lateinit var workloadRepository: WorkloadRepository
@@ -40,7 +41,7 @@ class WorkloadServiceTest {
         workloadQueueRepository = workloadQueueRepository,
         signalSender = signalSender,
         defaultDeadlineValues = DefaultDeadlineValues(),
-        featureFlagClient = TestClient(emptyMap()),
+        metricClient = mockk(relaxed = true),
       )
   }
 
@@ -88,7 +89,7 @@ class WorkloadServiceTest {
     every { workloadRepository.fail(defaultWorkloadId, any(), any()) } returns null
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.empty()
     assertThrows<NotFoundException> {
-      workloadService.failWorkload(defaultWorkloadId, "oops", "not found")
+      workloadService.failWorkload(defaultWorkloadId, "oops", "not found", null)
     }
   }
 
@@ -100,7 +101,7 @@ class WorkloadServiceTest {
     every { workloadRepository.fail(defaultWorkloadId, reason, source) } returns failedWorkload
     every { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) } returns Unit
 
-    workloadService.failWorkload(workloadId = defaultWorkloadId, reason = reason, source = source)
+    workloadService.failWorkload(workloadId = defaultWorkloadId, reason = reason, source = source, dataplaneVersion = null)
 
     verify { signalSender.sendSignal(failedWorkload.type, signalInput) }
     verify { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) }
@@ -115,7 +116,7 @@ class WorkloadServiceTest {
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.of(successfulWorkload)
 
     assertThrows<InvalidStatusTransitionException> {
-      workloadService.failWorkload(workloadId = defaultWorkloadId, reason = reason, source = source)
+      workloadService.failWorkload(workloadId = defaultWorkloadId, reason = reason, source = source, dataplaneVersion = null)
     }
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
@@ -124,20 +125,18 @@ class WorkloadServiceTest {
 
   @Test
   fun `heartbeat an unknown workload throws a NotFoundException`() {
-    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns null
+    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns 0
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.empty()
     assertThrows<NotFoundException> {
-      workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now())
+      workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now(), null)
     }
   }
 
   @Test
   fun `heartbeat a workload to running does nothing else`() {
-    val launchedWorkload = defaultWorkload.copy(status = WorkloadStatus.RUNNING)
-    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns launchedWorkload
-    every { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) } returns Unit
+    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns 1
 
-    workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5))
+    workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
     verify(exactly = 0) { workloadQueueRepository.ackWorkloadQueueItem(any()) }
@@ -146,11 +145,39 @@ class WorkloadServiceTest {
   @Test
   fun `heartbeat a workload to running only throws when it fails`() {
     val failedWorkload = defaultWorkload.copy(status = WorkloadStatus.FAILURE)
-    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns null
+    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns 0
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.of(failedWorkload)
 
     assertThrows<InvalidStatusTransitionException> {
-      workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5))
+      workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
+    }
+
+    verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
+    verify(exactly = 0) { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) }
+  }
+
+  @Test
+  fun `heartbeat a workload throws when workload is in CLAIMED state`() {
+    val claimedWorkload = defaultWorkload.copy(status = WorkloadStatus.CLAIMED)
+    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns 0
+    every { workloadRepository.findById(defaultWorkloadId) } returns Optional.of(claimedWorkload)
+
+    assertThrows<InvalidStatusTransitionException> {
+      workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
+    }
+
+    verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
+    verify(exactly = 0) { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) }
+  }
+
+  @Test
+  fun `heartbeat a workload throws when workload is in LAUNCHED state`() {
+    val launchedWorkload = defaultWorkload.copy(status = WorkloadStatus.LAUNCHED)
+    every { workloadRepository.heartbeat(defaultWorkloadId, any()) } returns 0
+    every { workloadRepository.findById(defaultWorkloadId) } returns Optional.of(launchedWorkload)
+
+    assertThrows<InvalidStatusTransitionException> {
+      workloadService.heartbeatWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
     }
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
@@ -162,7 +189,7 @@ class WorkloadServiceTest {
     every { workloadRepository.launch(defaultWorkloadId, any()) } returns null
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.empty()
     assertThrows<NotFoundException> {
-      workloadService.launchWorkload(defaultWorkloadId, OffsetDateTime.now())
+      workloadService.launchWorkload(defaultWorkloadId, OffsetDateTime.now(), null)
     }
   }
 
@@ -172,7 +199,7 @@ class WorkloadServiceTest {
     every { workloadRepository.launch(defaultWorkloadId, any()) } returns launchedWorkload
     every { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) } returns Unit
 
-    workloadService.launchWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5))
+    workloadService.launchWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
     verify(exactly = 0) { workloadQueueRepository.ackWorkloadQueueItem(any()) }
@@ -185,7 +212,7 @@ class WorkloadServiceTest {
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.of(failedWorkload)
 
     assertThrows<InvalidStatusTransitionException> {
-      workloadService.launchWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5))
+      workloadService.launchWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
     }
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
@@ -197,7 +224,7 @@ class WorkloadServiceTest {
     every { workloadRepository.running(defaultWorkloadId, any()) } returns null
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.empty()
     assertThrows<NotFoundException> {
-      workloadService.runningWorkload(defaultWorkloadId, OffsetDateTime.now())
+      workloadService.runningWorkload(defaultWorkloadId, OffsetDateTime.now(), null)
     }
   }
 
@@ -207,7 +234,7 @@ class WorkloadServiceTest {
     every { workloadRepository.running(defaultWorkloadId, any()) } returns launchedWorkload
     every { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) } returns Unit
 
-    workloadService.runningWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5))
+    workloadService.runningWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
     verify(exactly = 0) { workloadQueueRepository.ackWorkloadQueueItem(any()) }
@@ -220,7 +247,7 @@ class WorkloadServiceTest {
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.of(failedWorkload)
 
     assertThrows<InvalidStatusTransitionException> {
-      workloadService.runningWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5))
+      workloadService.runningWorkload(defaultWorkloadId, OffsetDateTime.now().plusMinutes(5), null)
     }
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
@@ -232,7 +259,7 @@ class WorkloadServiceTest {
     every { workloadRepository.succeed(defaultWorkloadId) } returns null
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.empty()
     assertThrows<NotFoundException> {
-      workloadService.succeedWorkload(defaultWorkloadId)
+      workloadService.succeedWorkload(defaultWorkloadId, null)
     }
   }
 
@@ -242,7 +269,7 @@ class WorkloadServiceTest {
     every { workloadRepository.succeed(defaultWorkloadId) } returns failedWorkload
     every { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) } returns Unit
 
-    workloadService.succeedWorkload(defaultWorkloadId)
+    workloadService.succeedWorkload(defaultWorkloadId, null)
 
     verify { signalSender.sendSignal(failedWorkload.type, signalInput) }
     verify { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) }
@@ -255,11 +282,59 @@ class WorkloadServiceTest {
     every { workloadRepository.findById(defaultWorkloadId) } returns Optional.of(failedWorkload)
 
     assertThrows<InvalidStatusTransitionException> {
-      workloadService.succeedWorkload(workloadId = defaultWorkloadId)
+      workloadService.succeedWorkload(workloadId = defaultWorkloadId, null)
     }
 
     verify(exactly = 0) { signalSender.sendSignal(any(), any()) }
     verify(exactly = 0) { workloadQueueRepository.ackWorkloadQueueItem(defaultWorkloadId) }
+  }
+
+  @Test
+  fun `createWorkload populates labels JSONB field`() {
+    val workloadId = "test-workload-${UUID.randomUUID()}"
+    val labels =
+      listOf(
+        WorkloadLabel(key = "job_id", value = "123", workload = null),
+        WorkloadLabel(key = "attempt_id", value = "1", workload = null),
+        WorkloadLabel(key = "connection_id", value = "conn-456", workload = null),
+      )
+    val input = "test-input"
+    val logPath = "/test/log"
+    val mutexKey = "test-mutex"
+    val autoId = UUID.randomUUID()
+
+    every { workloadRepository.existsById(workloadId) } returns false
+    every { workloadRepository.save(any()) } answers { firstArg() }
+    every { workloadRepository.searchByMutexKeyAndStatusInList(any(), any()) } returns emptyList()
+
+    workloadService.createWorkload(
+      workloadId = workloadId,
+      labels = labels,
+      input = input,
+      workspaceId = workspaceId,
+      organizationId = organizationId,
+      logPath = logPath,
+      mutexKey = mutexKey,
+      type = ConfigWorkloadType.SYNC,
+      autoId = autoId,
+      deadline = null,
+      signalInput = null,
+      dataplaneGroup = null,
+      priority = null,
+    )
+
+    verify {
+      workloadRepository.save(
+        match { workload ->
+          workload.labels ==
+            mapOf(
+              "job_id" to "123",
+              "attempt_id" to "1",
+              "connection_id" to "conn-456",
+            )
+        },
+      )
+    }
   }
 
   companion object Fixtures {
@@ -279,7 +354,6 @@ class WorkloadServiceTest {
         mutexKey = "mutex",
         signalInput = signalInput,
         type = WorkloadType.SYNC,
-        workloadLabels = null,
       )
   }
 }

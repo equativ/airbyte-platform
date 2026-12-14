@@ -1,61 +1,66 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ConnectionScheduleData
-import io.airbyte.api.model.generated.ConnectionScheduleDataBasicSchedule
-import io.airbyte.api.model.generated.ConnectionScheduleDataCron
-import io.airbyte.api.model.generated.ConnectionScheduleType
+import io.airbyte.api.problems.throwable.generated.BasicScheduleValidationUnderOneHourNotAllowedProblem
 import io.airbyte.api.problems.throwable.generated.CronValidationInvalidExpressionProblem
 import io.airbyte.api.problems.throwable.generated.CronValidationInvalidTimezoneProblem
-import io.airbyte.api.problems.throwable.generated.CronValidationMissingComponentProblem
 import io.airbyte.api.problems.throwable.generated.CronValidationMissingCronProblem
+import io.airbyte.api.server.generated.models.ConnectionScheduleData
+import io.airbyte.api.server.generated.models.ConnectionScheduleDataBasicSchedule
+import io.airbyte.api.server.generated.models.ConnectionScheduleDataCron
+import io.airbyte.api.server.generated.models.ConnectionScheduleType
 import io.airbyte.commons.entitlements.EntitlementService
 import io.airbyte.commons.entitlements.models.EntitlementResult
-import io.airbyte.commons.entitlements.models.PlatformSubOneHourSyncFrequency
+import io.airbyte.commons.entitlements.models.FasterSyncFrequencyEntitlement
+import io.airbyte.commons.entitlements.models.FifteenMinuteSyncFrequencyEntitlement
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.handlers.helpers.CatalogConverter
 import io.airbyte.commons.server.handlers.helpers.ConnectionScheduleHelper
-import io.airbyte.commons.server.helpers.CronExpressionHelper
 import io.airbyte.config.BasicSchedule
 import io.airbyte.config.Schedule
 import io.airbyte.config.StandardSync
+import io.airbyte.config.helpers.CronExpressionHelper
 import io.airbyte.config.helpers.FieldGenerator
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
+import io.airbyte.domain.models.OrganizationId
 import io.airbyte.featureflag.FeatureFlagClient
+import io.airbyte.featureflag.SubOneHourSyncSchedules
 import io.airbyte.featureflag.TestClient
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.validation.json.JsonValidationException
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.mockito.Mockito
-import org.mockito.kotlin.anyOrNull
+import java.time.Duration
 import java.util.UUID
 
 internal class ConnectionSchedulerHelperTest {
   private var connectionScheduleHelper: ConnectionScheduleHelper? = null
   private val apiPojoConverters = ApiPojoConverters(CatalogConverter(FieldGenerator(), mutableListOf()))
   private val cronExpressionHelper = CronExpressionHelper()
-  val entitlementService: EntitlementService = Mockito.mock(EntitlementService::class.java)
+  val entitlementService: EntitlementService = mockk<EntitlementService>()
+  private val featureFlagClient: FeatureFlagClient = mockk<TestClient>()
 
   @BeforeEach
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class)
   fun setup() {
-    val workspaceHelper = Mockito.mock(WorkspaceHelper::class.java)
-    Mockito.`when`(workspaceHelper.getWorkspaceForSourceId(anyOrNull())).thenReturn(WORKSPACE_ID)
-    Mockito.`when`(workspaceHelper.getOrganizationForWorkspace(WORKSPACE_ID)).thenReturn(ORGANIZATION_ID)
-    val featureFlagClient: FeatureFlagClient = Mockito.mock(TestClient::class.java)
+    val workspaceHelper = mockk<WorkspaceHelper>()
+    every { workspaceHelper.getWorkspaceForSourceId(any()) } returns WORKSPACE_ID
+    every { workspaceHelper.getWorkspaceForConnectionId(any()) } returns WORKSPACE_ID
+    every { workspaceHelper.getOrganizationForWorkspace(WORKSPACE_ID) } returns ORGANIZATION_ID
+    every { featureFlagClient.boolVariation(any(), any()) } returns false
+    every { entitlementService.checkEntitlement(any(), any()) } returns EntitlementResult("unknown-feature", false, null)
     connectionScheduleHelper =
       ConnectionScheduleHelper(apiPojoConverters, cronExpressionHelper, featureFlagClient, entitlementService, workspaceHelper)
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class)
   fun testPopulateSyncScheduleFromManualType() {
     val actual = StandardSync()
     connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
@@ -70,58 +75,56 @@ internal class ConnectionSchedulerHelperTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class)
   fun testPopulateSyncScheduleFromBasicType() {
     val actual = StandardSync()
     connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
       actual,
       ConnectionScheduleType.BASIC,
-      ConnectionScheduleData()
-        .basicSchedule(
-          ConnectionScheduleDataBasicSchedule()
-            .timeUnit(ConnectionScheduleDataBasicSchedule.TimeUnitEnum.HOURS)
-            .units(1L),
-        ),
+      ConnectionScheduleData(
+        basicSchedule =
+          ConnectionScheduleDataBasicSchedule(
+            timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.HOURS,
+            units = 1L,
+          ),
+      ),
     )
     Assertions.assertFalse(actual.getManual())
     Assertions.assertEquals(StandardSync.ScheduleType.BASIC_SCHEDULE, actual.getScheduleType())
-    Assertions.assertEquals(BasicSchedule.TimeUnit.HOURS, actual.getScheduleData().getBasicSchedule().getTimeUnit())
-    Assertions.assertEquals(1L, actual.getScheduleData().getBasicSchedule().getUnits())
+    Assertions.assertEquals(BasicSchedule.TimeUnit.HOURS, actual.getScheduleData().basicSchedule.timeUnit)
+    Assertions.assertEquals(1L, actual.getScheduleData().basicSchedule.units)
     // We expect the old format to be dual-written.
-    Assertions.assertEquals(Schedule.TimeUnit.HOURS, actual.getSchedule().getTimeUnit())
-    Assertions.assertEquals(1L, actual.getSchedule().getUnits())
+    Assertions.assertEquals(Schedule.TimeUnit.HOURS, actual.getSchedule().timeUnit)
+    Assertions.assertEquals(1L, actual.getSchedule().units)
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class)
   fun testPopulateSyncScheduleFromCron() {
-    Mockito
-      .`when`(entitlementService.checkEntitlement(anyOrNull(), anyOrNull()))
-      .thenReturn(EntitlementResult(PlatformSubOneHourSyncFrequency.featureId, true, null))
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FasterSyncFrequencyEntitlement) } returns
+      EntitlementResult(FasterSyncFrequencyEntitlement.featureId, true, null)
 
     val actual = StandardSync().withSourceId(UUID.randomUUID())
     connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
       actual,
       ConnectionScheduleType.CRON,
-      ConnectionScheduleData()
-        .cron(
-          ConnectionScheduleDataCron()
-            .cronTimeZone(EXPECTED_CRON_TIMEZONE)
-            .cronExpression(EXPECTED_CRON_EXPRESSION),
-        ),
+      ConnectionScheduleData(
+        cron =
+          ConnectionScheduleDataCron(
+            cronTimeZone = EXPECTED_CRON_TIMEZONE,
+            cronExpression = EXPECTED_CRON_EXPRESSION,
+          ),
+      ),
     )
     Assertions.assertEquals(StandardSync.ScheduleType.CRON, actual.getScheduleType())
-    Assertions.assertEquals(EXPECTED_CRON_TIMEZONE, actual.getScheduleData().getCron().getCronTimeZone())
-    Assertions.assertEquals(EXPECTED_CRON_EXPRESSION, actual.getScheduleData().getCron().getCronExpression())
+    Assertions.assertEquals(EXPECTED_CRON_TIMEZONE, actual.getScheduleData().cron.cronTimeZone)
+    Assertions.assertEquals(EXPECTED_CRON_EXPRESSION, actual.getScheduleData().cron.cronExpression)
     Assertions.assertNull(actual.getSchedule())
   }
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
   fun testScheduleValidation(hasEntitlement: Boolean) {
-    Mockito
-      .`when`(entitlementService.checkEntitlement(anyOrNull(), anyOrNull()))
-      .thenReturn(EntitlementResult(PlatformSubOneHourSyncFrequency.featureId, hasEntitlement, null))
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FasterSyncFrequencyEntitlement) } returns
+      EntitlementResult(FasterSyncFrequencyEntitlement.featureId, hasEntitlement, null)
 
     val actual = StandardSync().withSourceId(UUID.randomUUID())
     Assertions.assertThrows(JsonValidationException::class.java) {
@@ -150,23 +153,14 @@ internal class ConnectionSchedulerHelperTest {
       )
     }
     Assertions.assertThrows(
-      CronValidationMissingComponentProblem::class.java,
-    ) {
-      connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
-        actual,
-        ConnectionScheduleType.CRON,
-        ConnectionScheduleData()
-          .cron(ConnectionScheduleDataCron()),
-      )
-    }
-    Assertions.assertThrows(
       CronValidationInvalidTimezoneProblem::class.java,
     ) {
       connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
         actual,
         ConnectionScheduleType.CRON,
-        ConnectionScheduleData()
-          .cron(ConnectionScheduleDataCron().cronExpression(EXPECTED_CRON_EXPRESSION).cronTimeZone("Etc/foo")),
+        ConnectionScheduleData(
+          cron = ConnectionScheduleDataCron(cronExpression = EXPECTED_CRON_EXPRESSION, cronTimeZone = "Etc/foo"),
+        ),
       )
     }
     Assertions.assertThrows(
@@ -175,14 +169,14 @@ internal class ConnectionSchedulerHelperTest {
       connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
         actual,
         ConnectionScheduleType.CRON,
-        ConnectionScheduleData()
-          .cron(ConnectionScheduleDataCron().cronExpression("bad cron").cronTimeZone(EXPECTED_CRON_TIMEZONE)),
+        ConnectionScheduleData(
+          cron = ConnectionScheduleDataCron(cronExpression = "bad cron", cronTimeZone = EXPECTED_CRON_TIMEZONE),
+        ),
       )
     }
   }
 
   @Test
-  @Throws(ConfigNotFoundException::class)
   fun testAvailableCronTimeZonesStayTheSame() {
         /*
          * NOTE: this test exists to make sure that the server stays in sync with the frontend. The list of
@@ -191,7 +185,7 @@ internal class ConnectionSchedulerHelperTest {
          * file must be updated with the new timezones.
          */
     val timezoneStrings =
-      arrayOf<String?>(
+      arrayOf<String>(
         "Africa/Abidjan",
         "Africa/Accra",
         "Africa/Addis_Ababa",
@@ -754,13 +748,12 @@ internal class ConnectionSchedulerHelperTest {
       try {
         val actual = StandardSync().withSourceId(UUID.randomUUID())
 
-        Mockito
-          .`when`(
-            entitlementService.checkEntitlement(
-              anyOrNull(),
-              anyOrNull(),
-            ),
-          ).thenReturn(EntitlementResult(PlatformSubOneHourSyncFrequency.featureId, true, null))
+        every {
+          entitlementService.checkEntitlement(
+            TEST_ORG_ID,
+            FasterSyncFrequencyEntitlement,
+          )
+        } returns EntitlementResult(FasterSyncFrequencyEntitlement.featureId, true, null)
 
         // NOTE: this method call is the one that parses the given timezone string
         // and will throw an exception if it isn't supported. This method is called
@@ -768,16 +761,17 @@ internal class ConnectionSchedulerHelperTest {
         connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
           actual,
           ConnectionScheduleType.CRON,
-          ConnectionScheduleData()
-            .cron(
-              ConnectionScheduleDataCron()
-                .cronTimeZone(expectedTimezone)
-                .cronExpression(EXPECTED_CRON_EXPRESSION),
-            ),
+          ConnectionScheduleData(
+            cron =
+              ConnectionScheduleDataCron(
+                cronTimeZone = expectedTimezone,
+                cronExpression = EXPECTED_CRON_EXPRESSION,
+              ),
+          ),
         )
         Assertions.assertEquals(StandardSync.ScheduleType.CRON, actual.getScheduleType())
-        Assertions.assertEquals(expectedTimezone, actual.getScheduleData().getCron().getCronTimeZone())
-        Assertions.assertEquals(EXPECTED_CRON_EXPRESSION, actual.getScheduleData().getCron().getCronExpression())
+        Assertions.assertEquals(expectedTimezone, actual.getScheduleData().cron.cronTimeZone)
+        Assertions.assertEquals(EXPECTED_CRON_EXPRESSION, actual.getScheduleData().cron.cronExpression)
       } catch (e: IllegalArgumentException) {
         throw RuntimeException(
           "One of the timezones is not supported - update oss/airbyte-webapp/src/components/connection/ConnectionForm/availableCronTimeZones.json!",
@@ -790,10 +784,211 @@ internal class ConnectionSchedulerHelperTest {
     }
   }
 
+  @Test
+  fun testBasicScheduleSubHourWithEntitlement() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FasterSyncFrequencyEntitlement) } returns
+      EntitlementResult(FasterSyncFrequencyEntitlement.featureId, true, null)
+
+    val actual = StandardSync().withSourceId(UUID.randomUUID())
+    connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+      actual,
+      ConnectionScheduleType.BASIC,
+      ConnectionScheduleData(
+        basicSchedule =
+          ConnectionScheduleDataBasicSchedule(
+            timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.MINUTES,
+            units = 30L,
+          ),
+      ),
+    )
+    Assertions.assertFalse(actual.getManual())
+    Assertions.assertEquals(StandardSync.ScheduleType.BASIC_SCHEDULE, actual.getScheduleType())
+    Assertions.assertEquals(BasicSchedule.TimeUnit.MINUTES, actual.getScheduleData().basicSchedule.timeUnit)
+    Assertions.assertEquals(30L, actual.getScheduleData().basicSchedule.units)
+  }
+
+  @Test
+  fun testBasicScheduleSubHourWithoutEntitlement() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FasterSyncFrequencyEntitlement) } returns
+      EntitlementResult(FasterSyncFrequencyEntitlement.featureId, false, null)
+
+    val actual = StandardSync().withSourceId(UUID.randomUUID())
+    Assertions.assertThrows(BasicScheduleValidationUnderOneHourNotAllowedProblem::class.java) {
+      connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+        actual,
+        ConnectionScheduleType.BASIC,
+        ConnectionScheduleData(
+          basicSchedule =
+            ConnectionScheduleDataBasicSchedule(
+              timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.MINUTES,
+              units = 30L,
+            ),
+        ),
+      )
+    }
+  }
+
+  @Test
+  fun testBasicScheduleOneHourOrMoreWithoutEntitlement() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FasterSyncFrequencyEntitlement) } returns
+      EntitlementResult(FasterSyncFrequencyEntitlement.featureId, false, null)
+
+    // Test 60 minutes (exactly 1 hour) - should work without entitlement
+    val actual1 = StandardSync().withSourceId(UUID.randomUUID())
+    connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+      actual1,
+      ConnectionScheduleType.BASIC,
+      ConnectionScheduleData(
+        basicSchedule =
+          ConnectionScheduleDataBasicSchedule(
+            timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.MINUTES,
+            units = 60L,
+          ),
+      ),
+    )
+    Assertions.assertEquals(StandardSync.ScheduleType.BASIC_SCHEDULE, actual1.getScheduleType())
+
+    // Test 1 hour - should work without entitlement
+    val actual2 = StandardSync().withSourceId(UUID.randomUUID())
+    connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+      actual2,
+      ConnectionScheduleType.BASIC,
+      ConnectionScheduleData(
+        basicSchedule =
+          ConnectionScheduleDataBasicSchedule(
+            timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.HOURS,
+            units = 1L,
+          ),
+      ),
+    )
+    Assertions.assertEquals(StandardSync.ScheduleType.BASIC_SCHEDULE, actual2.getScheduleType())
+
+    // Test 24 hours - should work without entitlement
+    val actual3 = StandardSync().withSourceId(UUID.randomUUID())
+    connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+      actual3,
+      ConnectionScheduleType.BASIC,
+      ConnectionScheduleData(
+        basicSchedule =
+          ConnectionScheduleDataBasicSchedule(
+            timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.HOURS,
+            units = 24L,
+          ),
+      ),
+    )
+    Assertions.assertEquals(StandardSync.ScheduleType.BASIC_SCHEDULE, actual3.getScheduleType())
+  }
+
+  @Test
+  fun testBasicScheduleSubHourWithFifteenMinuteEntitlement() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FifteenMinuteSyncFrequencyEntitlement) } returns
+      EntitlementResult(FifteenMinuteSyncFrequencyEntitlement.featureId, true, null)
+
+    val actual = StandardSync().withSourceId(UUID.randomUUID())
+    connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+      actual,
+      ConnectionScheduleType.BASIC,
+      ConnectionScheduleData(
+        basicSchedule =
+          ConnectionScheduleDataBasicSchedule(
+            timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.MINUTES,
+            units = 15L,
+          ),
+      ),
+    )
+
+    Assertions.assertEquals(StandardSync.ScheduleType.BASIC_SCHEDULE, actual.getScheduleType())
+  }
+
+  @Test
+  fun testBasicScheduleBelowFifteenMinutesWithFifteenMinuteEntitlement() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FifteenMinuteSyncFrequencyEntitlement) } returns
+      EntitlementResult(FifteenMinuteSyncFrequencyEntitlement.featureId, true, null)
+
+    val actual = StandardSync().withSourceId(UUID.randomUUID())
+    Assertions.assertThrows(BasicScheduleValidationUnderOneHourNotAllowedProblem::class.java) {
+      connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+        actual,
+        ConnectionScheduleType.BASIC,
+        ConnectionScheduleData(
+          basicSchedule =
+            ConnectionScheduleDataBasicSchedule(
+              timeUnit = ConnectionScheduleDataBasicSchedule.TimeUnit.MINUTES,
+              units = 10L,
+            ),
+        ),
+      )
+    }
+  }
+
+  @Test
+  fun testCronScheduleBelowFifteenMinutesWithFifteenMinuteEntitlementFails() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FifteenMinuteSyncFrequencyEntitlement) } returns
+      EntitlementResult(FifteenMinuteSyncFrequencyEntitlement.featureId, true, null)
+
+    val actual = StandardSync().withSourceId(UUID.randomUUID())
+    Assertions.assertThrows(io.airbyte.api.problems.throwable.generated.CronValidationUnderOneHourNotAllowedProblem::class.java) {
+      connectionScheduleHelper!!.populateSyncFromScheduleTypeAndData(
+        actual,
+        ConnectionScheduleType.CRON,
+        ConnectionScheduleData(
+          cron = ConnectionScheduleDataCron(cronTimeZone = EXPECTED_CRON_TIMEZONE, cronExpression = "0 */10 * * * ?"),
+        ),
+      )
+    }
+  }
+
+  @Test
+  fun `manual syncs wait an hour without a sub-hour entitlement`() {
+    assertEquals(Duration.ofHours(1), connectionScheduleHelper!!.minimumManualSyncInterval(UUID.randomUUID()))
+  }
+
+  @Test
+  fun `manual syncs wait fifteen minutes with the fifteen-minute entitlement`() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FifteenMinuteSyncFrequencyEntitlement) } returns
+      EntitlementResult(FifteenMinuteSyncFrequencyEntitlement.featureId, true, null)
+
+    assertEquals(Duration.ofMinutes(15), connectionScheduleHelper!!.minimumManualSyncInterval(UUID.randomUUID()))
+  }
+
+  @Test
+  fun `manual syncs do not wait with the faster sync frequency entitlement`() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FasterSyncFrequencyEntitlement) } returns
+      EntitlementResult(FasterSyncFrequencyEntitlement.featureId, true, null)
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FifteenMinuteSyncFrequencyEntitlement) } returns
+      EntitlementResult(FifteenMinuteSyncFrequencyEntitlement.featureId, true, null)
+
+    assertEquals(Duration.ZERO, connectionScheduleHelper!!.minimumManualSyncInterval(UUID.randomUUID()))
+  }
+
+  @Test
+  fun `manual syncs do not wait when the faster sync entitlement check fails`() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FasterSyncFrequencyEntitlement) } returns
+      EntitlementResult(FasterSyncFrequencyEntitlement.featureId, false, "Stigg unavailable", isEntitlementCheckSuccessful = false)
+
+    assertEquals(Duration.ZERO, connectionScheduleHelper!!.minimumManualSyncInterval(UUID.randomUUID()))
+  }
+
+  @Test
+  fun `manual syncs do not wait when the fifteen-minute entitlement check fails`() {
+    every { entitlementService.checkEntitlement(TEST_ORG_ID, FifteenMinuteSyncFrequencyEntitlement) } returns
+      EntitlementResult(FifteenMinuteSyncFrequencyEntitlement.featureId, false, "Stigg unavailable", isEntitlementCheckSuccessful = false)
+
+    assertEquals(Duration.ZERO, connectionScheduleHelper!!.minimumManualSyncInterval(UUID.randomUUID()))
+  }
+
+  @Test
+  fun `manual syncs do not wait when sub-hour schedules are allowed by flag`() {
+    every { featureFlagClient.boolVariation(SubOneHourSyncSchedules, any()) } returns true
+
+    assertEquals(Duration.ZERO, connectionScheduleHelper!!.minimumManualSyncInterval(UUID.randomUUID()))
+  }
+
   companion object {
     private const val EXPECTED_CRON_TIMEZONE = "UTC"
     private const val EXPECTED_CRON_EXPRESSION = "0 0 12 * * ?"
     private val WORKSPACE_ID: UUID = UUID.randomUUID()
     private val ORGANIZATION_ID: UUID = UUID.randomUUID()
+    private val TEST_ORG_ID = OrganizationId(ORGANIZATION_ID)
   }
 }

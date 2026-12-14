@@ -1,0 +1,23 @@
+@use "scss/variables";
+@use "scss/mixins";
+@use "scss/colors";
+
+.rightPanel {
+  @include mixins.left-shadow;
+
+  background-color: colors.$foreground;
+  border-top-left-radius: variables.$border-radius-lg;
+  border-bottom-left-radius: variables.$border-radius-lg;
+}
+
+.leftPanel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.leftPanelContent {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}

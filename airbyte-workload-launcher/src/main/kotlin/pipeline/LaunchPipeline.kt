@@ -1,22 +1,25 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pipeline
 
-import datadog.trace.api.Trace
+import io.airbyte.metrics.MetricClient
+import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.workload.launcher.metrics.MeterFilterFactory.Companion.LAUNCH_PIPELINE_OPERATION_NAME
 import io.airbyte.workload.launcher.pipeline.consumer.LauncherInput
 import io.airbyte.workload.launcher.pipeline.handlers.FailureHandler
 import io.airbyte.workload.launcher.pipeline.handlers.SuccessHandler
 import io.airbyte.workload.launcher.pipeline.stages.model.LaunchStage
 import io.airbyte.workload.launcher.pipeline.stages.model.LaunchStageIO
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.core.scheduler.Schedulers
 import reactor.kotlin.core.publisher.toMono
+import java.util.concurrent.atomic.AtomicInteger
 
 @Singleton
 class LaunchPipeline(
@@ -26,12 +29,23 @@ class LaunchPipeline(
   @Named("check") private val check: LaunchStage,
   @Named("mutex") private val mutex: LaunchStage,
   @Named("architecture") private val architecture: LaunchStage,
-  @Named("launch") private val launch: LaunchStage,
+  @Named("dispatch") private val dispatch: LaunchStage,
   private val successHandler: SuccessHandler,
   private val failureHandler: FailureHandler,
   private val ingressAdapter: PipelineIngressAdapter,
+  private val metricClient: MetricClient,
 ) {
-  @Trace(operationName = LAUNCH_PIPELINE_OPERATION_NAME)
+  private val activeLaunches = AtomicInteger(0)
+
+  init {
+    metricClient.gauge(
+      metric = OssMetricsRegistry.WORKLOAD_LAUNCHER_ACTIVE_LAUNCH,
+      stateObject = activeLaunches,
+      function = { it.get().toDouble() },
+    )
+  }
+
+  @WithSpan(LAUNCH_PIPELINE_OPERATION_NAME)
   fun accept(input: LauncherInput) {
     val disposable =
       buildPipeline(input)
@@ -46,18 +60,29 @@ class LaunchPipeline(
    */
   fun buildPipeline(input: LauncherInput): Mono<LaunchStageIO> {
     val io = ingressAdapter.apply(input)
+    var wasClaimed = false
 
     return io
       .toMono()
       .flatMap(build)
       .flatMap(claim)
-      .flatMap(loadShed)
+      .doOnNext { stageIO ->
+        if (!stageIO.skip) {
+          activeLaunches.incrementAndGet()
+          wasClaimed = true
+        }
+      }.flatMap(loadShed)
       .flatMap(check)
       .flatMap(mutex)
       .flatMap(architecture)
-      .flatMap(launch)
+      .flatMap(dispatch)
       .onErrorResume { e -> failureHandler.accept(e, io) }
       .doOnNext(successHandler::accept)
+      .doFinally {
+        if (wasClaimed) {
+          activeLaunches.decrementAndGet()
+        }
+      }
   }
 
   /*
@@ -72,7 +97,7 @@ class LaunchPipeline(
       .flatMap(check)
       .flatMap(mutex)
       .flatMap(architecture)
-      .flatMap(launch)
+      .flatMap(dispatch)
       .onErrorContinue(failureHandler::accept)
       .doOnNext(successHandler::accept)
 }

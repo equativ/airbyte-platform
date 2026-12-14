@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence.versionoverrides
@@ -22,16 +22,16 @@ import io.airbyte.data.services.ScopedConfigurationService
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.data.services.shared.ConnectorVersionKey
 import io.airbyte.protocol.models.v0.ConnectorSpecification
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.Called
+import io.mockk.confirmVerified
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.mockito.Mockito
-import java.io.IOException
-import java.util.Map
 import java.util.Optional
 import java.util.UUID
 
@@ -42,62 +42,53 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
   private lateinit var overrideProvider: ConfigurationDefinitionVersionOverrideProvider
 
   @BeforeEach
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun setup() {
-    mWorkspaceService = Mockito.mock(WorkspaceService::class.java)
-    mActorDefinitionService = Mockito.mock(ActorDefinitionService::class.java)
-    mScopedConfigurationService = Mockito.mock(ScopedConfigurationService::class.java)
+    mWorkspaceService = mockk<WorkspaceService>()
+    mActorDefinitionService = mockk<ActorDefinitionService>()
+    mScopedConfigurationService = mockk<ScopedConfigurationService>()
     overrideProvider =
       ConfigurationDefinitionVersionOverrideProvider(mWorkspaceService, mActorDefinitionService, mScopedConfigurationService)
 
-    Mockito
-      .`when`(mWorkspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true))
-      .thenReturn(StandardWorkspace().withOrganizationId(ORGANIZATION_ID))
+    every { mWorkspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns StandardWorkspace().withOrganizationId(ORGANIZATION_ID)
   }
 
   @Test
   fun testGetVersionNoOverride() {
-    Mockito
-      .`when`(
-        mScopedConfigurationService.getScopedConfiguration(
-          ConnectorVersionKey,
-          ConfigResourceType.ACTOR_DEFINITION,
-          ACTOR_DEFINITION_ID,
-          Map.of<ConfigScopeType, UUID>(
-            ConfigScopeType.ORGANIZATION,
-            ORGANIZATION_ID,
-            ConfigScopeType.WORKSPACE,
-            WORKSPACE_ID,
-            ConfigScopeType.ACTOR,
-            ACTOR_ID,
-          ),
+    every {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+          ConfigScopeType.ACTOR to ACTOR_ID,
         ),
-      ).thenReturn(Optional.empty())
+      )
+    } returns Optional.empty()
 
     val optResult: Optional<ActorDefinitionVersionWithOverrideStatus> =
       overrideProvider.getOverride(ACTOR_DEFINITION_ID, WORKSPACE_ID, ACTOR_ID)
-    Assertions.assertTrue(optResult.isEmpty())
+    Assertions.assertTrue(optResult.isEmpty)
 
-    Mockito.verify(mScopedConfigurationService).getScopedConfiguration(
-      ConnectorVersionKey,
-      ConfigResourceType.ACTOR_DEFINITION,
-      ACTOR_DEFINITION_ID,
-      Map.of<ConfigScopeType, UUID>(
-        ConfigScopeType.ORGANIZATION,
-        ORGANIZATION_ID,
-        ConfigScopeType.WORKSPACE,
-        WORKSPACE_ID,
-        ConfigScopeType.ACTOR,
-        ACTOR_ID,
-      ),
-    )
+    verify {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+          ConfigScopeType.ACTOR to ACTOR_ID,
+        ),
+      )
+    }
 
-    Mockito.verifyNoInteractions(mActorDefinitionService)
+    verify { mActorDefinitionService wasNot Called }
   }
 
   @ParameterizedTest
   @ValueSource(strings = ["user", "breaking_change"])
-  @Throws(ConfigNotFoundException::class, IOException::class)
   fun testGetVersionWithOverride(originTypeStr: String) {
     val versionId = UUID.randomUUID()
     val versionConfig =
@@ -110,55 +101,49 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withValue(versionId.toString())
         .withOriginType(ConfigOriginType.fromValue(originTypeStr))
 
-    Mockito
-      .`when`(
-        mScopedConfigurationService.getScopedConfiguration(
-          ConnectorVersionKey,
-          ConfigResourceType.ACTOR_DEFINITION,
-          ACTOR_DEFINITION_ID,
-          Map.of<ConfigScopeType, UUID>(
-            ConfigScopeType.ORGANIZATION,
-            ORGANIZATION_ID,
-            ConfigScopeType.WORKSPACE,
-            WORKSPACE_ID,
-            ConfigScopeType.ACTOR,
-            ACTOR_ID,
-          ),
+    every {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+          ConfigScopeType.ACTOR to ACTOR_ID,
         ),
-      ).thenReturn(Optional.of(versionConfig))
+      )
+    } returns Optional.of(versionConfig)
 
-    Mockito.`when`(mActorDefinitionService.getActorDefinitionVersion(versionId)).thenReturn(OVERRIDE_VERSION)
+    every { mActorDefinitionService.getActorDefinitionVersion(versionId) } returns OVERRIDE_VERSION
 
     val optResult: Optional<ActorDefinitionVersionWithOverrideStatus> =
       overrideProvider.getOverride(ACTOR_DEFINITION_ID, WORKSPACE_ID, ACTOR_ID)
 
-    Assertions.assertTrue(optResult.isPresent())
+    Assertions.assertTrue(optResult.isPresent)
     Assertions.assertEquals(OVERRIDE_VERSION, optResult.get().actorDefinitionVersion)
 
     val expectedOverrideStatus = originTypeStr == "user"
     Assertions.assertEquals(expectedOverrideStatus, optResult.get().isOverrideApplied)
 
-    Mockito.verify(mScopedConfigurationService).getScopedConfiguration(
-      ConnectorVersionKey,
-      ConfigResourceType.ACTOR_DEFINITION,
-      ACTOR_DEFINITION_ID,
-      Map.of<ConfigScopeType, UUID>(
-        ConfigScopeType.ORGANIZATION,
-        ORGANIZATION_ID,
-        ConfigScopeType.WORKSPACE,
-        WORKSPACE_ID,
-        ConfigScopeType.ACTOR,
-        ACTOR_ID,
-      ),
-    )
-    Mockito.verify(mActorDefinitionService).getActorDefinitionVersion(versionId)
+    verify {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+          ConfigScopeType.ACTOR to ACTOR_ID,
+        ),
+      )
+    }
+    verify { mActorDefinitionService.getActorDefinitionVersion(versionId) }
 
-    Mockito.verifyNoMoreInteractions(mScopedConfigurationService, mActorDefinitionService)
+    confirmVerified(mScopedConfigurationService, mActorDefinitionService)
   }
 
   @ParameterizedTest
   @ValueSource(strings = ["user", "breaking_change"])
-  @Throws(ConfigNotFoundException::class, IOException::class)
   fun testGetVersionWithOverrideNoActor(originTypeStr: String) {
     val versionId = UUID.randomUUID()
     val versionConfig =
@@ -171,50 +156,46 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withValue(versionId.toString())
         .withOriginType(ConfigOriginType.fromValue(originTypeStr))
 
-    Mockito
-      .`when`(
-        mScopedConfigurationService.getScopedConfiguration(
-          ConnectorVersionKey,
-          ConfigResourceType.ACTOR_DEFINITION,
-          ACTOR_DEFINITION_ID,
-          Map.of<ConfigScopeType, UUID>(
-            ConfigScopeType.ORGANIZATION,
-            ORGANIZATION_ID,
-            ConfigScopeType.WORKSPACE,
-            WORKSPACE_ID,
-          ),
+    every {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
         ),
-      ).thenReturn(Optional.of(versionConfig))
+      )
+    } returns Optional.of(versionConfig)
 
-    Mockito.`when`(mActorDefinitionService.getActorDefinitionVersion(versionId)).thenReturn(OVERRIDE_VERSION)
+    every { mActorDefinitionService.getActorDefinitionVersion(versionId) } returns OVERRIDE_VERSION
 
     val optResult: Optional<ActorDefinitionVersionWithOverrideStatus> =
       overrideProvider.getOverride(ACTOR_DEFINITION_ID, WORKSPACE_ID, null)
 
-    Assertions.assertTrue(optResult.isPresent())
+    Assertions.assertTrue(optResult.isPresent)
     Assertions.assertEquals(OVERRIDE_VERSION, optResult.get().actorDefinitionVersion)
 
     val expectedOverrideStatus = originTypeStr == "user"
     Assertions.assertEquals(expectedOverrideStatus, optResult.get().isOverrideApplied)
 
-    Mockito.verify(mScopedConfigurationService).getScopedConfiguration(
-      ConnectorVersionKey,
-      ConfigResourceType.ACTOR_DEFINITION,
-      ACTOR_DEFINITION_ID,
-      Map.of<ConfigScopeType, UUID>(
-        ConfigScopeType.ORGANIZATION,
-        ORGANIZATION_ID,
-        ConfigScopeType.WORKSPACE,
-        WORKSPACE_ID,
-      ),
-    )
-    Mockito.verify(mActorDefinitionService).getActorDefinitionVersion(versionId)
+    verify {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+        ),
+      )
+    }
+    verify { mActorDefinitionService.getActorDefinitionVersion(versionId) }
 
-    Mockito.verifyNoMoreInteractions(mScopedConfigurationService, mActorDefinitionService)
+    confirmVerified(mScopedConfigurationService, mActorDefinitionService)
   }
 
   @Test
-  @Throws(ConfigNotFoundException::class, IOException::class)
   fun testThrowsIfVersionIdDoesNotExist() {
     val versionId = UUID.randomUUID()
     val versionConfig =
@@ -226,55 +207,47 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withResourceId(ACTOR_DEFINITION_ID)
         .withValue(versionId.toString())
 
-    Mockito
-      .`when`(
-        mScopedConfigurationService.getScopedConfiguration(
-          ConnectorVersionKey,
-          ConfigResourceType.ACTOR_DEFINITION,
-          ACTOR_DEFINITION_ID,
-          Map.of<ConfigScopeType, UUID>(
-            ConfigScopeType.ORGANIZATION,
-            ORGANIZATION_ID,
-            ConfigScopeType.WORKSPACE,
-            WORKSPACE_ID,
-            ConfigScopeType.ACTOR,
-            ACTOR_ID,
-          ),
+    every {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+          ConfigScopeType.ACTOR to ACTOR_ID,
         ),
-      ).thenReturn(Optional.of(versionConfig))
+      )
+    } returns Optional.of(versionConfig)
 
-    Mockito
-      .`when`(mActorDefinitionService.getActorDefinitionVersion(versionId))
-      .thenThrow(ConfigNotFoundException(ConfigNotFoundType.ACTOR_DEFINITION_VERSION, versionId))
+    every { mActorDefinitionService.getActorDefinitionVersion(versionId) } throws
+      ConfigNotFoundException(ConfigNotFoundType.ACTOR_DEFINITION_VERSION, versionId)
 
     Assertions.assertThrows(
       RuntimeException::class.java,
-      Executable { overrideProvider.getOverride(ACTOR_DEFINITION_ID, WORKSPACE_ID, ACTOR_ID) },
-    )
+    ) { overrideProvider.getOverride(ACTOR_DEFINITION_ID, WORKSPACE_ID, ACTOR_ID) }
 
-    Mockito.verify(mScopedConfigurationService).getScopedConfiguration(
-      ConnectorVersionKey,
-      ConfigResourceType.ACTOR_DEFINITION,
-      ACTOR_DEFINITION_ID,
-      Map.of<ConfigScopeType, UUID>(
-        ConfigScopeType.ORGANIZATION,
-        ORGANIZATION_ID,
-        ConfigScopeType.WORKSPACE,
-        WORKSPACE_ID,
-        ConfigScopeType.ACTOR,
-        ACTOR_ID,
-      ),
-    )
-    Mockito.verify(mActorDefinitionService).getActorDefinitionVersion(versionId)
+    verify {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+          ConfigScopeType.ACTOR to ACTOR_ID,
+        ),
+      )
+    }
+    verify { mActorDefinitionService.getActorDefinitionVersion(versionId) }
 
-    Mockito.verifyNoMoreInteractions(mScopedConfigurationService, mActorDefinitionService)
+    confirmVerified(mScopedConfigurationService, mActorDefinitionService)
   }
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
-  @Throws(ConfigNotFoundException::class, IOException::class)
   fun testBCPinIntegrityMetricsEmitted(withMismatchedVersions: Boolean?) {
-    val versionId: UUID = OVERRIDE_VERSION.getVersionId()
+    val versionId: UUID = OVERRIDE_VERSION.versionId
     val breakingChangePin =
       ScopedConfiguration()
         .withId(UUID.randomUUID())
@@ -285,29 +258,25 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withValue(versionId.toString())
         .withOriginType(ConfigOriginType.BREAKING_CHANGE)
 
-    Mockito
-      .`when`(
-        mScopedConfigurationService.getScopedConfiguration(
-          ConnectorVersionKey,
-          ConfigResourceType.ACTOR_DEFINITION,
-          ACTOR_DEFINITION_ID,
-          Map.of<ConfigScopeType, UUID>(
-            ConfigScopeType.ORGANIZATION,
-            ORGANIZATION_ID,
-            ConfigScopeType.WORKSPACE,
-            WORKSPACE_ID,
-            ConfigScopeType.ACTOR,
-            ACTOR_ID,
-          ),
+    every {
+      mScopedConfigurationService.getScopedConfiguration(
+        ConnectorVersionKey,
+        ConfigResourceType.ACTOR_DEFINITION,
+        ACTOR_DEFINITION_ID,
+        mapOf(
+          ConfigScopeType.ORGANIZATION to ORGANIZATION_ID,
+          ConfigScopeType.WORKSPACE to WORKSPACE_ID,
+          ConfigScopeType.ACTOR to ACTOR_ID,
         ),
-      ).thenReturn(Optional.of(breakingChangePin))
+      )
+    } returns Optional.of(breakingChangePin)
 
-    Mockito.`when`(mActorDefinitionService.getActorDefinitionVersion(versionId)).thenReturn(OVERRIDE_VERSION)
+    every { mActorDefinitionService.getActorDefinitionVersion(versionId) } returns OVERRIDE_VERSION
 
     val optResult: Optional<ActorDefinitionVersionWithOverrideStatus> =
       overrideProvider.getOverride(ACTOR_DEFINITION_ID, WORKSPACE_ID, ACTOR_ID)
 
-    Assertions.assertTrue(optResult.isPresent())
+    Assertions.assertTrue(optResult.isPresent)
     Assertions.assertEquals(OVERRIDE_VERSION, optResult.get().actorDefinitionVersion)
   }
 
@@ -327,9 +296,8 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withProtocolVersion("0.2.0")
         .withConnectionSpecification(
           jsonNode(
-            Map.of(
-              "key",
-              "value",
+            mapOf(
+              "key" to "value",
             ),
           ),
         )
@@ -338,9 +306,8 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withProtocolVersion("0.2.0")
         .withConnectionSpecification(
           jsonNode(
-            Map.of(
-              "theSpec",
-              "goesHere",
+            mapOf(
+              "theSpec" to "goesHere",
             ),
           ),
         )
@@ -351,7 +318,7 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withActorDefinitionId(ACTOR_DEFINITION_ID)
         .withDockerImageTag(DOCKER_IMAGE_TAG)
         .withSpec(SPEC)
-        .withProtocolVersion(SPEC.getProtocolVersion())
+        .withProtocolVersion(SPEC.protocolVersion)
         .withDocumentationUrl(DOCS_URL)
         .withReleaseStage(ReleaseStage.BETA)
         .withSuggestedStreams(SUGGESTED_STREAMS)
@@ -363,7 +330,7 @@ internal class ConfigurationDefinitionVersionOverrideProviderTest {
         .withActorDefinitionId(ACTOR_DEFINITION_ID)
         .withDockerImageTag(DOCKER_IMAGE_TAG_2)
         .withSpec(SPEC_2)
-        .withProtocolVersion(SPEC_2.getProtocolVersion())
+        .withProtocolVersion(SPEC_2.protocolVersion)
         .withDocumentationUrl(DOCS_URL)
         .withReleaseStage(ReleaseStage.BETA)
         .withSuggestedStreams(SUGGESTED_STREAMS)

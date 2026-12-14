@@ -34,155 +34,6 @@ paths:
       security: []
       x-speakeasy-alias: getHealthCheck
       x-speakeasy-group: Health
-  /config_templates/sources:
-    get:
-      description: List all config templates available to a workspace. This endpoint
-        is only available when Airbyte Embedded is enabled.
-      tags:
-      - public_config_templates
-      - public
-      - ConfigTemplates
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConfigTemplateListResponse'
-          description: List all config templates a User has permission to view.
-        '403':
-          description: Not allowed
-      operationId: listConfigTemplates
-      summary: List config templates
-      x-speakeasy-alias: listConfigTemplates
-      x-speakeasy-group: ConfigTemplates
-      parameters:
-      - name: organizationId
-        description: ID of the organization
-        schema:
-          format: UUID
-          type: string
-        in: query
-        required: true
-    post:
-      description: Create a config template for an organization. This endpoint is
-        only available when Airbyte Embedded is enabled.
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ConfigTemplateCreateRequestBody'
-        required: true
-      tags:
-      - public_config_templates
-      - public
-      - ConfigTemplates
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConfigTemplateCreateResponse'
-          description: Created a config template.
-        '403':
-          description: Not allowed
-      operationId: createConfigTemplate
-      summary: Create config template
-      x-speakeasy-alias: createConfigTemplate
-      x-speakeasy-group: ConfigTemplates
-  /config_templates/connections:
-    post:
-      description: Create a connection template for an organization. This endpoint
-        is only available when Airbyte Embedded is enabled.
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ConnectionTemplateCreateRequestBody'
-        required: true
-      tags:
-      - public_connection_templates
-      - public
-      - ConnectionTemplates
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConnectionTemplateCreateResponse'
-          description: Created a connection template.
-        '403':
-          description: Not allowed
-      operationId: createConnectionTemplate
-      summary: Create connection template
-      x-speakeasy-alias: createConnectionTemplate
-      x-speakeasy-group: ConnectionTemplates
-  /config_templates/sources/{configTemplateId}:
-    patch:
-      description: Edit a config template for an organization. This endpoint is only
-        available when Airbyte Embedded is enabled.
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ConfigTemplateUpdateRequestBody'
-        required: true
-      tags:
-      - public_config_templates
-      - public
-      - ConfigTemplates
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConfigTemplateUpdateResponse'
-          description: Successfully updated config template
-        '400':
-          description: Invalid data
-        '403':
-          description: Not allowed
-        '404':
-          description: Not found
-      operationId: updateConfigTemplate
-      x-speakeasy-alias: updateConfigTemplate
-      x-speakeasy-group: ConfigTemplates
-      summary: Update a config template
-      parameters:
-      - name: configTemplateId
-        schema:
-          type: string
-          format: uuid
-        in: path
-        required: true
-    get:
-      description: Get a config template. This endpoint is only available when Airbyte
-        Embedded is enabled.
-      tags:
-      - public_config_templates
-      - public
-      - ConfigTemplates
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ConfigTemplatePublicRead'
-          description: Get a Config Template by id.
-        '403':
-          description: Not allowed
-        '404':
-          description: Not found
-      operationId: getConfigTemplate
-      x-speakeasy-alias: getConfigTemplate
-      x-speakeasy-group: ConfigTemplates
-      summary: Get a Config Template by id.
-      parameters:
-      - name: configTemplateId
-        schema:
-          type: string
-          format: uuid
-        in: path
-        required: true
   /applications:
     get:
       tags:
@@ -701,7 +552,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataplanesResponse'
-          description: List all dataplanes for the region
+          description: List dataplanes accessible to the current user
         '403':
           description: Not allowed
         '404':
@@ -710,6 +561,18 @@ paths:
       summary: List dataplanes
       x-speakeasy-alias: listDataplanes
       x-speakeasy-group: Dataplanes
+      parameters:
+      - name: regionIds
+        description: The UUIDs of the regions to filter by. If provided, only dataplanes
+          belonging to these regions will be returned. Empty list will retrieve all
+          dataplanes accessible to the current user.
+        schema:
+          type: array
+          items:
+            format: uuid
+            type: string
+        in: query
+        required: false
     post:
       requestBody:
         content:
@@ -1276,7 +1139,6 @@ paths:
       operationId: listSources
       x-speakeasy-alias: listSources
       x-speakeasy-group: Sources
-      x-speakeasy-entity-operation: Source#list
       summary: List sources
       parameters:
       - name: workspaceIds
@@ -1394,8 +1256,10 @@ paths:
         schema:
           type: boolean
         required: false
-        description: Rather than return *** for secret properties include the secret
-          coordinate information
+        description: "Rather than return *** for secret properties include the secret
+          coordinate information. Coordinates are opaque pointers, not secret values,
+          and resolving one requires access to the secret storage that holds it. They
+          are not stable: a coordinate changes when the secret is rewritten."
     patch:
       tags:
       - public_sources
@@ -1525,7 +1389,6 @@ paths:
           description: Not found
       operationId: listDestinations
       x-speakeasy-alias: listDestinations
-      x-speakeasy-entity-operation: Destination#list
       x-speakeasy-group: Destinations
       summary: List destinations
       parameters:
@@ -1656,8 +1519,10 @@ paths:
         schema:
           type: boolean
         required: false
-        description: Rather than return *** for secret properties include the secret
-          coordinate information
+        description: "Rather than return *** for secret properties include the secret
+          coordinate information. Coordinates are opaque pointers, not secret values,
+          and resolving one requires access to the secret storage that holds it. They
+          are not stable: a coordinate changes when the secret is rewritten."
     delete:
       tags:
       - public_destinations
@@ -2096,7 +1961,6 @@ paths:
       x-speakeasy-alias: listWorkspaces
       x-speakeasy-group: Workspaces
       summary: List workspaces
-      x-speakeasy-entity-operation: Workspace#list
       parameters:
       - name: workspaceIds
         description: The UUIDs of the workspaces you wish to fetch. Empty list will
@@ -2289,6 +2153,47 @@ paths:
         type: string
       in: path
       required: true
+  /workspaces/{workspaceId}/oauthCredentials/{actorType}/{name}:
+    delete:
+      parameters:
+      - name: workspaceId
+        schema:
+          format: UUID
+          type: string
+        in: path
+        required: true
+      - name: actorType
+        schema:
+          $ref: '#/components/schemas/ActorTypeEnum'
+        in: path
+        required: true
+      - name: name
+        schema:
+          type: string
+        in: path
+        required: true
+        description: The name of the source or destination i.e. google-ads
+      tags:
+      - public_workspaces
+      - public
+      - Workspaces
+      responses:
+        '204':
+          description: OAuth credential override was deleted successfully.
+        '400':
+          description: A field in the path has not been set appropriately.
+        '403':
+          description: API key is invalid.
+      operationId: deleteWorkspaceOAuthCredentials
+      x-speakeasy-alias: deleteWorkspaceOAuthCredentials
+      x-speakeasy-group: Workspaces
+      summary: Delete OAuth override credentials for a workspace and source/destination type.
+      description: |-
+        Delete a set of OAuth credentials that overrides the Airbyte-provided OAuth credentials used for source/destination OAuth.
+
+        > 🚧Warning
+        >
+        > Deleting an override that is actively used by existing sources or destinations will cause those connectors to fail on their next sync and require re-authentication.
   /permissions/{permissionId}:
     parameters:
     - name: permissionId
@@ -2501,6 +2406,47 @@ paths:
       description: |-
         Create/update a set of OAuth credentials to override the Airbyte-provided OAuth credentials used for source/destination OAuth.
         In order to determine what the credential configuration needs to be, please see the connector specification of the relevant source/destination.
+  /organizations/{organizationId}/oauthCredentials/{actorType}/{name}:
+    delete:
+      parameters:
+      - name: organizationId
+        schema:
+          format: UUID
+          type: string
+        in: path
+        required: true
+      - name: actorType
+        schema:
+          $ref: '#/components/schemas/ActorTypeEnum'
+        in: path
+        required: true
+      - name: name
+        schema:
+          type: string
+        in: path
+        required: true
+        description: The name of the source or destination i.e. google-ads
+      tags:
+      - public_organizations
+      - public
+      - Organizations
+      responses:
+        '204':
+          description: OAuth credential override was deleted successfully.
+        '400':
+          description: A field in the path has not been set appropriately.
+        '403':
+          description: API key is invalid.
+      operationId: deleteOrganizationOAuthCredentials
+      x-speakeasy-alias: deleteOrganizationOAuthCredentials
+      x-speakeasy-group: Organizations
+      summary: Delete OAuth override credentials for an organization and source/destination type.
+      description: |-
+        Delete a set of OAuth credentials that overrides the Airbyte-provided OAuth credentials used for source/destination OAuth.
+
+        > 🚧Warning
+        >
+        > Deleting an override that is actively used by existing sources or destinations will cause those connectors to fail on their next sync and require re-authentication.
   /users:
     get:
       tags:
@@ -2547,6 +2493,370 @@ paths:
       operationId: listUsersWithinAnOrganization
       x-speakeasy-alias: listUsersWithinAnOrganization
       x-speakeasy-group: Users
+  /groups:
+    get:
+      tags:
+      - public_groups
+      - public
+      - Groups
+      summary: List groups
+      description: List all groups within the specified organization
+      parameters:
+      - name: organizationId
+        in: query
+        description: Filter groups by organization ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        description: Set the limit on the number of Groups returned. The default is 20 Groups.
+        schema:
+          format: int32
+          default: 20
+          maximum: 100
+          minimum: 1
+          type: integer
+        in: query
+      - name: offset
+        description: Set the offset to start at when returning Groups. The default is 0.
+        schema:
+          format: int32
+          default: 0
+          minimum: 0
+          type: integer
+        in: query
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupsResponse'
+          description: List Groups.
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+      operationId: listGroups
+      x-speakeasy-alias: listGroups
+      x-speakeasy-group: Groups
+    post:
+      tags:
+      - public_groups
+      - public
+      - Groups
+      summary: Create group
+      description: Create a new group within an organization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupCreateRequest'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupResponse'
+          description: Group created successfully.
+        '400':
+          description: Invalid input
+        '403':
+          description: Not allowed
+        '409':
+          description: Group with this name already exists in the organization
+      operationId: createGroup
+      x-speakeasy-alias: createGroup
+      x-speakeasy-group: Groups
+  /groups/{groupId}:
+    parameters:
+    - name: groupId
+      in: path
+      required: true
+      description: Group identifier
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - public_groups
+      - public
+      - Groups
+      summary: Get group details
+      description: Get a specific group by ID
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupResponse'
+          description: Get a Group by the id in the path.
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+      operationId: getGroup
+      x-speakeasy-alias: getGroup
+      x-speakeasy-group: Groups
+    patch:
+      tags:
+      - public_groups
+      - public
+      - Groups
+      summary: Update group
+      description: Update an existing group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupUpdateRequest'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupResponse'
+          description: Group updated successfully.
+        '400':
+          description: Invalid input
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+        '409':
+          description: Group name conflict or group is managed by SCIM
+      operationId: updateGroup
+      x-speakeasy-alias: updateGroup
+      x-speakeasy-group: Groups
+    delete:
+      tags:
+      - public_groups
+      - public
+      - Groups
+      summary: Delete group
+      description: Delete a group and remove all associated memberships
+      responses:
+        '204':
+          description: Group deleted successfully
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+        '409':
+          description: Group is managed by SCIM
+      operationId: deleteGroup
+      x-speakeasy-alias: deleteGroup
+      x-speakeasy-group: Groups
+  /groups/{groupId}/members:
+    parameters:
+    - name: groupId
+      in: path
+      required: true
+      description: Group identifier
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - public_group_members
+      - public
+      - Groups
+      summary: List group members
+      description: Get all members of a specific group
+      parameters:
+      - name: limit
+        description: Set the limit on the number of members returned. The default is 20.
+        schema:
+          format: int32
+          default: 20
+          maximum: 100
+          minimum: 1
+          type: integer
+        in: query
+      - name: offset
+        description: Set the offset to start at when returning members. The default is 0.
+        schema:
+          format: int32
+          default: 0
+          minimum: 0
+          type: integer
+        in: query
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupMembersResponse'
+          description: List Group members.
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+      operationId: listGroupMembers
+      x-speakeasy-alias: listGroupMembers
+      x-speakeasy-group: Groups
+    post:
+      tags:
+      - public_group_members
+      - public
+      - Groups
+      summary: Add member to group
+      description: Add a user to a group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupMemberAddRequest'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupMemberResponse'
+          description: Member added successfully.
+        '400':
+          description: Invalid input
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+        '409':
+          description: User is already a member of this group or group is managed by SCIM
+      operationId: addGroupMember
+      x-speakeasy-alias: addGroupMember
+      x-speakeasy-group: Groups
+  /groups/{groupId}/members/{userId}:
+    parameters:
+    - name: groupId
+      in: path
+      required: true
+      description: Group identifier
+      schema:
+        type: string
+        format: uuid
+    - name: userId
+      in: path
+      required: true
+      description: User identifier
+      schema:
+        type: string
+        format: uuid
+    delete:
+      tags:
+      - public_group_members
+      - public
+      - Groups
+      summary: Remove member from group
+      description: Remove a user from a group
+      responses:
+        '204':
+          description: Member removed successfully
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+        '409':
+          description: Group is managed by SCIM
+      operationId: removeGroupMember
+      x-speakeasy-alias: removeGroupMember
+      x-speakeasy-group: Groups
+  /groups/{groupId}/permissions:
+    parameters:
+    - name: groupId
+      in: path
+      required: true
+      description: Group identifier
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - public_group_permissions
+      - public
+      - Groups
+      summary: List group permissions
+      description: Get all permissions assigned to a group
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupPermissionsResponse'
+          description: List Group permissions.
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+      operationId: listGroupPermissions
+      x-speakeasy-alias: listGroupPermissions
+      x-speakeasy-group: Groups
+    post:
+      tags:
+      - public_group_permissions
+      - public
+      - Groups
+      summary: Create group permission
+      description: Assign a permission to a group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupPermissionCreateRequest'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupPermissionResponse'
+          description: Permission created successfully.
+        '400':
+          description: Invalid input
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+        '409':
+          description: Permission already exists for this group
+      operationId: createGroupPermission
+      x-speakeasy-alias: createGroupPermission
+      x-speakeasy-group: Groups
+  /groups/{groupId}/permissions/{permissionId}:
+    parameters:
+    - name: groupId
+      in: path
+      required: true
+      description: Group identifier
+      schema:
+        type: string
+        format: uuid
+    - name: permissionId
+      in: path
+      required: true
+      description: Permission identifier
+      schema:
+        type: string
+        format: uuid
+    delete:
+      tags:
+      - public_group_permissions
+      - public
+      - Groups
+      summary: Delete group permission
+      description: Remove a permission from a group
+      responses:
+        '204':
+          description: Permission deleted successfully
+        '403':
+          description: Not allowed
+        '404':
+          description: Not found
+      operationId: deleteGroupPermission
+      x-speakeasy-alias: deleteGroupPermission
+      x-speakeasy-group: Groups
   /tags:
     get:
       tags:
@@ -2688,7 +2998,7 @@ paths:
       operationId: getEmbeddedWidget
       x-speakeasy-alias: getEmbeddedWidget
       x-speakeasy-group: EmbeddedWidget
-      summary: Get a token for Airbyte Embedded
+      summary: Get a widget token for Airbyte Embedded
       requestBody:
         content:
           application/json:
@@ -2701,6 +3011,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EmbeddedWidgetResponse'
+          description: Success
+      tags:
+      - public
+      - embedded_widget
+  /embedded/scoped_token:
+    post:
+      description: Generate a token scoped to an end-user workspace.
+      operationId: generateEmbeddedScopedToken
+      x-speakeasy-alias: generateEmbeddedScopedToken
+      x-speakeasy-group: EmbeddedScopedToken
+      summary: Generate a scoped token for Airbyte Embedded
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmbeddedScopedTokenRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddedScopedTokenResponse'
           description: Success
       tags:
       - public
@@ -2882,6 +3215,7 @@ components:
       - field-renaming
       - row-filtering
       - encryption
+      - field-filtering
       x-speakeasy-component: true
     ConfiguredStreamMapper:
       type: object
@@ -2902,6 +3236,7 @@ components:
       description: The values required to configure the mapper.
       oneOf:
       - $ref: '#/components/schemas/HashingMapperConfiguration'
+      - $ref: '#/components/schemas/FieldFilteringMapperConfiguration'
       - $ref: '#/components/schemas/FieldRenamingMapperConfiguration'
       - $ref: '#/components/schemas/RowFilteringMapperConfiguration'
       - $ref: '#/components/schemas/EncryptionMapperConfiguration'
@@ -2933,6 +3268,17 @@ components:
       required:
       - fieldNameSuffix
       - method
+      - targetField
+      x-speakeasy-component: true
+    FieldFilteringMapperConfiguration:
+      title: Field Filtering
+      type: object
+      properties:
+        targetField:
+          type: string
+          title: The Field to Filter
+          description: The name of the field to filter.
+      required:
       - targetField
       x-speakeasy-component: true
     FieldRenamingMapperConfiguration:
@@ -3088,6 +3434,7 @@ components:
     SelectedFields:
       description: Paths to the fields that will be included in the configured catalog.
       type: array
+      format: set
       items:
         $ref: '#/components/schemas/SelectedFieldInfo'
       x-speakeasy-component: true
@@ -3361,6 +3708,13 @@ components:
           default: ''
         nonBreakingSchemaUpdatesBehavior:
           $ref: '#/components/schemas/NonBreakingSchemaUpdatesBehaviorEnum'
+        notifySchemaChanges:
+          type: boolean
+          description: Turns schema change notifications on or off for this connection.
+            The workspace's notification settings decide where they are sent. Breaking
+            changes use `connectionUpdateActionRequired`. Other schema changes use
+            `connectionUpdate`. If omitted, it is true when the workspace's `connectionUpdate`
+            settings have email or webhook enabled. Otherwise it is false.
         status:
           $ref: '#/components/schemas/ConnectionStatusEnum'
         tags:
@@ -3402,6 +3756,12 @@ components:
             “airbyte_projects”).
         nonBreakingSchemaUpdatesBehavior:
           $ref: '#/components/schemas/NonBreakingSchemaUpdatesBehaviorEnumNoDefault'
+        notifySchemaChanges:
+          type: boolean
+          description: Turns schema change notifications on or off for this connection.
+            The workspace's notification settings decide where they are sent. Breaking
+            changes use `connectionUpdateActionRequired`. Other schema changes use
+            `connectionUpdate`.
         status:
           $ref: '#/components/schemas/ConnectionStatusEnum'
         tags:
@@ -3432,6 +3792,7 @@ components:
     JobStatusEnum:
       enum:
       - pending
+      - queued
       - running
       - incomplete
       - failed
@@ -3567,6 +3928,20 @@ components:
         oAuthInputConfiguration:
           $ref: '#/components/schemas/OAuthInputConfiguration'
           description: Input configuration for OAuth required by some sources.
+        requestedScopes:
+          type: array
+          description: >-
+            Optional OAuth scopes to request, overriding the connector's default scopes.
+            Only supported for connectors that define scopes as an array.
+          items:
+            type: string
+        requestedOptionalScopes:
+          type: array
+          description: >-
+            Optional OAuth optional_scopes to request, overriding the connector's default
+            optional_scopes. Only applied when requestedScopes is also provided.
+          items:
+            type: string
       example:
         redirectUrl: https://cloud.airbyte.io/v1/api/oauth/callback
         workspaceId: 871d9b60-11d1-44cb-8c92-c246d53bf87e
@@ -3651,6 +4026,12 @@ components:
           $ref: '#/components/schemas/ConnectionScheduleResponse'
         nonBreakingSchemaUpdatesBehavior:
           $ref: '#/components/schemas/NonBreakingSchemaUpdatesBehaviorEnum'
+        notifySchemaChanges:
+          type: boolean
+          description: Turns schema change notifications on or off for this connection.
+            The workspace's notification settings decide where they are sent. Breaking
+            changes use `connectionUpdateActionRequired`. Other schema changes use
+            `connectionUpdate`.
         namespaceDefinition:
           $ref: '#/components/schemas/NamespaceDefinitionEnum'
         namespaceFormat:
@@ -3666,6 +4047,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Tag'
+        statusReason:
+          type: string
       x-speakeasy-entity: Connection
       x-speakeasy-param-suppress-computed-diff: true
       x-speakeasy-component: true
@@ -3680,6 +4063,10 @@ components:
           $ref: '#/components/schemas/ScheduleTypeEnum'
         cronExpression:
           type: string
+        cronTimeZone:
+          type: string
+          description: Supported timezone ID or fixed offset for the cron schedule;
+            defaults to UTC and cannot start with Etc.
       x-speakeasy-component: true
     ScheduleTypeEnum:
       type: string
@@ -3714,6 +4101,7 @@ components:
       - active
       - inactive
       - deprecated
+      - locked
       x-speakeasy-component: true
     NamespaceDefinitionEnum:
       type: string
@@ -4083,6 +4471,239 @@ components:
             $ref: '#/components/schemas/UserResponse'
       x-speakeasy-component: true
       x-speakeasy-entity: User
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupResponse:
+      title: Root Type for GroupResponse
+      description: Provides details of a single group
+      type: object
+      required:
+      - groupId
+      - name
+      - organizationId
+      - memberCount
+      properties:
+        groupId:
+          type: string
+          format: uuid
+          description: The ID of the group
+        name:
+          type: string
+          description: The name of the group
+        description:
+          type: string
+          nullable: true
+          description: Optional description of the group
+        organizationId:
+          type: string
+          format: uuid
+          description: The ID of the organization the group belongs to
+        memberCount:
+          type: integer
+          format: int64
+          description: The number of members in the group
+      x-speakeasy-component: true
+      x-speakeasy-entity: Group
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupsResponse:
+      title: Root Type for GroupsResponse
+      description: List/Array of multiple groups
+      required:
+      - data
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupResponse'
+        next:
+          type: string
+          description: Link to the next page of results
+          nullable: true
+        previous:
+          type: string
+          description: Link to the previous page of results
+          nullable: true
+      x-speakeasy-component: true
+      x-speakeasy-entity: Group
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupCreateRequest:
+      title: Root Type for GroupCreateRequest
+      description: Request body for creating a group
+      required:
+      - name
+      - organizationId
+      type: object
+      properties:
+        name:
+          type: string
+          description: The name of the group
+        description:
+          type: string
+          nullable: true
+          description: Optional description of the group
+        organizationId:
+          type: string
+          format: uuid
+          description: The ID of the organization the group belongs to
+      x-speakeasy-component: true
+      x-speakeasy-entity: Group
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupUpdateRequest:
+      title: Root Type for GroupUpdateRequest
+      description: Request body for updating a group
+      type: object
+      properties:
+        name:
+          type: string
+          description: The updated name of the group
+        description:
+          type: string
+          nullable: true
+          description: The updated description of the group
+      x-speakeasy-component: true
+      x-speakeasy-entity: Group
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupMemberResponse:
+      title: Root Type for GroupMemberResponse
+      description: Provides details of a single group member
+      type: object
+      required:
+      - memberId
+      - groupId
+      - userId
+      - userEmail
+      - userName
+      properties:
+        memberId:
+          type: string
+          format: uuid
+          description: The ID of the group membership
+        groupId:
+          type: string
+          format: uuid
+          description: The ID of the group
+        userId:
+          type: string
+          format: uuid
+          description: The ID of the user
+        userEmail:
+          type: string
+          format: email
+          description: The email of the user
+        userName:
+          type: string
+          description: The name of the user
+      x-speakeasy-component: true
+      x-speakeasy-entity: GroupMember
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupMembersResponse:
+      title: Root Type for GroupMembersResponse
+      description: List/Array of group members
+      required:
+      - data
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupMemberResponse'
+        next:
+          type: string
+          description: Link to the next page of results
+          nullable: true
+        previous:
+          type: string
+          description: Link to the previous page of results
+          nullable: true
+      x-speakeasy-component: true
+      x-speakeasy-entity: GroupMember
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupMemberAddRequest:
+      title: Root Type for GroupMemberAddRequest
+      description: Request body for adding a member to a group
+      required:
+      - userId
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: The ID of the user to add to the group
+      x-speakeasy-component: true
+      x-speakeasy-entity: GroupMember
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupPermissionResponse:
+      title: Root Type for GroupPermissionResponse
+      description: Provides details of a single group permission
+      type: object
+      required:
+      - permissionId
+      - groupId
+      - permissionType
+      properties:
+        permissionId:
+          type: string
+          format: uuid
+          description: The ID of the permission
+        groupId:
+          type: string
+          format: uuid
+          description: The ID of the group
+        permissionType:
+          $ref: '#/components/schemas/PermissionType'
+        workspaceId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The workspace ID for workspace-scoped permissions
+        organizationId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The organization ID for organization-scoped permissions
+      x-speakeasy-component: true
+      x-speakeasy-entity: GroupPermission
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupPermissionsResponse:
+      title: Root Type for GroupPermissionsResponse
+      description: List/Array of group permissions
+      required:
+      - data
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupPermissionResponse'
+      x-speakeasy-component: true
+      x-speakeasy-entity: GroupPermission
+      x-speakeasy-param-suppress-computed-diff: true
+    GroupPermissionCreateRequest:
+      title: Root Type for GroupPermissionCreateRequest
+      description: Request body for creating a group permission
+      required:
+      - permissionType
+      type: object
+      properties:
+        permissionType:
+          $ref: '#/components/schemas/PermissionType'
+        workspaceId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Required for workspace-scoped permissions
+        organizationId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Required for organization-scoped permissions
+      oneOf:
+      - required:
+        - workspaceId
+      - required:
+        - organizationId
+      x-speakeasy-component: true
+      x-speakeasy-entity: GroupPermission
       x-speakeasy-param-suppress-computed-diff: true
     PermissionCreateRequest:
       required:
@@ -4693,106 +5314,6 @@ components:
           items:
             $ref: '#/components/schemas/DataplaneResponse'
       x-speakeasy-component: true
-    ConfigTemplateListResponse:
-      type: object
-      required:
-      - data
-      properties:
-        data:
-          type: array
-          items:
-            $ref: '#/components/schemas/ConfigTemplateListItem'
-      x-speakeasy-component: true
-    ConfigTemplateListItem:
-      type: object
-      required:
-      - id
-      - name
-      - icon
-      properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-        icon:
-          type: string
-      x-speakeasy-component: true
-    ConfigTemplatePublicRead:
-      type: object
-      required:
-      - id
-      - name
-      - icon
-      - sourceDefinitionId
-      - configTemplateSpec
-      - partialDefaultConfig
-      properties:
-        id:
-          type: string
-          format: uuid
-        name:
-          type: string
-          description: Name of the associated actor definition
-        icon:
-          type: string
-          description: url to icon in connector asset (svg) registry
-        sourceDefinitionId:
-          type: string
-          format: uuid
-        configTemplateSpec:
-          $ref: '#/components/schemas/SourceDefinitionSpecification'
-        partialDefaultConfig:
-          type: object
-      x-speakeasy-component: true
-    ConfigTemplateCreateRequestBody:
-      type: object
-      required:
-      - actorDefinitionId
-      - partialDefaultConfig
-      - organizationId
-      properties:
-        organizationId:
-          type: string
-          format: uuid
-        actorDefinitionId:
-          $ref: '#/components/schemas/ActorDefinitionId'
-        partialDefaultConfig:
-          $ref: '#/components/schemas/SourceConfiguration'
-        partialUserConfigSpec:
-          $ref: '#/components/schemas/SourceConfiguration'
-      x-speakeasy-component: true
-    ConfigTemplateCreateResponse:
-      type: object
-      required:
-      - id
-      properties:
-        id:
-          type: string
-          format: uuid
-      x-speakeasy-component: true
-    ConfigTemplateUpdateRequestBody:
-      type: object
-      required:
-      - organizationId
-      properties:
-        organizationId:
-          type: string
-          format: uuid
-        partialDefaultConfig:
-          $ref: '#/components/schemas/SourceConfiguration'
-        partialUserConfigSpec:
-          $ref: '#/components/schemas/SourceConfiguration'
-      x-speakeasy-component: true
-    ConfigTemplateUpdateResponse:
-      type: object
-      required:
-      - id
-      properties:
-        id:
-          type: string
-          format: uuid
-      x-speakeasy-component: true
     EmbeddedWidgetRequest:
       type: object
       required:
@@ -4816,53 +5337,22 @@ components:
         token:
           type: string
       x-speakeasy-component: true
-    ConnectionTemplateCreateRequestBody:
+    EmbeddedScopedTokenRequest:
       type: object
       required:
-      - destinationConfiguration
-      - organizationId
-      - destinationName
-      - destinationActorDefinitionId
+      - workspaceId
       properties:
-        organizationId:
+        workspaceId:
           type: string
           format: uuid
-        destinationName:
-          type: string
-        destinationConfiguration:
-          $ref: '#/components/schemas/DestinationConfiguration'
-        destinationActorDefinitionId:
-          $ref: '#/components/schemas/ActorDefinitionId'
-        namespaceDefinitionType:
-          $ref: '#/components/schemas/NamespaceDefinitionType'
-          description: The namespace definition type for the connection. This is used
-            to determine how the namespace is defined for the connection. If none
-            is provided, the namespace will be set to ${WORKSPACE_NAME}.
-        namespaceFormat:
-          type: string
-          default: null
-        prefix:
-          type: string
-        schedule:
-          $ref: '#/components/schemas/AirbyteApiConnectionSchedule'
-          description: The schedule for connections. If none is provided, syncs will
-            run every hour.
-        resourceRequirements:
-          $ref: '#/components/schemas/ResourceRequirements'
-        nonBreakingChangesPreference:
-          $ref: '#/components/schemas/NonBreakingChangesPreference'
-        syncOnCreate:
-          type: boolean
-          default: true
       x-speakeasy-component: true
-    ConnectionTemplateCreateResponse:
+    EmbeddedScopedTokenResponse:
       type: object
       required:
-      - id
+      - token
       properties:
-        id:
+        token:
           type: string
-          format: uuid
       x-speakeasy-component: true
     EmbeddedOrganizationsList:
       required:
@@ -4887,4 +5377,10 @@ components:
           type: string
         permission:
           $ref: '#/components/schemas/PermissionType'
+      x-speakeasy-component: true
+    SSOConfigStatus:
+      type: string
+      enum:
+      - draft
+      - active
       x-speakeasy-component: true

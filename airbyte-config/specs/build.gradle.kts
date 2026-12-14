@@ -7,12 +7,12 @@ plugins {
 }
 
 dependencies {
-  annotationProcessor(libs.bundles.micronaut.annotation.processor)
   ksp(libs.bundles.micronaut.annotation.processor)
 
-  api(libs.bundles.micronaut.annotation)
+  implementation(libs.bundles.micronaut.annotation)
 
   implementation(project(":oss:airbyte-commons"))
+  implementation(project(":oss:airbyte-commons-micronaut"))
   implementation(project(":oss:airbyte-config:config-models"))
   implementation(project(":oss:airbyte-json-validation"))
 
@@ -24,11 +24,12 @@ dependencies {
   implementation(libs.airbyte.protocol)
   implementation(libs.okhttp)
 
+
   testRuntimeOnly(libs.junit.jupiter.engine)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
+  testImplementation(libs.mockk)
   testImplementation(libs.mockwebserver)
-  testImplementation(libs.junit.pioneer)
 }
 
 airbyte {

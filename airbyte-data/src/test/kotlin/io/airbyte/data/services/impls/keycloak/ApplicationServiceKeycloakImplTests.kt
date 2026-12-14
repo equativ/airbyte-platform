@@ -1,21 +1,34 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.keycloak
 
-import io.airbyte.commons.auth.config.AirbyteKeycloakConfiguration
-import io.airbyte.commons.auth.config.TokenExpirationConfig
 import io.airbyte.commons.auth.keycloak.ClientScopeConfigurator
 import io.airbyte.config.Application
 import io.airbyte.config.AuthenticatedUser
+import io.airbyte.data.services.ScimAuthUserOwnershipService
+import io.airbyte.micronaut.runtime.AirbyteAuthConfig
+import io.airbyte.micronaut.runtime.AirbyteKeycloakConfig
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.spyk
+import io.mockk.unmockkStatic
+import io.mockk.verify
 import jakarta.ws.rs.BadRequestException
+import jakarta.ws.rs.NotAuthorizedException
+import jakarta.ws.rs.client.Client
+import jakarta.ws.rs.client.ClientBuilder
 import jakarta.ws.rs.core.Response
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import org.keycloak.admin.client.ClientBuilderWrapper
 import org.keycloak.admin.client.Keycloak
+import org.keycloak.admin.client.KeycloakBuilder
 import org.keycloak.admin.client.resource.ClientResource
 import org.keycloak.admin.client.resource.ClientsResource
 import org.keycloak.admin.client.resource.RealmResource
@@ -23,211 +36,205 @@ import org.keycloak.admin.client.resource.UserResource
 import org.keycloak.admin.client.resource.UsersResource
 import org.keycloak.representations.idm.ClientRepresentation
 import org.keycloak.representations.idm.UserRepresentation
-import org.mockito.ArgumentMatchers
-import org.mockito.Mockito
 import java.net.URI
-import java.util.List
-import java.util.Optional
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 internal class ApplicationServiceKeycloakImplTests {
-  private var keycloakConfiguration: AirbyteKeycloakConfiguration? = null
+  private var keycloakConfiguration: AirbyteKeycloakConfig? = null
 
-  private val keycloakClient: Keycloak = Mockito.mock<Keycloak>(Keycloak::class.java)
-  private val realmResource: RealmResource = Mockito.mock<RealmResource>(RealmResource::class.java)
-  private val clientsResource: ClientsResource = Mockito.mock<ClientsResource>(ClientsResource::class.java)
-  private val clientResource: ClientResource? = Mockito.mock<ClientResource?>(ClientResource::class.java)
-  private val usersResource: UsersResource = Mockito.mock<UsersResource>(UsersResource::class.java)
-  private val userResource: UserResource? = Mockito.mock<UserResource?>(UserResource::class.java)
-  private val clientScopeConfigurator: ClientScopeConfigurator = Mockito.mock<ClientScopeConfigurator>(ClientScopeConfigurator::class.java)
+  private val keycloakClient: Keycloak = mockk<Keycloak>()
+  private val realmResource: RealmResource = mockk<RealmResource>()
+  private val clientsResource: ClientsResource = mockk<ClientsResource>()
+  private val usersResource: UsersResource = mockk<UsersResource>()
+  private val clientScopeConfigurator: ClientScopeConfigurator = mockk<ClientScopeConfigurator>()
+  private val authUserOwnershipService: ScimAuthUserOwnershipService = mockk()
 
   private var apiKeyServiceKeycloakImpl: ApplicationServiceKeycloakImpl? = null
 
   @BeforeEach
   fun setUp() {
-    keycloakConfiguration = AirbyteKeycloakConfiguration()
-    keycloakConfiguration!!.protocol = "http"
-    keycloakConfiguration!!.host = "localhost:8080"
+    keycloakConfiguration = AirbyteKeycloakConfig(protocol = "http", host = "localhost:8080", clientRealm = REALM_NAME)
 
-    Mockito.`when`<RealmResource?>(keycloakClient.realm(REALM_NAME)).thenReturn(realmResource)
-    Mockito.`when`<ClientsResource?>(realmResource.clients()).thenReturn(clientsResource)
-    Mockito.`when`<UsersResource?>(realmResource.users()).thenReturn(usersResource)
+    every { keycloakClient.realm(REALM_NAME) } returns realmResource
+    every { realmResource.clients() } returns clientsResource
+    every { realmResource.users() } returns usersResource
+    every { clientScopeConfigurator.configureClientScope(any()) } returns Unit
 
-    Mockito
-      .`when`<Response?>(clientsResource.create(ArgumentMatchers.any<ClientRepresentation?>(ClientRepresentation::class.java)))
-      .thenReturn(Response.created(URI.create("https://company.example")).build())
+    every {
+      clientsResource.create(any(ClientRepresentation::class))
+    } returns Response.created(URI.create("https://company.example")).build()
+    every {
+      authUserOwnershipService.withUniqueOwner<Any?>(any(), any(), any())
+    } answers {
+      thirdArg<() -> Any?>().invoke()
+    }
+    every { authUserOwnershipService.uniqueOwner(any()) } returns USER_ID
 
     apiKeyServiceKeycloakImpl =
-      Mockito.spy<ApplicationServiceKeycloakImpl>(
+      spyk(
         ApplicationServiceKeycloakImpl(
           keycloakClient,
           keycloakConfiguration!!,
           clientScopeConfigurator,
-          TokenExpirationConfig(),
+          AirbyteAuthConfig(),
+          authUserOwnershipService,
         ),
+        recordPrivateCalls = true,
       )
-  }
-
-  // TODO: Add this test back in, got tired of fighting mocks.
-  // @Test
-  fun testCreateApiKeyForUser() {
-    val user = AuthenticatedUser().withUserId(UUID.fromString("bf0cc898-4a99-4dc1-834d-26b2ba57fdeb"))
-
-    Mockito
-      .doReturn(mutableListOf<Any?>())
-      .`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
-
-    Mockito
-      .`when`<MutableList<ClientRepresentation?>?>(clientsResource.findByClientId(ArgumentMatchers.any<String?>()))
-      .thenReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_1, 0)))
-
-    Mockito.`when`<ClientResource?>(clientsResource.get(ArgumentMatchers.any<String?>())).thenReturn(clientResource)
-
-    Mockito
-      .`when`<UserRepresentation?>(clientsResource.get(ArgumentMatchers.any<String?>()).getServiceAccountUser())
-      .thenReturn(UserRepresentation())
-
-    Mockito
-      .`when`<UserResource?>(usersResource.get(ArgumentMatchers.any<String?>()))
-      .thenReturn(userResource)
-
-    Mockito
-      .doNothing()
-      .`when`<UserResource?>(usersResource.get(ArgumentMatchers.any<String?>()))
-      .update(ArgumentMatchers.any<UserRepresentation?>(UserRepresentation::class.java))
-
-    val apiKey1 =
-      checkNotNull(
-        apiKeyServiceKeycloakImpl!!.createApplication(
-          user,
-          TEST_1,
-        ),
-      )
-    assert(TEST_1 == apiKey1.getName())
-    assert(apiKey1.getClientId() == user.getUserId().toString() + "-0")
-
-    Mockito
-      .`when`<MutableList<ClientRepresentation?>?>(
-        clientsResource.findByClientId(
-          buildClientId(
-            "bf0cc898-4a99-4dc1-834d-26b2ba57fdeb",
-            "1",
-          ),
-        ),
-      ).thenReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_2, 1)))
-
-    Mockito
-      .doReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_1, 0)))
-      .`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
-
-    val apiKey2 =
-      checkNotNull(
-        apiKeyServiceKeycloakImpl!!.createApplication(
-          user,
-          TEST_2,
-        ),
-      )
-    assert(TEST_2 == apiKey2.getName())
-    assert(apiKey2.getClientId() == user.getUserId().toString() + "-1")
-
-    Mockito
-      .doReturn(Optional.empty<Any?>())
-      .`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .deleteApplication(ArgumentMatchers.any<AuthenticatedUser?>(), ArgumentMatchers.any<String?>())
-
-    apiKeyServiceKeycloakImpl!!.deleteApplication(user, apiKey2.getId())
-    apiKeyServiceKeycloakImpl!!.deleteApplication(user, apiKey1.getId())
-
-    Mockito
-      .doReturn(mutableListOf<Any?>())
-      .`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
-    assert(
-      apiKeyServiceKeycloakImpl!!
-        .listApplicationsByUser(
-          user,
-        ).isEmpty(),
-    )
   }
 
   @Test
   fun testNoMoreThanTwoApiKeys() {
-    val user = AuthenticatedUser().withUserId(UUID.fromString("6287ecb9-f9fb-4062-a12b-20479b6d2dde"))
+    val user =
+      AuthenticatedUser()
+        .withUserId(UUID.fromString("6287ecb9-f9fb-4062-a12b-20479b6d2dde"))
+        .withAuthUserId("max-credentials-auth-user")
 
-    Mockito
-      .doReturn(
-        List.of<ClientRepresentation?>(
-          buildClientRepresentation(user, TEST_1, 0),
-          buildClientRepresentation(user, TEST_2, 1),
-        ),
-      ).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
+    every {
+      apiKeyServiceKeycloakImpl!!["listApplicationsByAuthUserId"](user.authUserId)
+    } returns
+      listOf(
+        buildApplication(user, TEST_1, 0),
+        buildApplication(user, TEST_2, 1),
+      )
 
-    Assertions.assertThrows<BadRequestException?>(
+    Assertions.assertThrows(
       BadRequestException::class.java,
-      Executable { apiKeyServiceKeycloakImpl!!.createApplication(user, "test3") },
-    )
+    ) { apiKeyServiceKeycloakImpl!!.createApplication(user, "test3") }
   }
 
   @Test
   fun testApiKeyNameAlreadyExists() {
-    val user = AuthenticatedUser().withUserId(UUID.fromString("4bb2a760-a0b6-4936-aea0-a13fada349f4"))
+    val user =
+      AuthenticatedUser()
+        .withUserId(UUID.fromString("4bb2a760-a0b6-4936-aea0-a13fada349f4"))
+        .withAuthUserId("duplicate-name-auth-user")
 
-    Mockito
-      .doReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_1, 0)))
-      .`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
+    every {
+      apiKeyServiceKeycloakImpl!!["listApplicationsByAuthUserId"](user.authUserId)
+    } returns listOf(buildApplication(user, TEST_1, 0))
 
-    Mockito
-      .`when`<MutableList<ClientRepresentation?>?>(
-        clientsResource.findByClientId(
-          buildClientId(
-            "4bb2a760-a0b6-4936-aea0-a13fada349f4",
-            "0",
-          ),
+    every {
+      clientsResource.findByClientId(
+        buildClientId(
+          "4bb2a760-a0b6-4936-aea0-a13fada349f4",
         ),
-      ).thenReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_1, 0)))
+      )
+    } returns mutableListOf(buildClientRepresentation(user, TEST_1, 0))
 
-    Assertions.assertThrows<BadRequestException?>(
+    Assertions.assertThrows(
       BadRequestException::class.java,
-      Executable { apiKeyServiceKeycloakImpl!!.createApplication(user, TEST_1) },
-    )
+    ) { apiKeyServiceKeycloakImpl!!.createApplication(user, TEST_1) }
   }
 
   @Test
   fun testBadKeycloakCreateResponse() {
-    val user = AuthenticatedUser().withUserId(UUID.fromString("b3600891-e7c7-4278-8a94-8b838985de2a"))
-    Mockito
-      .`when`<Response?>(clientsResource.create(ArgumentMatchers.any<ClientRepresentation?>(ClientRepresentation::class.java)))
-      .thenReturn(Response.status(500).build())
+    val user =
+      AuthenticatedUser()
+        .withUserId(UUID.fromString("b3600891-e7c7-4278-8a94-8b838985de2a"))
+        .withAuthUserId("bad-create-auth-user")
+    every {
+      clientsResource.create(any(ClientRepresentation::class))
+    } returns Response.status(500).build()
 
-    Mockito
-      .doReturn(mutableListOf<Any?>())
-      .`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
+    every {
+      apiKeyServiceKeycloakImpl!!["listApplicationsByAuthUserId"](user.authUserId)
+    } returns emptyList<Application>()
 
-    Mockito
-      .`when`<MutableList<ClientRepresentation?>?>(
-        clientsResource.findByClientId(
-          buildClientId(
-            "b3600891-e7c7-4278-8a94-8b838985de2a",
-            "0",
-          ),
+    every {
+      clientsResource.findByClientId(
+        buildClientId(
+          "b3600891-e7c7-4278-8a94-8b838985de2a",
         ),
-      ).thenReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_1, 0)))
+      )
+    } returns listOf(buildClientRepresentation(user, TEST_1, 0))
 
-    Assertions.assertThrows<BadRequestException?>(
+    Assertions.assertThrows(
       BadRequestException::class.java,
-      Executable { apiKeyServiceKeycloakImpl!!.createApplication(user, TEST_1) },
-    )
-    assert(
+    ) { apiKeyServiceKeycloakImpl!!.createApplication(user, TEST_1) }
+    Assertions.assertTrue(
       apiKeyServiceKeycloakImpl!!
         .listApplicationsByUser(
           user,
         ).isEmpty(),
     )
+  }
+
+  @Test
+  fun `create serializes complete Keycloak provisioning against authentication ownership changes`() {
+    val user =
+      AuthenticatedUser()
+        .withUserId(USER_ID)
+        .withAuthUserId(AUTH_USER_ID)
+    val clientResource = mockk<ClientResource>()
+    val userResource = mockk<UserResource>()
+    val serviceAccountUser =
+      UserRepresentation().apply {
+        id = SERVICE_ACCOUNT_ID
+      }
+    val identityMonitor = Any()
+    val createReachedKeycloak = CountDownLatch(1)
+    val allowKeycloakCreate = CountDownLatch(1)
+    val ownershipChangeStarted = CountDownLatch(1)
+    val ownershipChangeCompleted = CountDownLatch(1)
+
+    every {
+      authUserOwnershipService.withUniqueOwner<Any>(AUTH_USER_ID, USER_ID, any())
+    } answers {
+      synchronized(identityMonitor) {
+        thirdArg<() -> Any>().invoke()
+      }
+    }
+    every { usersResource.searchByAttributes("user_id:$AUTH_USER_ID") } returns emptyList()
+    every { clientsResource.create(any(ClientRepresentation::class)) } answers {
+      createReachedKeycloak.countDown()
+      check(allowKeycloakCreate.await(10, TimeUnit.SECONDS))
+      Response.created(URI.create("https://company.example")).build()
+    }
+    every { clientsResource.findByClientId(any()) } answers {
+      listOf(
+        ClientRepresentation().apply {
+          id = CLIENT_INTERNAL_ID
+          clientId = firstArg()
+          name = TEST_1
+          secret = "secret"
+          attributes = mapOf("client.secret.creation.time" to "365")
+        },
+      )
+    }
+    every { clientsResource[CLIENT_INTERNAL_ID] } returns clientResource
+    every { clientResource.serviceAccountUser } returns serviceAccountUser
+    every { usersResource[SERVICE_ACCOUNT_ID] } returns userResource
+    every { userResource.update(any()) } returns Unit
+
+    val executor = Executors.newFixedThreadPool(2)
+    try {
+      val create = executor.submit<Application> { apiKeyServiceKeycloakImpl!!.createApplication(user, TEST_1) }
+      Assertions.assertTrue(createReachedKeycloak.await(10, TimeUnit.SECONDS))
+      val ownershipChange =
+        executor.submit {
+          ownershipChangeStarted.countDown()
+          synchronized(identityMonitor) {
+            ownershipChangeCompleted.countDown()
+          }
+        }
+      Assertions.assertTrue(ownershipChangeStarted.await(10, TimeUnit.SECONDS))
+      Assertions.assertFalse(
+        ownershipChangeCompleted.await(250, TimeUnit.MILLISECONDS),
+        "Authentication ownership must not change while Keycloak client provisioning is incomplete.",
+      )
+
+      allowKeycloakCreate.countDown()
+      create.get(10, TimeUnit.SECONDS)
+      ownershipChange.get(10, TimeUnit.SECONDS)
+      Assertions.assertTrue(ownershipChangeCompleted.await(10, TimeUnit.SECONDS))
+    } finally {
+      allowKeycloakCreate.countDown()
+      executor.shutdownNow()
+    }
   }
 
   @Test
@@ -235,115 +242,311 @@ internal class ApplicationServiceKeycloakImplTests {
     val user = AuthenticatedUser().withUserId(UUID.fromString("58b32b0c-acef-47b9-8e3d-1c83adc7ce59"))
 
     // Note: This can be quickly refactored into an integration test, but for now we mock creating.
-    Mockito
-      .doReturn(
-        List.of<ClientRepresentation?>(
-          buildClientRepresentation(user, TEST_1, 0),
-        ),
-      ).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
+    every {
+      apiKeyServiceKeycloakImpl!!.listApplicationsByUser(user)
+    } returns
+      listOf(
+        buildApplication(user, TEST_1, 0),
+      )
 
-    Mockito.doReturn(Application()).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl).createApplication(
-      user,
-      TEST_1,
-    )
+    every {
+      apiKeyServiceKeycloakImpl!!.createApplication(user, TEST_1)
+    } returns Application()
 
     var apiKeys =
       apiKeyServiceKeycloakImpl!!.listApplicationsByUser(
         user,
       )
-    assert(apiKeys.size == 1)
+    Assertions.assertEquals(1, apiKeys.size)
 
-    Mockito.doReturn(Application()).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl).createApplication(
-      user,
-      TEST_2,
-    )
+    every {
+      apiKeyServiceKeycloakImpl!!.createApplication(user, TEST_2)
+    } returns Application()
 
-    Mockito
-      .doReturn(
-        List.of<ClientRepresentation?>(
-          buildClientRepresentation(user, TEST_1, 0),
-          buildClientRepresentation(user, TEST_2, 1),
-        ),
-      ).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
+    every {
+      apiKeyServiceKeycloakImpl!!.listApplicationsByUser(user)
+    } returns
+      listOf(
+        buildApplication(user, TEST_1, 0),
+        buildApplication(user, TEST_2, 1),
+      )
     apiKeys =
       apiKeyServiceKeycloakImpl!!.listApplicationsByUser(
         user,
       )
-    assert(apiKeys.size == 2)
+    Assertions.assertEquals(2, apiKeys.size)
   }
 
-  // It was very difficult to mock out the remove call as it returns a void. Commenting this test out.
-  fun testDeleteApiKey() {
-    val user = AuthenticatedUser().withUserId(UUID.fromString("f81780ef-148e-413d-8e00-6e755e4e2256"))
-    // Note: This can be quickly refactored into an integration test, but for now we mock creating.
-    Mockito.doReturn(Application()).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl).createApplication(
-      user,
-      TEST_1,
-    )
+  @Test
+  fun testGetTokenThrowsInvalidClientCredentialsOnKeycloak401() {
+    val builder = mockk<KeycloakBuilder>()
+    val userKeycloakClient = mockk<Keycloak>(relaxed = true)
 
-    val apiKey1 =
-      apiKeyServiceKeycloakImpl!!.createApplication(
-        user,
-        TEST_1,
+    every { builder.serverUrl(any()) } returns builder
+    every { builder.realm(any()) } returns builder
+    every { builder.grantType(any()) } returns builder
+    every { builder.clientId(any()) } returns builder
+    every { builder.clientSecret(any()) } returns builder
+    every { builder.resteasyClient(any()) } returns builder
+    every { builder.build() } returns userKeycloakClient
+    every { userKeycloakClient.tokenManager().accessTokenString } throws
+      NotAuthorizedException(Response.status(Response.Status.UNAUTHORIZED).build())
+
+    mockkStatic(KeycloakBuilder::class)
+    every { KeycloakBuilder.builder() } returns builder
+    every {
+      apiKeyServiceKeycloakImpl!!["authUserIdForClient"]("bad-client-id")
+    } returns "auth-user-id"
+    every { authUserOwnershipService.uniqueOwner("auth-user-id") } returns USER_ID
+
+    try {
+      Assertions.assertThrows(
+        InvalidClientCredentialsException::class.java,
+      ) { apiKeyServiceKeycloakImpl!!.getToken("bad-client-id", "bad-client-secret") }
+    } finally {
+      unmockkStatic(KeycloakBuilder::class)
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = ["", " ", "  \t"])
+  fun `token rejects blank client id before calling Keycloak`(clientId: String) {
+    Assertions.assertThrows(InvalidClientCredentialsException::class.java) {
+      apiKeyServiceKeycloakImpl!!.getToken(clientId, "secret")
+    }
+
+    verify(exactly = 0) { keycloakClient.realm(any()) }
+  }
+
+  @Test
+  fun `auth user lookup uses exact bounded client search`() {
+    val builder = mockk<KeycloakBuilder>()
+    val userKeycloakClient = mockk<Keycloak>(relaxed = true)
+    val clientResource = mockk<ClientResource>()
+    every { builder.serverUrl(any()) } returns builder
+    every { builder.realm(any()) } returns builder
+    every { builder.grantType(any()) } returns builder
+    every { builder.clientId(any()) } returns builder
+    every { builder.clientSecret(any()) } returns builder
+    every { builder.resteasyClient(any()) } returns builder
+    every { builder.build() } returns userKeycloakClient
+    every { userKeycloakClient.tokenManager().accessTokenString } returns "token"
+    every {
+      clientsResource.findAll("client-id", false, false, 0, 2)
+    } returns
+      listOf(
+        ClientRepresentation().apply {
+          id = CLIENT_INTERNAL_ID
+          clientId = "client-id"
+        },
       )
-    Mockito.doReturn(Application()).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl).createApplication(
-      user,
-      TEST_2,
-    )
+    every { clientsResource[CLIENT_INTERNAL_ID] } returns clientResource
+    every { clientResource.serviceAccountUser } returns
+      UserRepresentation().apply {
+        attributes = mapOf("user_id" to listOf(AUTH_USER_ID))
+      }
 
-    apiKeyServiceKeycloakImpl!!.createApplication(
-      user,
-      TEST_2,
-    )
+    mockkStatic(KeycloakBuilder::class)
+    every { KeycloakBuilder.builder() } returns builder
 
-    Mockito
-      .`when`<MutableList<ClientRepresentation?>?>(
-        clientsResource.findByClientId(
-          buildClientId(
-            "f81780ef-148e-413d-8e00-6e755e4e2256",
-            "0",
-          ),
-        ),
-      ).thenReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_1, 0)))
-    apiKeyServiceKeycloakImpl!!.deleteApplication(user, apiKey1.getId())
+    try {
+      Assertions.assertEquals("token", apiKeyServiceKeycloakImpl!!.getToken("client-id", "secret"))
+      verify(exactly = 1) {
+        clientsResource.findAll("client-id", false, false, 0, 2)
+      }
+      verify(exactly = 0) { clientsResource.findByClientId(any()) }
+    } finally {
+      unmockkStatic(KeycloakBuilder::class)
+    }
+  }
 
-    Mockito
-      .doReturn(
-        List.of<ClientRepresentation?>(
-          buildClientRepresentation(user, TEST_1, 0),
-        ),
-      ).`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
+  @Test
+  fun `auth user lookup rejects missing exact client`() {
+    every {
+      clientsResource.findAll("missing-client", false, false, 0, 2)
+    } returns emptyList()
 
-    var apiKeys =
-      apiKeyServiceKeycloakImpl!!.listApplicationsByUser(
-        user,
+    Assertions.assertThrows(InvalidClientCredentialsException::class.java) {
+      apiKeyServiceKeycloakImpl!!.getToken("missing-client", "secret")
+    }
+  }
+
+  @Test
+  fun `auth user lookup rejects ambiguous exact clients`() {
+    every {
+      clientsResource.findAll("ambiguous-client", false, false, 0, 2)
+    } returns
+      listOf(
+        ClientRepresentation().apply {
+          id = "first-client"
+          clientId = "ambiguous-client"
+        },
+        ClientRepresentation().apply {
+          id = "second-client"
+          clientId = "ambiguous-client"
+        },
       )
-    assert(apiKeys.size == 1)
-    assert("f81780ef-148e-413d-8e00-6e755e4e2256-0" == apiKeys.get(0)!!.getId())
 
-    Mockito
-      .`when`<MutableList<ClientRepresentation?>?>(
-        clientsResource.findByClientId(
-          buildClientId(
-            "f81780ef-148e-413d-8e00-6e755e4e2256",
-            "0",
-          ),
-        ),
-      ).thenReturn(List.of<ClientRepresentation?>(buildClientRepresentation(user, TEST_2, 0)))
-    apiKeyServiceKeycloakImpl!!.deleteApplication(user, "f81780ef-148e-413d-8e00-6e755e4e2256-0")
+    Assertions.assertThrows(InvalidClientCredentialsException::class.java) {
+      apiKeyServiceKeycloakImpl!!.getToken("ambiguous-client", "secret")
+    }
+  }
 
-    Mockito
-      .doReturn(mutableListOf<Any?>())
-      .`when`<ApplicationServiceKeycloakImpl?>(apiKeyServiceKeycloakImpl)
-      .listApplicationsByUser(user)
-    apiKeys =
-      apiKeyServiceKeycloakImpl!!.listApplicationsByUser(
-        user,
+  @Test
+  fun `token minting runs after the ownership transaction callback has ended`() {
+    val builder = mockk<KeycloakBuilder>()
+    val userKeycloakClient = mockk<Keycloak>(relaxed = true)
+    var ownershipCallbackActive = false
+
+    every {
+      apiKeyServiceKeycloakImpl!!["authUserIdForClient"]("client-id")
+    } returns AUTH_USER_ID
+    every {
+      authUserOwnershipService.withUniqueOwner<String>(AUTH_USER_ID, null, any())
+    } answers {
+      ownershipCallbackActive = true
+      try {
+        thirdArg<() -> String>().invoke()
+      } finally {
+        ownershipCallbackActive = false
+      }
+    }
+    every { builder.serverUrl(any()) } returns builder
+    every { builder.realm(any()) } returns builder
+    every { builder.grantType(any()) } returns builder
+    every { builder.clientId(any()) } returns builder
+    every { builder.clientSecret(any()) } returns builder
+    every { builder.resteasyClient(any()) } returns builder
+    every { builder.build() } returns userKeycloakClient
+    every { userKeycloakClient.tokenManager().accessTokenString } returns "token"
+
+    mockkStatic(KeycloakBuilder::class)
+    every { KeycloakBuilder.builder() } answers {
+      Assertions.assertFalse(
+        ownershipCallbackActive,
+        "Keycloak token minting must not run inside the ownership transaction callback.",
       )
-    assert(apiKeys.isEmpty())
+      builder
+    }
+
+    try {
+      Assertions.assertEquals("token", apiKeyServiceKeycloakImpl!!.getToken("client-id", "secret"))
+      Assertions.assertFalse(ownershipCallbackActive)
+    } finally {
+      unmockkStatic(KeycloakBuilder::class)
+    }
+  }
+
+  @Test
+  fun `token is discarded when unique owner changes during minting`() {
+    val builder = mockk<KeycloakBuilder>()
+    val userKeycloakClient = mockk<Keycloak>(relaxed = true)
+    val changedOwner = UUID.randomUUID()
+
+    every {
+      apiKeyServiceKeycloakImpl!!["authUserIdForClient"]("client-id")
+    } returns AUTH_USER_ID
+    every { authUserOwnershipService.uniqueOwner(AUTH_USER_ID) } returnsMany
+      listOf(USER_ID, changedOwner)
+    every { builder.serverUrl(any()) } returns builder
+    every { builder.realm(any()) } returns builder
+    every { builder.grantType(any()) } returns builder
+    every { builder.clientId(any()) } returns builder
+    every { builder.clientSecret(any()) } returns builder
+    every { builder.resteasyClient(any()) } returns builder
+    every { builder.build() } returns userKeycloakClient
+    every { userKeycloakClient.tokenManager().accessTokenString } returns "stale-token"
+
+    mockkStatic(KeycloakBuilder::class)
+    every { KeycloakBuilder.builder() } returns builder
+
+    try {
+      val exception =
+        Assertions.assertThrows(InvalidClientCredentialsException::class.java) {
+          apiKeyServiceKeycloakImpl!!.getToken("client-id", "secret")
+        }
+      Assertions.assertEquals("Invalid client_id or client_secret", exception.message)
+      verify(exactly = 2) { authUserOwnershipService.uniqueOwner(AUTH_USER_ID) }
+    } finally {
+      unmockkStatic(KeycloakBuilder::class)
+    }
+  }
+
+  @Test
+  fun `token is discarded when ownership disappears during minting`() {
+    val builder = mockk<KeycloakBuilder>()
+    val userKeycloakClient = mockk<Keycloak>(relaxed = true)
+    var snapshotCount = 0
+
+    every {
+      apiKeyServiceKeycloakImpl!!["authUserIdForClient"]("client-id")
+    } returns AUTH_USER_ID
+    every { authUserOwnershipService.uniqueOwner(AUTH_USER_ID) } answers {
+      if (++snapshotCount == 1) {
+        USER_ID
+      } else {
+        throw IllegalStateException("Authentication identity $AUTH_USER_ID has no unique owner")
+      }
+    }
+    every { builder.serverUrl(any()) } returns builder
+    every { builder.realm(any()) } returns builder
+    every { builder.grantType(any()) } returns builder
+    every { builder.clientId(any()) } returns builder
+    every { builder.clientSecret(any()) } returns builder
+    every { builder.resteasyClient(any()) } returns builder
+    every { builder.build() } returns userKeycloakClient
+
+    mockkStatic(KeycloakBuilder::class)
+    every { KeycloakBuilder.builder() } returns builder
+
+    try {
+      val exception =
+        Assertions.assertThrows(InvalidClientCredentialsException::class.java) {
+          apiKeyServiceKeycloakImpl!!.getToken("client-id", "secret")
+        }
+      Assertions.assertEquals("Invalid client_id or client_secret", exception.message)
+      verify(exactly = 2) { authUserOwnershipService.uniqueOwner(AUTH_USER_ID) }
+    } finally {
+      unmockkStatic(KeycloakBuilder::class)
+    }
+  }
+
+  @Test
+  fun `token client uses configured connect and read timeouts`() {
+    val httpClientBuilder = mockk<ClientBuilder>()
+    val httpClient = mockk<Client>()
+    val keycloakBuilder = mockk<KeycloakBuilder>()
+    val userKeycloakClient = mockk<Keycloak>(relaxed = true)
+
+    mockkStatic(ClientBuilderWrapper::class)
+    mockkStatic(KeycloakBuilder::class)
+    every {
+      apiKeyServiceKeycloakImpl!!["authUserIdForClient"]("client-id")
+    } returns AUTH_USER_ID
+    every { ClientBuilderWrapper.create(null, false) } returns httpClientBuilder
+    every { httpClientBuilder.register(any<Class<*>>(), any<Int>()) } returns httpClientBuilder
+    every { httpClientBuilder.connectTimeout(any(), any()) } returns httpClientBuilder
+    every { httpClientBuilder.readTimeout(any(), any()) } returns httpClientBuilder
+    every { httpClientBuilder.build() } returns httpClient
+    every { keycloakBuilder.serverUrl(any()) } returns keycloakBuilder
+    every { keycloakBuilder.realm(any()) } returns keycloakBuilder
+    every { keycloakBuilder.grantType(any()) } returns keycloakBuilder
+    every { keycloakBuilder.clientId(any()) } returns keycloakBuilder
+    every { keycloakBuilder.clientSecret(any()) } returns keycloakBuilder
+    every { keycloakBuilder.resteasyClient(any()) } returns keycloakBuilder
+    every { keycloakBuilder.build() } returns userKeycloakClient
+    every { userKeycloakClient.tokenManager().accessTokenString } returns "token"
+    every { KeycloakBuilder.builder() } returns keycloakBuilder
+
+    try {
+      Assertions.assertEquals("token", apiKeyServiceKeycloakImpl!!.getToken("client-id", "secret"))
+      verify(exactly = 1) { httpClientBuilder.connectTimeout(5_000, TimeUnit.MILLISECONDS) }
+      verify(exactly = 1) { httpClientBuilder.readTimeout(5_000, TimeUnit.MILLISECONDS) }
+      verify(exactly = 1) { keycloakBuilder.resteasyClient(httpClient) }
+    } finally {
+      unmockkStatic(KeycloakBuilder::class)
+      unmockkStatic(ClientBuilderWrapper::class)
+    }
   }
 
   private fun buildClientRepresentation(
@@ -352,24 +555,38 @@ internal class ApplicationServiceKeycloakImplTests {
     index: Int,
   ): ClientRepresentation {
     val clientRepresentation = ClientRepresentation()
-    clientRepresentation.setClientId(user.getUserId().toString() + "-" + index)
+    clientRepresentation.setClientId("${user.userId}-$index")
     clientRepresentation.setName(name)
     clientRepresentation.setSecret("test")
-    val attributes = HashMap<String?, String?>()
-    attributes.put("user_id", user.getUserId().toString())
-    attributes.put("client.secret.creation.time", "365")
+    val attributes =
+      hashMapOf(
+        "user_id" to user.userId.toString(),
+        "client.secret.creation.time" to "365",
+      )
     clientRepresentation.setAttributes(attributes)
     return clientRepresentation
   }
+
+  private fun buildApplication(
+    user: AuthenticatedUser,
+    name: String?,
+    index: Int,
+  ): Application =
+    Application()
+      .withClientId("${user.userId}-$index")
+      .withName(name)
+      .withClientSecret("test")
+      .withId(UUID.randomUUID().toString())
 
   companion object {
     private const val TEST_1 = "test1"
     private const val TEST_2 = "test2"
     private const val REALM_NAME = "testRealm"
+    private const val AUTH_USER_ID = "keycloak-create-auth-user"
+    private const val CLIENT_INTERNAL_ID = "keycloak-client-id"
+    private const val SERVICE_ACCOUNT_ID = "service-account-id"
+    private val USER_ID = UUID.fromString("624b9a6a-bc22-4734-9f2b-40dbf366adf7")
 
-    private fun buildClientId(
-      userId: String?,
-      index: String?,
-    ): String = userId + "-" + index
+    private fun buildClientId(userId: String?): String = "$userId-0"
   }
 }

@@ -1,13 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ActorDefinitionVersionRead
-import io.airbyte.api.model.generated.ConnectionStream
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.RefreshMode
+import io.airbyte.api.server.generated.models.ActorDefinitionVersionRead
+import io.airbyte.api.server.generated.models.ConnectionStream
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.RefreshMode
+import io.airbyte.api.server.generated.models.SupportState
 import io.airbyte.commons.server.handlers.StreamRefreshesHandler.Companion.connectionStreamsToStreamDescriptors
 import io.airbyte.commons.server.handlers.helpers.ConnectionTimelineEventHelper
 import io.airbyte.commons.server.scheduler.EventRunner
@@ -60,8 +61,8 @@ internal class StreamRefreshesHandlerTest {
   private val destinationId = UUID.randomUUID()
   private val connectionStream =
     listOf(
-      ConnectionStream().streamName("name1").streamNamespace("namespace1"),
-      ConnectionStream().streamName("name2"),
+      ConnectionStream(streamName = "name1", streamNamespace = "namespace1"),
+      ConnectionStream(streamName = "name2"),
     )
   private val streamDescriptors =
     listOf(
@@ -93,7 +94,7 @@ internal class StreamRefreshesHandlerTest {
     every { streamRefreshesRepository.saveAll(any<List<StreamRefresh>>()) } returns listOf()
     every { eventRunner.startNewManualSync(connectionId) } returns ManualOperationResult(jobId = 0L)
     every { connectionTimelineEventHelper.currentUserIdIfExist } returns UUID.randomUUID()
-    every { connectionTimelineEventService.writeEvent(any(), any(), any()) } returns
+    every { connectionTimelineEventService.writeEvent(any(), any(), any(), any()) } returns
       ConnectionTimelineEvent(
         connectionId = UUID.randomUUID(),
         eventType = ConnectionEvent.Type.REFRESH_STARTED.toString(),
@@ -128,7 +129,7 @@ internal class StreamRefreshesHandlerTest {
     every { streamRefreshesRepository.saveAll(any<List<StreamRefresh>>()) } returns listOf()
     every { eventRunner.startNewManualSync(connectionId) } returns ManualOperationResult(jobId = 0L)
     every { connectionTimelineEventHelper.currentUserIdIfExist } returns UUID.randomUUID()
-    every { connectionTimelineEventService.writeEvent(any(), any(), any()) } returns
+    every { connectionTimelineEventService.writeEvent(any(), any(), any(), any()) } returns
       ConnectionTimelineEvent(
         connectionId = UUID.randomUUID(),
         eventType = ConnectionEvent.Type.REFRESH_STARTED.toString(),
@@ -174,7 +175,18 @@ internal class StreamRefreshesHandlerTest {
 
   fun mockSupportRefresh(supportRefresh: Boolean) {
     every { connectionService.getStandardSync(connectionId) } returns StandardSync().withDestinationId(destinationId)
-    every { actorDefinitionVersionHandler.getActorDefinitionVersionForDestinationId(DestinationIdRequestBody().destinationId(destinationId)) } returns
-      ActorDefinitionVersionRead().supportsRefreshes(supportRefresh)
+    every { actorDefinitionVersionHandler.getActorDefinitionVersionForDestinationId(DestinationIdRequestBody(destinationId = destinationId)) } returns
+      actorDefinitionVersionRead(supportsRefreshes = supportRefresh)
   }
 }
+
+private fun actorDefinitionVersionRead(supportsRefreshes: Boolean = false) =
+  ActorDefinitionVersionRead(
+    dockerRepository = "repo",
+    dockerImageTag = "0.1.0",
+    supportsRefreshes = supportsRefreshes,
+    isVersionOverrideApplied = false,
+    supportState = SupportState.SUPPORTED,
+    supportsFileTransfer = false,
+    supportsDataActivation = false,
+  )

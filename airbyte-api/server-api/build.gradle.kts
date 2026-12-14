@@ -1,4 +1,10 @@
 import org.openapitools.generator.gradle.plugin.tasks.GenerateTask
+import org.yaml.snakeyaml.DumperOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.Constructor
+import org.yaml.snakeyaml.nodes.Tag
+import org.yaml.snakeyaml.representer.Representer
+import org.yaml.snakeyaml.resolver.Resolver
 
 plugins {
   id("io.airbyte.gradle.jvm.lib")
@@ -21,10 +27,17 @@ airbyte {
   }
 }
 
-dependencies {
-  annotationProcessor(libs.micronaut.openapi)
+// The OpenAPI-generated sources contain no Micronaut beans, so keep KSP from walking them.
+// KSP matches excludedSources against source roots, so list the exact generated roots (a fileTree would be ignored).
+ksp {
+  excludedSources.from(
+    layout.buildDirectory.dir("generated/api/server/src/main/kotlin"),
+    layout.buildDirectory.dir("generated/api/scim-server/src/main/kotlin"),
+  )
+}
 
-  ksp(libs.micronaut.openapi)
+dependencies {
+
   ksp(platform(libs.micronaut.platform))
   ksp(libs.bundles.micronaut.annotation.processor)
   ksp(libs.v3.swagger.annotations)
@@ -37,18 +50,12 @@ dependencies {
   implementation(libs.bundles.micronaut)
   implementation(libs.jakarta.annotation.api)
   implementation(libs.jakarta.ws.rs.api)
-  implementation(libs.jakarta.validation.api)
   implementation(libs.jackson.datatype)
   implementation(libs.jackson.databind)
-  implementation(libs.micronaut.security.oauth2)
-  implementation(libs.micronaut.security)
-  implementation(libs.micronaut.security.jwt)
-  implementation(libs.openapi.jackson.databind.nullable)
   implementation(libs.reactor.core)
   implementation(libs.slf4j.api)
-  implementation(libs.swagger.annotations)
   implementation(project(":oss:airbyte-commons"))
-  implementation(project(":oss:airbyte-commons-auth"))
+  implementation(project(":oss:airbyte-commons-micronaut"))
 
   compileOnly(libs.v3.swagger.annotations)
 
@@ -56,86 +63,63 @@ dependencies {
   testImplementation(libs.bundles.junit)
   testImplementation(libs.bundles.jackson)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
-  testImplementation(libs.mockk)
-  testImplementation(libs.mockwebserver)
-  testImplementation(libs.kotlin.test.runner.junit5)
+  testImplementation(libs.network.json.validator)
 }
 
 val specFile = "$projectDir/src/main/openapi/config.yaml"
+val scimSpecFile = "$projectDir/src/main/openapi/scim.yaml"
+
+// The kotlin-server generator copies an operation into the API interface of every tag it carries.
+// Generate from a copy of the spec that keeps only the first tag, so each operation belongs to one
+// interface and a controller doesn't inherit operations it does not serve.
+val firstTagSpecFile = layout.buildDirectory.file("openapi/config-first-tag.yaml")
+val genFirstTagSpec =
+  tasks.register("genFirstTagSpec") {
+    inputs.file(specFile).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(firstTagSpecFile)
+
+    doLast {
+      // leave unquoted dates (in examples) as strings, so the copy differs from the spec only in tags
+      val resolver =
+        object : Resolver() {
+          override fun addImplicitResolvers() {
+            addImplicitResolver(Tag.BOOL, BOOL, "yYnNtTfFoO")
+            addImplicitResolver(Tag.INT, INT, "-+0123456789")
+            addImplicitResolver(Tag.FLOAT, FLOAT, "-+0123456789.")
+            addImplicitResolver(Tag.MERGE, MERGE, "<")
+            addImplicitResolver(Tag.NULL, NULL, "~nN\u0000")
+            addImplicitResolver(Tag.NULL, EMPTY, null)
+            addImplicitResolver(Tag.YAML, YAML, "!&*")
+          }
+        }
+      val yaml = Yaml(Constructor(), Representer(), DumperOptions().apply { defaultFlowStyle = DumperOptions.FlowStyle.BLOCK }, resolver)
+      val spec = file(specFile).reader().use { yaml.load<MutableMap<String, Any?>>(it) }
+      @Suppress("UNCHECKED_CAST")
+      val paths = spec["paths"] as Map<String, Map<String, Any?>>
+      paths.values.flatMap { it.values }.filterIsInstance<MutableMap<String, Any?>>().forEach { operation ->
+        (operation["tags"] as? List<*>)?.let { tags -> operation["tags"] = tags.take(1) }
+      }
+      firstTagSpecFile.get().asFile.writer().use { yaml.dump(spec, it) }
+    }
+  }
 
 val genApiServer =
   tasks.register<GenerateTask>("generateApiServer") {
     val serverOutputDir = "${getLayout().buildDirectory.get()}/generated/api/server"
 
-    inputs.file(specFile).withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir(serverOutputDir)
-
-    generatorName = "jaxrs-spec"
-    inputSpec = specFile
-    outputDir = serverOutputDir
-    templateDir.set("$projectDir/src/main/resources/templates/jaxrs-spec")
-
-    apiPackage = "io.airbyte.api.generated"
-    invokerPackage = "io.airbyte.api.invoker.generated"
-    modelPackage = "io.airbyte.api.model.generated"
-
-    schemaMappings =
-      mapOf(
-        "OAuthConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "SourceDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
-        "SourceConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "DestinationDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
-        "DestinationConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "StreamJsonSchema" to "com.fasterxml.jackson.databind.JsonNode",
-        "StateBlob" to "com.fasterxml.jackson.databind.JsonNode",
-        "FieldSchema" to "com.fasterxml.jackson.databind.JsonNode",
-        "MapperConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "DeclarativeManifest" to "com.fasterxml.jackson.databind.JsonNode",
-        "SecretPersistenceConfigurationJson" to "com.fasterxml.jackson.databind.JsonNode",
-        "ConnectorBuilderProjectTestingValues" to "com.fasterxml.jackson.databind.JsonNode",
-        "BillingEvent" to "com.fasterxml.jackson.databind.JsonNode",
-        "ConnectorIPCOptions" to "com.fasterxml.jackson.databind.JsonNode",
-      )
-
-    generateApiDocumentation = false
-
-    configOptions =
-      mapOf(
-        "dateLibrary" to "java8",
-        "generatePom" to "false",
-        "interfaceOnly" to "true",
-        "hideGenerationTimestamp" to "true",
-            /*
-            JAX-RS generator does not respect nullable properties defined in the OpenApi Spec.
-            It means that if a field is not nullable but not set it is still returning a null value for this field in the serialized json.
-            The below Jackson annotation is made to only keep non null values in serialized json.
-            We are not yet using nullable=true properties in our OpenApi so this is a valid workaround at the moment to circumvent the default JAX-RS behavior described above.
-            Feel free to read the conversation on https://github.com/airbytehq/airbyte/pull/13370 for more details.
-             */
-        "additionalModelTypeAnnotations" to
-          "\n@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)",
-        // Generate separate classes for each endpoint "domain"
-        "useTags" to "true",
-        "useJakartaEe" to "true",
-      )
-
-    doLast {
-      // Remove unnecessary invoker classes to avoid Micronaut picking them up and registering them as beans
-      delete("${outputDir.get()}/src/gen/java/${invokerPackage.get().replace(".", "/").replace("-","_")}")
-    }
-  }
-
-val genApiServer2 =
-  tasks.register<GenerateTask>("genApiServer2") {
-    val serverOutputDir = "${getLayout().buildDirectory.get()}/generated/api/server2"
-
-    inputs.file(specFile).withPathSensitivity(PathSensitivity.RELATIVE)
+    dependsOn(genFirstTagSpec)
+    inputs.file(firstTagSpecFile).withPathSensitivity(PathSensitivity.RELATIVE)
     outputs.dir(serverOutputDir)
 
     generatorName = "kotlin-server"
-    inputSpec = specFile
+    inputSpec = firstTagSpecFile.get().asFile.path
     outputDir = serverOutputDir
+    // the generator never deletes files, so interfaces dropped from the spec would otherwise linger
+    cleanupOutput = true
+    // templates/kotlin-server is shared with the SCIM generator. This flag turns on the template
+    // behavior the Config API wire format relies on (empty collection defaults, enum toString), which
+    // SCIM does not use.
+    additionalProperties = mapOf("javaModelParity" to true)
     templateDir.set("$projectDir/src/main/resources/templates/kotlin-server")
 
     packageName = "io.airbyte.api.server.generated"
@@ -156,75 +140,87 @@ val genApiServer2 =
         "useJakartaEe" to "true",
       )
 
+    // Keep the schemaMappings here, in generateApiDocs below, and in
+    // server-api-client/build.gradle.kts (genApiClient) in sync — the client is generated
+    // from this module's spec in a separate module.
     schemaMappings =
       mapOf(
         "OAuthConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
         "SourceDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
         "SourceConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteData" to "com.fasterxml.jackson.databind.JsonNode",
+        "DestinationExecuteData" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "FusionSearchResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "FusionSearchStatusResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "FusionUsageWindow" to "io.airbyte.api.model.FusionUsageWindow",
+        "DestinationExecuteResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "SkillDocsResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteParams" to "com.fasterxml.jackson.databind.JsonNode",
+        "DestinationExecuteParams" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteMeta" to "com.fasterxml.jackson.databind.JsonNode",
+        "DestinationExecuteMeta" to "com.fasterxml.jackson.databind.JsonNode",
         "DestinationDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
         "DestinationConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
         "StreamJsonSchema" to "com.fasterxml.jackson.databind.JsonNode",
         "StateBlob" to "com.fasterxml.jackson.databind.JsonNode",
         "FieldSchema" to "com.fasterxml.jackson.databind.JsonNode",
         "MapperConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
+        // Polymorphic on `type`; generated as opaque JsonNode and parsed into the
+        // domain sealed class via Jackson @JsonTypeInfo. See config.yaml note —
+        // an OpenAPI discriminator here breaks kotlin-server/jaxrs-spec codegen.
+        "PrivateLinkServiceConfig" to "com.fasterxml.jackson.databind.JsonNode",
         "DeclarativeManifest" to "com.fasterxml.jackson.databind.JsonNode",
         "SecretPersistenceConfigurationJson" to "com.fasterxml.jackson.databind.JsonNode",
         "ConnectorBuilderProjectTestingValues" to "com.fasterxml.jackson.databind.JsonNode",
         "BillingEvent" to "com.fasterxml.jackson.databind.JsonNode",
         "ConnectorIPCOptions" to "com.fasterxml.jackson.databind.JsonNode",
+        "AuditLogDetails" to "com.fasterxml.jackson.databind.JsonNode",
       )
   }
 
-val genApiClient =
-  tasks.register<GenerateTask>("genApiClient") {
-    val clientOutputDir = "${getLayout().buildDirectory.get()}/generated/api/client"
+val genScimApiServer =
+  tasks.register<GenerateTask>("genScimApiServer") {
+    val serverOutputDir = "${getLayout().buildDirectory.get()}/generated/api/scim-server"
 
-    inputs.file(specFile).withPathSensitivity(PathSensitivity.RELATIVE)
-    outputs.dir(clientOutputDir)
+    inputs.file(scimSpecFile).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(serverOutputDir)
 
-    generatorName = "kotlin"
-    inputSpec = specFile
-    outputDir = clientOutputDir
+    generatorName = "kotlin-server"
+    inputSpec = scimSpecFile
+    outputDir = serverOutputDir
+    templateDir.set("$projectDir/src/main/resources/templates/kotlin-server")
 
-    apiPackage = "io.airbyte.api.client.generated"
-    invokerPackage = "io.airbyte.api.client.invoker.generated"
-    modelPackage = "io.airbyte.api.client.model.generated"
+    doFirst {
+      delete(serverOutputDir)
+    }
+
+    packageName = "io.airbyte.api.scim.generated"
 
     schemaMappings =
       mapOf(
-        "OAuthConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "SourceDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
-        "SourceConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "DestinationDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
-        "DestinationConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "StreamJsonSchema" to "com.fasterxml.jackson.databind.JsonNode",
-        "StateBlob" to "com.fasterxml.jackson.databind.JsonNode",
-        "FieldSchema" to "com.fasterxml.jackson.databind.JsonNode",
-        "MapperConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
-        "DeclarativeManifest" to "com.fasterxml.jackson.databind.JsonNode",
-        "SecretPersistenceConfigurationJson" to "com.fasterxml.jackson.databind.JsonNode",
-        "ConnectorBuilderProjectTestingValues" to "com.fasterxml.jackson.databind.JsonNode",
-        "BillingEvent" to "com.fasterxml.jackson.databind.JsonNode",
-        "ConnectorIPCOptions" to "com.fasterxml.jackson.databind.JsonNode",
+        "ScimUserRequest" to "io.airbyte.api.scim.ScimUserRequest",
+        "ScimGroupRequest" to "io.airbyte.api.scim.ScimGroupRequest",
+        "ScimPatchRequest" to "io.airbyte.api.scim.ScimPatchRequest",
       )
 
     generateApiDocumentation = false
 
     configOptions =
       mapOf(
+        "dateLibrary" to "java8",
         "enumPropertyNaming" to "UPPERCASE",
         "generatePom" to "false",
         "interfaceOnly" to "true",
-        "serializationLibrary" to "jackson",
+        "library" to "jaxrs-spec",
+        "returnResponse" to "true",
+        "additionalModelTypeAnnotations" to
+          "\n@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)",
+        "useTags" to "true",
+        "useJakartaEe" to "true",
       )
-
-    doLast {
-      val apiClientPath = "${outputDir.get()}/src/main/kotlin/org/openapitools/client/infrastructure/ApiClient.kt"
-      updateApiClientWithFailsafe(apiClientPath)
-      updateDomainClientsWithFailsafe("${outputDir.get()}/src/main/kotlin/io/airbyte/api/client/generated")
-      configureApiSerializer("${outputDir.get()}/src/main/kotlin/org/openapitools/client/infrastructure/Serializer.kt")
-    }
   }
+
 
 val genApiDocs =
   tasks.register<GenerateTask>("generateApiDocs") {
@@ -238,20 +234,37 @@ val genApiDocs =
     invokerPackage = "io.airbyte.api.client.invoker.generated"
     modelPackage = "io.airbyte.api.client.model.generated"
 
+    // Document FusionUsageWindow from the schema; only JVM generators map its handwritten model.
     schemaMappings =
       mapOf(
         "OAuthConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
         "SourceDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
         "SourceConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteData" to "com.fasterxml.jackson.databind.JsonNode",
+        "DestinationExecuteData" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "FusionSearchResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "FusionSearchStatusResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "DestinationExecuteResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "SkillDocsResponse" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteParams" to "com.fasterxml.jackson.databind.JsonNode",
+        "DestinationExecuteParams" to "com.fasterxml.jackson.databind.JsonNode",
+        "SourceExecuteMeta" to "com.fasterxml.jackson.databind.JsonNode",
+        "DestinationExecuteMeta" to "com.fasterxml.jackson.databind.JsonNode",
         "DestinationDefinitionSpecification" to "com.fasterxml.jackson.databind.JsonNode",
         "DestinationConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
         "StreamJsonSchema" to "com.fasterxml.jackson.databind.JsonNode",
         "StateBlob" to "com.fasterxml.jackson.databind.JsonNode",
         "FieldSchema" to "com.fasterxml.jackson.databind.JsonNode",
         "MapperConfiguration" to "com.fasterxml.jackson.databind.JsonNode",
+        // Polymorphic on `type`; generated as opaque JsonNode and parsed into the
+        // domain sealed class via Jackson @JsonTypeInfo. See config.yaml note —
+        // an OpenAPI discriminator here breaks kotlin-server/jaxrs-spec codegen.
+        "PrivateLinkServiceConfig" to "com.fasterxml.jackson.databind.JsonNode",
         "ConnectorBuilderProjectTestingValues" to "com.fasterxml.jackson.databind.JsonNode",
         "BillingEvent" to "com.fasterxml.jackson.databind.JsonNode",
         "ConnectorIPCOptions" to "com.fasterxml.jackson.databind.JsonNode",
+        "AuditLogDetails" to "com.fasterxml.jackson.databind.JsonNode",
       )
 
     generateApiDocumentation = false
@@ -266,16 +279,10 @@ val genApiDocs =
 
 sourceSets {
   main {
-    java {
-      srcDirs(
-        "${project.layout.buildDirectory.get()}/generated/api/server/src/gen/java",
-        "$projectDir/src/main/java",
-      )
-    }
     kotlin {
       srcDirs(
-        "${project.layout.buildDirectory.get()}/generated/api/server2/src/main/kotlin",
-        "${project.layout.buildDirectory.get()}/generated/api/client/src/main/kotlin",
+        "${project.layout.buildDirectory.get()}/generated/api/server/src/main/kotlin",
+        "${project.layout.buildDirectory.get()}/generated/api/scim-server/src/main/kotlin",
         "$projectDir/src/main/kotlin",
       )
     }
@@ -285,147 +292,23 @@ sourceSets {
   }
 }
 
-tasks.named("compileJava") {
-  dependsOn(genApiDocs, genApiServer)
-}
-
-tasks.withType<JavaCompile>().configureEach {
-  options.compilerArgs = listOf("-parameters")
-}
-
 tasks.named("compileKotlin") {
-  dependsOn(genApiClient, genApiServer2)
+  dependsOn(genApiDocs, genApiServer, genScimApiServer)
 }
 
 // uses afterEvaluate because at configuration time, the kspKotlin task does not exist.
 afterEvaluate {
   tasks.named("kspKotlin").configure {
-    mustRunAfter(genApiDocs, genApiClient, genApiServer, genApiServer2)
+    mustRunAfter(genApiDocs, genApiServer, genScimApiServer)
   }
 }
 
-// Even though Kotlin is excluded on Spotbugs, this project
-// still runs into spotbug issues. Working theory is that
-// generated code is being picked up. Disable as a short-term fix.
-tasks.named("spotbugsMain") {
-  enabled = false
-}
 
-private fun updateApiClientWithFailsafe(clientPath: String) {
-  /*
-   * UPDATE ApiClient.kt to use Failsafe.
-   */
-  val apiClientFile = file(clientPath)
-  var apiClientFileText =
-    apiClientFile
-      .readText()
-      // replace class declaration
-      .replace(
-        "open class ApiClient(val baseUrl: String, val client: Call.Factory = defaultClient) {",
-        "open class ApiClient(val baseUrl: String, val client: Call.Factory = defaultClient, val policy : RetryPolicy<Response> = RetryPolicy.ofDefaults()) {",
-      )
-      // replace execute call
-      .replace(
-        "val response = client.newCall(request).execute()",
-        """val call = client.newCall(request)
-        val failsafeCall = FailsafeCall.with(policy).compose(call)
-        val response: Response = failsafeCall.execute()""",
-      )
-
-  // add imports if not exist
-  if (!apiClientFileText.contains("import dev.failsafe.RetryPolicy")) {
-    val newImports = """import dev.failsafe.RetryPolicy
-import dev.failsafe.okhttp.FailsafeCall"""
-    apiClientFileText = apiClientFileText.replaceFirst("import ", "$newImports\nimport ")
+// Every Kotlin source here is generated; the models annotate constructor parameters (@JsonProperty,
+// @field:Valid, ...). Keep the current parameter-only annotation target and drop the K2 warning that
+// the default will change, which nothing hand-written can act on in this module.
+kotlin {
+  compilerOptions {
+    freeCompilerArgs.add("-Xannotation-default-target=first-only")
   }
-  apiClientFile.writeText(apiClientFileText)
-}
-
-private fun updateDomainClientsWithFailsafe(clientPath: String) {
-  /*
-   * UPDATE domain clients to use Failsafe.
-   */
-  val dir = file(clientPath)
-  dir.walk().forEach { domainClient ->
-    if (domainClient.name.endsWith(".kt")) {
-      var domainClientFileText = domainClient.readText()
-
-      // replace class declaration
-      domainClientFileText =
-        domainClientFileText.replace(
-          "class (\\S+)\\(basePath: kotlin.String = defaultBasePath, client: Call.Factory = ApiClient.defaultClient\\) : ApiClient\\(basePath, client\\)"
-            .toRegex(),
-          "class $1(basePath: kotlin.String = defaultBasePath, client: Call.Factory = ApiClient.defaultClient, policy : RetryPolicy<okhttp3.Response> = RetryPolicy.ofDefaults()) : ApiClient(basePath, client, policy)",
-        )
-
-      // add imports if not exist
-      if (!domainClientFileText.contains("import dev.failsafe.RetryPolicy")) {
-        val newImports = "import dev.failsafe.RetryPolicy"
-        domainClientFileText = domainClientFileText.replaceFirst("import ", "$newImports\nimport ")
-      }
-
-      domainClient.writeText(domainClientFileText)
-    }
-  }
-}
-
-private fun updateDomainClientsToIncludeHttpResponseBodyOnClientException(clientPath: String) {
-  val dir = file(clientPath)
-  dir.walk().forEach { domainClient ->
-    if (domainClient.name.endsWith(".kt")) {
-      val domainClientFileText =
-        domainClient.readText().replace(
-          "throw ClientException(\"Client error : \${localVarError.statusCode} \${localVarError.message.orEmpty()}\", localVarError.statusCode, localVarResponse)",
-          "throw ClientException(\"Client error : \${localVarError.statusCode} \${localVarError.message.orEmpty()} \${localVarError.body ?: \"\"}\", localVarError.statusCode, localVarResponse)",
-        )
-
-      domainClient.writeText(domainClientFileText)
-    }
-  }
-}
-
-private fun configureApiSerializer(serializerPath: String) {
-  /*
-   * UPDATE Serializer to match the Java generator's version
-   */
-  val serializerFile = file(serializerPath)
-
-  val imports =
-    listOf(
-      "import com.fasterxml.jackson.annotation.JsonInclude",
-      "import com.fasterxml.jackson.databind.ObjectMapper",
-      "import com.fasterxml.jackson.databind.DeserializationFeature",
-      "import com.fasterxml.jackson.databind.SerializationFeature",
-      "import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule",
-      "import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper",
-      "import org.openapitools.jackson.nullable.JsonNullableModule",
-    )
-
-  val body =
-    """
-object Serializer {
-    @JvmStatic
-    val jacksonObjectMapper: ObjectMapper = jacksonObjectMapper()
-        .findAndRegisterModules()
-        .setSerializationInclusion(JsonInclude.Include.NON_NULL)
-        .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
-        .configure(DeserializationFeature.FAIL_ON_INVALID_SUBTYPE, false)
-        .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-        .enable(SerializationFeature.WRITE_ENUMS_USING_TO_STRING)
-        .enable(DeserializationFeature.READ_ENUMS_USING_TO_STRING)
-        .disable(DeserializationFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
-        .registerModule(JavaTimeModule())
-        .registerModule(JsonNullableModule())
-}
-    """.trimIndent()
-
-  serializerFile.writeText(
-    """
-package org.openapitools.client.infrastructure
-    
-${imports.joinToString("\n")}
-    
-$body
-    """.trimIndent(),
-  )
 }

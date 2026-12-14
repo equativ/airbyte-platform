@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.notification
@@ -8,17 +8,22 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.FieldTransform
-import io.airbyte.api.model.generated.StreamAttributePrimaryKeyUpdate
-import io.airbyte.api.model.generated.StreamAttributeTransform
-import io.airbyte.api.model.generated.StreamDescriptor
-import io.airbyte.api.model.generated.StreamTransform
-import io.airbyte.api.model.generated.StreamTransformUpdateStream
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.FieldTransform
+import io.airbyte.api.server.generated.models.StreamAttributePrimaryKeyUpdate
+import io.airbyte.api.server.generated.models.StreamAttributeTransform
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamTransform
+import io.airbyte.api.server.generated.models.StreamTransformUpdateStream
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.FailureReason
 import io.airbyte.config.SlackNotificationConfiguration
+import io.airbyte.notification.SlackNotificationClient.Companion.SLACK_SECTION_TEXT_MAX_LENGTH
+import io.airbyte.notification.SlackNotificationClient.Companion.buildSchemaDiffToApplyNotification
+import io.airbyte.notification.SlackNotificationClient.Companion.buildSchemaPropagationNotification
 import io.airbyte.notification.SlackNotificationClient.Companion.buildSummary
+import io.airbyte.notification.SlackNotificationClient.Companion.sanitizePayloadForWebhook
+import io.airbyte.notification.SlackNotificationClient.Companion.truncateSummary
 import io.airbyte.notification.messages.ConnectionInfo
 import io.airbyte.notification.messages.DestinationInfo
 import io.airbyte.notification.messages.SchemaUpdateNotification
@@ -30,7 +35,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.IOException
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -40,7 +44,6 @@ internal class SlackNotificationClientTest {
   private lateinit var server: HttpServer
 
   @BeforeEach
-  @Throws(IOException::class)
   fun setup() {
     server = HttpServer.create(InetSocketAddress(0), 0)
     server.setExecutor(null) // creates a default executor
@@ -80,7 +83,6 @@ internal class SlackNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testEmptyWebhookUrl() {
     val client =
       SlackNotificationClient(SlackNotificationConfiguration())
@@ -108,7 +110,6 @@ internal class SlackNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifyJobFailure() {
     server.createContext(TEST_PATH, ServerHandler(EXPECTED_FAIL_MESSAGE))
     val summary =
@@ -137,7 +138,6 @@ internal class SlackNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifyJobSuccess() {
     server.createContext(TEST_PATH, ServerHandler(EXPECTED_SUCCESS_MESSAGE))
     val summary =
@@ -166,7 +166,112 @@ internal class SlackNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
+  fun testNotifyJobQueued() {
+    server.createContext(TEST_PATH, ServerHandler(EXPECTED_QUEUED_MESSAGE))
+    val summary =
+      SyncSummary(
+        WorkspaceInfo(null, null, null),
+        ConnectionInfo(UUID.randomUUID(), CONNECTION_NAME, LOG_URL),
+        SourceInfo(UUID.randomUUID(), SOURCE_TEST, "http://source"),
+        DestinationInfo(UUID.randomUUID(), DESTINATION_TEST, "http://destination"),
+        JOB_ID,
+        false,
+        null,
+        null,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        null,
+        null,
+        null,
+      )
+    val client =
+      SlackNotificationClient(SlackNotificationConfiguration().withWebhook(WEBHOOK_URL + server.address.port + TEST_PATH))
+    Assertions.assertTrue(client.notifyJobQueued(summary, ""))
+  }
+
+  @Test
+  fun testNotifyJobQueuedToGenericWebhookOmitsCompletionSections() {
+    server.createContext(TEST_PATH, QueuedRichPayloadHandler(EXPECTED_QUEUED_MESSAGE))
+    val summary =
+      SyncSummary(
+        WorkspaceInfo(null, null, null),
+        ConnectionInfo(UUID.randomUUID(), CONNECTION_NAME, LOG_URL),
+        SourceInfo(UUID.randomUUID(), SOURCE_TEST, "http://source"),
+        DestinationInfo(UUID.randomUUID(), DESTINATION_TEST, "http://destination"),
+        JOB_ID,
+        false,
+        null,
+        null,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        null,
+        null,
+        null,
+      )
+    val client =
+      SlackNotificationClient(SlackNotificationConfiguration().withWebhook(WEBHOOK_URL + server.address.port + TEST_PATH))
+    Assertions.assertTrue(client.notifyJobQueued(summary, ""))
+  }
+
+  @Test
+  fun testNotifyJobSuccessToGenericWebhookPreservesRichPayload() {
+    server.createContext(TEST_PATH, RichPayloadHandler(EXPECTED_SUCCESS_MESSAGE))
+    val summary =
+      SyncSummary(
+        WorkspaceInfo(null, null, null),
+        ConnectionInfo(UUID.randomUUID(), CONNECTION_NAME, LOG_URL),
+        SourceInfo(UUID.randomUUID(), SOURCE_TEST, "http://source"),
+        DestinationInfo(UUID.randomUUID(), DESTINATION_TEST, "http://destination"),
+        JOB_ID,
+        false,
+        null,
+        null,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        JOB_DESCRIPTION,
+        null,
+        null,
+      )
+    val client =
+      SlackNotificationClient(SlackNotificationConfiguration().withWebhook(WEBHOOK_URL + server.address.port + TEST_PATH))
+    Assertions.assertTrue(client.notifyJobSuccess(summary, ""))
+  }
+
+  @Test
+  fun testSanitizePayloadForGoogleChatWebhookUsesTextOnlyPayload() {
+    val payload = Jsons.deserialize("""{"text":"hello","blocks":[{"type":"section"}],"data":{"jobId":1}}""")
+
+    val sanitized = sanitizePayloadForWebhook(payload, "https://chat.googleapis.com/v1/spaces/test/messages?key=abc&token=def")
+
+    Assertions.assertEquals("hello", sanitized["text"].asText())
+    Assertions.assertFalse(sanitized.has("blocks"))
+    Assertions.assertFalse(sanitized.has("data"))
+  }
+
+  @Test
+  fun testSanitizePayloadForGenericWebhookPreservesRichPayload() {
+    val payload = Jsons.deserialize("""{"text":"hello","blocks":[{"type":"section"}],"data":{"jobId":1}}""")
+
+    val sanitized = sanitizePayloadForWebhook(payload, "https://example.com/webhooks/custom")
+
+    Assertions.assertEquals("hello", sanitized["text"].asText())
+    Assertions.assertTrue(sanitized.has("blocks"))
+    Assertions.assertTrue(sanitized.has("data"))
+  }
+
+  @Test
   fun testNotifyConnectionDisabled() {
     val expectedNotificationMessage =
       String.format(
@@ -210,7 +315,6 @@ internal class SlackNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifyConnectionDisabledWarning() {
     val expectedNotificationWarningMessage =
       String.format(
@@ -255,11 +359,10 @@ internal class SlackNotificationClientTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testNotifySchemaPropagated() {
     val connectionId = UUID.randomUUID()
     val sourceId = UUID.randomUUID()
-    val diff = CatalogDiff()
+    val diff = CatalogDiff(transforms = emptyList())
     val workspaceName = ""
     val workspaceUrl = "http://airbyte.io/workspaces/123"
     val connectionName = "PSQL ->> BigQuery"
@@ -292,7 +395,7 @@ internal class SlackNotificationClientTest {
   fun testNotifySchemaDiffToApply() {
     val connectionId = UUID.randomUUID()
     val sourceId = UUID.randomUUID()
-    val diff = CatalogDiff()
+    val diff = CatalogDiff(transforms = emptyList())
     val workspaceName = ""
     val workspaceUrl = "http://airbyte.io/workspaces/123"
     val connectionName = "PSQL ->> BigQuery"
@@ -324,7 +427,7 @@ internal class SlackNotificationClientTest {
   fun testNotifySchemaDiffToApplyWhenPropagationDisabled() {
     val connectionId = UUID.randomUUID()
     val sourceId = UUID.randomUUID()
-    val diff = CatalogDiff()
+    val diff = CatalogDiff(transforms = emptyList())
     val workspaceName = ""
     val workspaceUrl = "http://airbyte.io/workspaces/123"
     val connectionName = "PSQL ->> BigQuery"
@@ -354,17 +457,20 @@ internal class SlackNotificationClientTest {
 
   @Test
   fun buildSummaryNewStreamTest() {
-    val diff = CatalogDiff()
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.ADD_STREAM)
-        .streamDescriptor(StreamDescriptor().name("foo").namespace("ns")),
-    )
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.ADD_STREAM)
-        .streamDescriptor(StreamDescriptor().name("invoices")),
-    )
+    val diff =
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.ADD_STREAM,
+              streamDescriptor = StreamDescriptor(name = "foo", namespace = "ns"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.ADD_STREAM,
+              streamDescriptor = StreamDescriptor(name = "invoices"),
+            ),
+          ),
+      )
 
     val expected =
       """
@@ -377,17 +483,20 @@ internal class SlackNotificationClientTest {
 
   @Test
   fun buildSummaryDeletedStreamTest() {
-    val diff = CatalogDiff()
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.REMOVE_STREAM)
-        .streamDescriptor(StreamDescriptor().name("deprecated")),
-    )
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.REMOVE_STREAM)
-        .streamDescriptor(StreamDescriptor().name("also_removed").namespace("schema1")),
-    )
+    val diff =
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.REMOVE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "deprecated"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.REMOVE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "also_removed", namespace = "schema1"),
+            ),
+          ),
+      )
 
     val expected =
       """
@@ -400,65 +509,74 @@ internal class SlackNotificationClientTest {
 
   @Test
   fun buildSummaryUpdatedPkTest() {
-    val diff = CatalogDiff()
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .updateStream(
-          StreamTransformUpdateStream()
-            .streamAttributeTransforms(
-              listOf(
-                StreamAttributeTransform()
-                  .transformType(StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY)
-                  .updatePrimaryKey(
-                    StreamAttributePrimaryKeyUpdate()
-                      .newPrimaryKey(listOf(listOf("new_pk"))),
-                  ),
-              ),
-            ),
-        ).streamDescriptor(StreamDescriptor().name("stream_with_added_pk")),
-    )
-
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .updateStream(
-          StreamTransformUpdateStream()
-            .streamAttributeTransforms(
-              listOf(
-                StreamAttributeTransform()
-                  .transformType(StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY)
-                  .updatePrimaryKey(
-                    StreamAttributePrimaryKeyUpdate()
-                      .oldPrimaryKey(listOf(listOf("also_old_pk")))
-                      .newPrimaryKey(
-                        listOf(
-                          listOf("new_pk"),
-                          listOf("this_one_is_compound"),
-                        ),
+    val diff =
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              updateStream =
+                StreamTransformUpdateStream(
+                  streamAttributeTransforms =
+                    listOf(
+                      StreamAttributeTransform(
+                        transformType = StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY,
+                        updatePrimaryKey =
+                          StreamAttributePrimaryKeyUpdate(
+                            newPrimaryKey = listOf(listOf("new_pk")),
+                          ),
+                        breaking = false,
                       ),
-                  ),
-              ),
+                    ),
+                  fieldTransforms = emptyList(),
+                ),
+              streamDescriptor = StreamDescriptor(name = "stream_with_added_pk"),
             ),
-        ).streamDescriptor(StreamDescriptor().name("another_stream_with_new_pk")),
-    )
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .updateStream(
-          StreamTransformUpdateStream()
-            .streamAttributeTransforms(
-              listOf(
-                StreamAttributeTransform()
-                  .transformType(StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY)
-                  .updatePrimaryKey(
-                    StreamAttributePrimaryKeyUpdate()
-                      .oldPrimaryKey(listOf(listOf("this_pk_is_removed"))),
-                  ),
-              ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              updateStream =
+                StreamTransformUpdateStream(
+                  streamAttributeTransforms =
+                    listOf(
+                      StreamAttributeTransform(
+                        transformType = StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY,
+                        updatePrimaryKey =
+                          StreamAttributePrimaryKeyUpdate(
+                            oldPrimaryKey = listOf(listOf("also_old_pk")),
+                            newPrimaryKey =
+                              listOf(
+                                listOf("new_pk"),
+                                listOf("this_one_is_compound"),
+                              ),
+                          ),
+                        breaking = false,
+                      ),
+                    ),
+                  fieldTransforms = emptyList(),
+                ),
+              streamDescriptor = StreamDescriptor(name = "another_stream_with_new_pk"),
             ),
-        ).streamDescriptor(StreamDescriptor().name("stream_with_pk_removed")),
-    )
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              updateStream =
+                StreamTransformUpdateStream(
+                  streamAttributeTransforms =
+                    listOf(
+                      StreamAttributeTransform(
+                        transformType = StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY,
+                        updatePrimaryKey =
+                          StreamAttributePrimaryKeyUpdate(
+                            oldPrimaryKey = listOf(listOf("this_pk_is_removed")),
+                          ),
+                        breaking = false,
+                      ),
+                    ),
+                  fieldTransforms = emptyList(),
+                ),
+              streamDescriptor = StreamDescriptor(name = "stream_with_pk_removed"),
+            ),
+          ),
+      )
 
     val expected =
       """
@@ -476,33 +594,48 @@ internal class SlackNotificationClientTest {
 
   @Test
   fun buildSummaryAlteredStreamTest() {
-    val diff = CatalogDiff()
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .streamDescriptor(StreamDescriptor().name("users").namespace("main"))
-        .updateStream(
-          StreamTransformUpdateStream().fieldTransforms(
-            listOf(
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.REMOVE_FIELD)
-                .fieldName(listOf("alpha", "beta", "delta")),
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.REMOVE_FIELD)
-                .fieldName(listOf("another_removal")),
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.ADD_FIELD)
-                .fieldName(listOf("new", "field")),
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.ADD_FIELD)
-                .fieldName(listOf("added_too")),
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.UPDATE_FIELD_SCHEMA)
-                .fieldName(listOf("cow")),
+    val diff =
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "users", namespace = "main"),
+              updateStream =
+                StreamTransformUpdateStream(
+                  fieldTransforms =
+                    listOf(
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.REMOVE_FIELD,
+                        fieldName = listOf("alpha", "beta", "delta"),
+                        breaking = false,
+                      ),
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.REMOVE_FIELD,
+                        fieldName = listOf("another_removal"),
+                        breaking = false,
+                      ),
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.ADD_FIELD,
+                        fieldName = listOf("new", "field"),
+                        breaking = false,
+                      ),
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.ADD_FIELD,
+                        fieldName = listOf("added_too"),
+                        breaking = false,
+                      ),
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.UPDATE_FIELD_SCHEMA,
+                        fieldName = listOf("cow"),
+                        breaking = false,
+                      ),
+                    ),
+                  streamAttributeTransforms = emptyList(),
+                ),
             ),
           ),
-        ),
-    )
+      )
 
     val expected =
       """
@@ -519,59 +652,69 @@ internal class SlackNotificationClientTest {
 
   @Test
   fun buildSummaryComplexChangeTest() {
-    val diff = CatalogDiff()
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.ADD_STREAM)
-        .streamDescriptor(StreamDescriptor().name("foo").namespace("ns")),
-    )
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.REMOVE_STREAM)
-        .streamDescriptor(StreamDescriptor().name("deprecated")),
-    )
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.REMOVE_STREAM)
-        .streamDescriptor(StreamDescriptor().name("also_removed").namespace("schema1")),
-    )
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .updateStream(
-          StreamTransformUpdateStream()
-            .streamAttributeTransforms(
-              listOf(
-                StreamAttributeTransform()
-                  .transformType(StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY)
-                  .updatePrimaryKey(
-                    StreamAttributePrimaryKeyUpdate()
-                      .newPrimaryKey(listOf(listOf("new_pk"))),
-                  ),
-              ),
+    val diff =
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.ADD_STREAM,
+              streamDescriptor = StreamDescriptor(name = "foo", namespace = "ns"),
             ),
-        ).streamDescriptor(StreamDescriptor().name("stream_with_added_pk")),
-    )
-    diff.addTransformsItem(
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .streamDescriptor(StreamDescriptor().name("users").namespace("main"))
-        .updateStream(
-          StreamTransformUpdateStream().fieldTransforms(
-            listOf(
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.ADD_FIELD)
-                .fieldName(listOf("new", "field")),
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.ADD_FIELD)
-                .fieldName(listOf("added_too")),
-              FieldTransform()
-                .transformType(FieldTransform.TransformTypeEnum.UPDATE_FIELD_SCHEMA)
-                .fieldName(listOf("cow")),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.REMOVE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "deprecated"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.REMOVE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "also_removed", namespace = "schema1"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              updateStream =
+                StreamTransformUpdateStream(
+                  streamAttributeTransforms =
+                    listOf(
+                      StreamAttributeTransform(
+                        transformType = StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY,
+                        updatePrimaryKey =
+                          StreamAttributePrimaryKeyUpdate(
+                            newPrimaryKey = listOf(listOf("new_pk")),
+                          ),
+                        breaking = false,
+                      ),
+                    ),
+                  fieldTransforms = emptyList(),
+                ),
+              streamDescriptor = StreamDescriptor(name = "stream_with_added_pk"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "users", namespace = "main"),
+              updateStream =
+                StreamTransformUpdateStream(
+                  fieldTransforms =
+                    listOf(
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.ADD_FIELD,
+                        fieldName = listOf("new", "field"),
+                        breaking = false,
+                      ),
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.ADD_FIELD,
+                        fieldName = listOf("added_too"),
+                        breaking = false,
+                      ),
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.UPDATE_FIELD_SCHEMA,
+                        fieldName = listOf("cow"),
+                        breaking = false,
+                      ),
+                    ),
+                  streamAttributeTransforms = emptyList(),
+                ),
             ),
           ),
-        ),
-    )
+      )
 
     val expected =
       """
@@ -590,10 +733,96 @@ internal class SlackNotificationClientTest {
     Assertions.assertEquals(expected, buildSummary(diff).trimIndent())
   }
 
+  @Test
+  fun truncateSummaryLeavesShortSummaryUntouched() {
+    val shortSummary = " • Fields (+1/~0/-0)\n   • stream\n     ＋ new_field\n"
+    Assertions.assertEquals(shortSummary, truncateSummary(shortSummary))
+    Assertions.assertNull(truncateSummary(null))
+  }
+
+  @Test
+  fun truncateSummaryCapsLongSummaryAtSlackLimit() {
+    val summary = buildSummary(buildDiffWithManyFields())
+    Assertions.assertTrue(summary.length > SLACK_SECTION_TEXT_MAX_LENGTH)
+
+    val result = truncateSummary(summary)!!
+    Assertions.assertTrue(result.length <= SLACK_SECTION_TEXT_MAX_LENGTH)
+    Assertions.assertTrue(result.endsWith(TRUNCATION_NOTICE))
+
+    val lastLine = result.removeSuffix(TRUNCATION_NOTICE).lines().last()
+    Assertions.assertTrue(lastLine.matches(Regex("\\s+＋ field_\\d+")))
+  }
+
+  @Test
+  fun buildSchemaDiffToApplyNotificationTruncatesSummary() {
+    val summary = buildSummary(buildDiffWithManyFields())
+
+    val notification =
+      buildSchemaDiffToApplyNotification(
+        "workspace",
+        "source",
+        summary,
+        "header",
+        "message",
+        "http://airbyte.io/workspaces/123",
+        "http://airbyte.io/workspaces/123/source/456",
+      )
+
+    val blocks = notification.toJsonNode()["blocks"]
+    val lastBlockText = blocks[blocks.size() - 1]["text"]["text"].asText()
+    Assertions.assertTrue(lastBlockText.length <= SLACK_SECTION_TEXT_MAX_LENGTH)
+    Assertions.assertTrue(lastBlockText.endsWith(TRUNCATION_NOTICE))
+  }
+
+  @Test
+  fun buildSchemaPropagationNotificationTruncatesSummary() {
+    val summary = buildSummary(buildDiffWithManyFields())
+
+    val notification =
+      buildSchemaPropagationNotification(
+        "workspace",
+        "source",
+        summary,
+        "header",
+        "http://airbyte.io/workspaces/123",
+        "http://airbyte.io/workspaces/123/source/456",
+      )
+
+    val blocks = notification.toJsonNode()["blocks"]
+    val lastBlockText = blocks[blocks.size() - 1]["text"]["text"].asText()
+    Assertions.assertTrue(lastBlockText.length <= SLACK_SECTION_TEXT_MAX_LENGTH)
+    Assertions.assertTrue(lastBlockText.endsWith(TRUNCATION_NOTICE))
+  }
+
+  private fun buildDiffWithManyFields(): CatalogDiff {
+    val diff =
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "big_stream", namespace = "main"),
+              updateStream =
+                StreamTransformUpdateStream(
+                  fieldTransforms =
+                    (0 until 400).map { i ->
+                      FieldTransform(
+                        transformType = FieldTransform.TransformType.ADD_FIELD,
+                        fieldName = listOf("field_$i"),
+                        breaking = false,
+                      )
+                    },
+                  streamAttributeTransforms = emptyList(),
+                ),
+            ),
+          ),
+      )
+    return diff
+  }
+
   internal class ServerHandler(
     private val expectedMessage: String,
   ) : HttpHandler {
-    @Throws(IOException::class)
     override fun handle(t: HttpExchange) {
       val body = String(t.requestBody.readAllBytes())
       log.info { "Received: '$body'" }
@@ -620,6 +849,105 @@ internal class SlackNotificationClientTest {
     }
   }
 
+  internal class RichPayloadHandler(
+    private val expectedMessage: String,
+  ) : HttpHandler {
+    override fun handle(t: HttpExchange) {
+      val body = String(t.requestBody.readAllBytes())
+      log.info { "Received: '$body'" }
+      val message =
+        try {
+          Jsons.deserialize(body)
+        } catch (e: RuntimeException) {
+          log.error(e) { "Failed to parse JSON from body $body" }
+          null
+        }
+
+      val response: String
+      if (message == null || !message.has("text")) {
+        response = "No notification message or message missing `text` node"
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else if (message["text"].asText() != expectedMessage) {
+        response = String.format("Wrong notification message: %s", message["text"].asText())
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else if (!message.has("blocks")) {
+        response = "Expected webhook payload to preserve `blocks`"
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else if (!message.has("data")) {
+        response = "Expected webhook payload to preserve `data`"
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else {
+        response = "Notification acknowledged!"
+        t.sendResponseHeaders(200, response.length.toLong())
+      }
+
+      val os = t.responseBody
+      os.write(response.toByteArray(StandardCharsets.UTF_8))
+      os.close()
+    }
+  }
+
+  internal class QueuedRichPayloadHandler(
+    private val expectedMessage: String,
+  ) : HttpHandler {
+    override fun handle(t: HttpExchange) {
+      val body = String(t.requestBody.readAllBytes())
+      log.info { "Received: '$body'" }
+      val message =
+        try {
+          Jsons.deserialize(body)
+        } catch (e: RuntimeException) {
+          log.error(e) { "Failed to parse JSON from body $body" }
+          null
+        }
+
+      val response: String
+      if (message == null || !message.has("text")) {
+        response = "No notification message or message missing `text` node"
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else if (message["text"].asText() != expectedMessage) {
+        response = String.format("Wrong notification message: %s", message["text"].asText())
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else if (!message.has("blocks")) {
+        response = "Expected queued webhook payload to preserve `blocks`"
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else if (!message.has("data")) {
+        response = "Expected queued webhook payload to preserve `data`"
+        t.sendResponseHeaders(500, response.length.toLong())
+      } else {
+        val blockTexts =
+          message["blocks"]
+            .flatMap { block ->
+              val values = mutableListOf<String>()
+              block["text"]?.get("text")?.asText()?.let(values::add)
+              block["fields"]?.forEach { field -> field["text"]?.asText()?.let(values::add) }
+              values
+            }
+
+        if (blockTexts.any { it.contains("*Sync Summary:*") }) {
+          response = "Queued webhook payload should not include sync summary"
+          t.sendResponseHeaders(500, response.length.toLong())
+        } else if (blockTexts.any { it.contains("*Duration:*") }) {
+          response = "Queued webhook payload should not include duration"
+          t.sendResponseHeaders(500, response.length.toLong())
+        } else if (blockTexts.any { it.contains("*Failure reason:*") }) {
+          response = "Queued webhook payload should not include failure reason"
+          t.sendResponseHeaders(500, response.length.toLong())
+        } else if (blockTexts.none { it.contains("*Job ID:* $JOB_ID") }) {
+          response = "Queued webhook payload should include job id"
+          t.sendResponseHeaders(500, response.length.toLong())
+        } else {
+          response = "Notification acknowledged!"
+          t.sendResponseHeaders(200, response.length.toLong())
+        }
+      }
+
+      val os = t.responseBody
+      os.write(response.toByteArray(StandardCharsets.UTF_8))
+      os.close()
+    }
+  }
+
   companion object {
     private val log = KotlinLogging.logger {}
     private val WORKSPACE_ID: UUID = UUID.randomUUID()
@@ -627,6 +955,7 @@ internal class SlackNotificationClientTest {
     private val SOURCE_ID: UUID = UUID.randomUUID()
     private val DESTINATION_ID: UUID = UUID.randomUUID()
     private const val TEST_PATH = "/test"
+    private const val TRUNCATION_NOTICE = "\n… (summary truncated — open the connection in Airbyte to see all changes)"
     private const val DESTINATION_TEST = "destination-test"
     private const val JOB_DESCRIPTION = "job description"
     private const val LOG_URL = "logUrl"
@@ -650,6 +979,14 @@ internal class SlackNotificationClientTest {
         "You can access its logs here: logUrl\n" +
         "\n" +
         "Job ID: 1"
+    )
+    private const val EXPECTED_QUEUED_MESSAGE = (
+      "Your sync for connection 'connectionName' is queued and waiting for Data Worker capacity.\n" +
+        "\n" +
+        "Source: source-test\n" +
+        "Destination: destination-test\n" +
+        "Connection URL: logUrl\n" +
+        "Job ID: 1\n"
     )
   }
 }

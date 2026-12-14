@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.converters
@@ -20,7 +20,6 @@ import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.IOException
 import java.util.UUID
 
 private val SOURCE_ID: UUID = UUID.randomUUID()
@@ -36,7 +35,6 @@ internal class ConnectorConfigUpdaterTest {
   private lateinit var connectorConfigUpdater: ConnectorConfigUpdater
 
   @BeforeEach
-  @Throws(IOException::class)
   fun setUp() {
     every { mSourceApi.getSource(SourceIdRequestBody(SOURCE_ID)) } returns
       SourceRead(
@@ -67,7 +65,6 @@ internal class ConnectorConfigUpdaterTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testPersistSourceConfig() {
     val newConfiguration = Config().withAdditionalProperty("key", "new_value")
     val configJson = Jsons.jsonNode(newConfiguration.additionalProperties)
@@ -90,7 +87,6 @@ internal class ConnectorConfigUpdaterTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testPersistDestinationConfig() {
     val newConfiguration = Config().withAdditionalProperty("key", "new_value")
     val configJson = Jsons.jsonNode(newConfiguration.additionalProperties)

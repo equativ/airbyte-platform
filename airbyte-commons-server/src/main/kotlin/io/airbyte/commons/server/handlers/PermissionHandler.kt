@@ -1,20 +1,19 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.PermissionCheckRead
-import io.airbyte.api.model.generated.PermissionCheckRequest
-import io.airbyte.api.model.generated.PermissionDeleteUserFromWorkspaceRequestBody
-import io.airbyte.api.model.generated.PermissionIdRequestBody
-import io.airbyte.api.model.generated.PermissionRead
-import io.airbyte.api.model.generated.PermissionReadList
-import io.airbyte.api.model.generated.PermissionType
-import io.airbyte.api.model.generated.PermissionUpdate
-import io.airbyte.api.model.generated.PermissionsCheckMultipleWorkspacesRequest
+import io.airbyte.api.server.generated.models.PermissionCheckRead
+import io.airbyte.api.server.generated.models.PermissionCheckRequest
+import io.airbyte.api.server.generated.models.PermissionDeleteUserFromWorkspaceRequestBody
+import io.airbyte.api.server.generated.models.PermissionIdRequestBody
+import io.airbyte.api.server.generated.models.PermissionRead
+import io.airbyte.api.server.generated.models.PermissionReadList
+import io.airbyte.api.server.generated.models.PermissionType
+import io.airbyte.api.server.generated.models.PermissionUpdate
+import io.airbyte.api.server.generated.models.PermissionsCheckMultipleWorkspacesRequest
 import io.airbyte.commons.enums.convertTo
-import io.airbyte.commons.lang.Exceptions
 import io.airbyte.commons.server.errors.ConflictException
 import io.airbyte.commons.server.errors.OperationNotAllowedException
 import io.airbyte.config.Permission
@@ -22,12 +21,14 @@ import io.airbyte.config.UserPermission
 import io.airbyte.config.helpers.PermissionHelper.definedPermissionGrantsTargetPermission
 import io.airbyte.config.persistence.PermissionPersistence
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.services.InactiveUserAccessException
 import io.airbyte.data.services.PermissionRedundantException
 import io.airbyte.data.services.PermissionService
 import io.airbyte.data.services.RemoveLastOrgAdminPermissionException
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import jakarta.validation.Valid
@@ -54,7 +55,6 @@ open class PermissionHandler(
    * @throws IOException if unable to retrieve the existing permissions.
    * @throws JsonValidationException if unable to validate the existing permission data.
    */
-  @Throws(IOException::class, JsonValidationException::class, PermissionRedundantException::class)
   fun createPermission(permissionCreate: Permission): Permission {
     // INSTANCE_ADMIN permissions are only created in special cases, so we block them here.
 
@@ -64,6 +64,10 @@ open class PermissionHandler(
 
     if (permissionCreate.permissionType == Permission.PermissionType.DATAPLANE) {
       throw JsonValidationException("Cannot create DATAPLANE_ADMIN permission record.")
+    }
+
+    if (permissionCreate.workspaceId != null && permissionCreate.organizationId != null) {
+      throw JsonValidationException("Permission cannot target both a workspace and an organization.")
     }
 
     // Look for an existing permission.
@@ -78,10 +82,15 @@ open class PermissionHandler(
       permissionCreate.permissionId = uuidGenerator?.get()
     }
 
-    return permissionService.createPermission(permissionCreate)
+    return try {
+      permissionService.createPermission(permissionCreate)
+    } catch (e: InactiveUserAccessException) {
+      throw ConflictException(e.message, e)
+    } catch (e: PermissionRedundantException) {
+      throw ConflictException(e.message, e)
+    }
   }
 
-  @Throws(PermissionRedundantException::class)
   fun grantInstanceAdmin(userId: UUID?) {
     permissionService.createPermission(
       Permission()
@@ -91,7 +100,6 @@ open class PermissionHandler(
     )
   }
 
-  @Throws(io.airbyte.config.persistence.ConfigNotFoundException::class, IOException::class)
   fun getPermissionById(permissionId: UUID): Permission = permissionService.getPermission(permissionId)
 
   private fun checkPermissionsAreEqual(
@@ -125,9 +133,11 @@ open class PermissionHandler(
    * @throws ConfigNotFoundException if unable to get the permissions.
    * @throws JsonValidationException if unable to get the permissions.
    */
-  @Throws(io.airbyte.config.persistence.ConfigNotFoundException::class, IOException::class)
   fun getPermissionRead(permissionIdRequestBody: PermissionIdRequestBody): PermissionRead {
     val permission = getPermissionById(permissionIdRequestBody.permissionId)
+    if (permission.groupId != null) {
+      throw OperationNotAllowedException("Permission is inherited from a group and cannot be read as a user permission.")
+    }
     return buildPermissionRead(permission)
   }
 
@@ -152,12 +162,6 @@ open class PermissionHandler(
    * @throws ConfigNotFoundException if unable to update the permissions.
    * @throws OperationNotAllowedException if update is prevented by business logic.
    */
-  @Throws(
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-    OperationNotAllowedException::class,
-    JsonValidationException::class,
-  )
   fun updatePermission(permissionUpdate: PermissionUpdate) {
     // INSTANCE_ADMIN permissions are only created in special cases, so we block them here.
 
@@ -167,10 +171,14 @@ open class PermissionHandler(
 
     val existingPermission = getPermissionById(permissionUpdate.permissionId)
 
+    if (existingPermission.groupId != null) {
+      throw OperationNotAllowedException("Permission is inherited from a group and cannot be updated as a user permission.")
+    }
+
     val updatedPermission =
       Permission()
         .withPermissionId(permissionUpdate.permissionId)
-        .withPermissionType(permissionUpdate.permissionType.convertTo<Permission.PermissionType>())
+        .withPermissionType(permissionUpdate.permissionType!!.convertTo<Permission.PermissionType>())
         .withOrganizationId(existingPermission.organizationId) // cannot be updated
         .withWorkspaceId(existingPermission.workspaceId) // cannot be updated
         .withUserId(existingPermission.userId) // cannot be updated
@@ -190,21 +198,20 @@ open class PermissionHandler(
    * @return The result of the permission check.
    * @throws IOException if unable to check the permission.
    */
-  @Throws(IOException::class)
   fun checkPermissions(permissionCheckRequest: PermissionCheckRequest): PermissionCheckRead {
-    val userPermissions = permissionReadListForUser(permissionCheckRequest.userId).permissions
+    val userPermissions = effectivePermissionReadListForUser(permissionCheckRequest.userId).permissions
 
     val anyMatch =
       userPermissions.stream().anyMatch { userPermission: PermissionRead ->
-        Exceptions.toRuntime<Boolean> {
-          checkPermissions(
-            permissionCheckRequest,
-            userPermission,
-          )
-        }
+        checkPermissions(
+          permissionCheckRequest,
+          userPermission,
+        )
       }
 
-    return PermissionCheckRead().status(if (anyMatch) PermissionCheckRead.StatusEnum.SUCCEEDED else PermissionCheckRead.StatusEnum.FAILED)
+    return PermissionCheckRead(
+      status = if (anyMatch) PermissionCheckRead.Status.SUCCEEDED else PermissionCheckRead.Status.FAILED,
+    )
   }
 
   /**
@@ -214,7 +221,6 @@ open class PermissionHandler(
    * see if the requested permission is for a workspace that the user permission should grant access
    * to.
    */
-  @Throws(JsonValidationException::class, IOException::class, io.airbyte.config.persistence.ConfigNotFoundException::class)
   private fun checkPermissions(
     permissionCheckRequest: PermissionCheckRequest,
     userPermission: PermissionRead,
@@ -270,7 +276,6 @@ open class PermissionHandler(
 
   // check if this permission request is for a workspace that belongs to a different organization than
   // the user permission.
-  @Throws(JsonValidationException::class, IOException::class, io.airbyte.config.persistence.ConfigNotFoundException::class)
   private fun requestedWorkspaceNotInOrganization(
     userPermission: PermissionRead,
     request: PermissionCheckRequest,
@@ -280,9 +285,10 @@ open class PermissionHandler(
     // does not belong to the organization.
 
     if (userPermission.organizationId != null && request.workspaceId != null) {
+      val workspaceId = request.workspaceId!!
       val requestedWorkspaceOrganizationId: UUID?
       try {
-        requestedWorkspaceOrganizationId = workspaceService.getStandardWorkspaceNoSecrets(request.workspaceId, false).organizationId
+        requestedWorkspaceOrganizationId = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, false).organizationId
       } catch (e: ConfigNotFoundException) {
         throw io.airbyte.config.persistence
           .ConfigNotFoundException(e.type, e.configId)
@@ -310,13 +316,14 @@ open class PermissionHandler(
     // Turn the multiple-request into a list of individual requests, one per workspace
 
     val permissionCheckRequests =
-      multiRequest.workspaceIds
+      multiRequest.workspaceIds!!
         .stream()
         .map { workspaceId: UUID? ->
-          PermissionCheckRequest()
-            .userId(multiRequest.userId)
-            .permissionType(multiRequest.permissionType)
-            .workspaceId(workspaceId)
+          PermissionCheckRequest(
+            userId = multiRequest.userId,
+            permissionType = multiRequest.permissionType,
+            workspaceId = workspaceId,
+          )
         }.toList()
 
     // Perform the individual permission checks and store the results in a list
@@ -328,16 +335,16 @@ open class PermissionHandler(
             return@map checkPermissions(permissionCheckRequest)
           } catch (e: IOException) {
             log.error(e) { "Error checking permissions for request: $permissionCheckRequest" }
-            return@map PermissionCheckRead().status(PermissionCheckRead.StatusEnum.FAILED)
+            return@map PermissionCheckRead(status = PermissionCheckRead.Status.FAILED)
           }
         }.toList()
 
     // If each individual workspace check succeeded, return an overall success. Otherwise, return an
     // overall failure.
-    return if (results.stream().allMatch { result: PermissionCheckRead -> result.status == PermissionCheckRead.StatusEnum.SUCCEEDED }) {
-      PermissionCheckRead().status(PermissionCheckRead.StatusEnum.SUCCEEDED)
+    return if (results.stream().allMatch { result: PermissionCheckRead -> result.status == PermissionCheckRead.Status.SUCCEEDED }) {
+      PermissionCheckRead(status = PermissionCheckRead.Status.SUCCEEDED)
     } else {
-      PermissionCheckRead().status(PermissionCheckRead.StatusEnum.FAILED)
+      PermissionCheckRead(status = PermissionCheckRead.Status.FAILED)
     }
   }
 
@@ -355,19 +362,53 @@ open class PermissionHandler(
    * @throws IOException if unable to retrieve the permissions for the user.
    * @throws JsonValidationException if unable to retrieve the permissions for the user.
    */
-  @Throws(IOException::class)
   fun permissionReadListForUser(userId: UUID): PermissionReadList {
     val permissions = permissionService.getPermissionsForUser(userId)
-    return PermissionReadList().permissions(
-      permissions
-        .stream()
-        .map { permission: Permission -> buildPermissionRead(permission) }
-        .collect(Collectors.toList<@Valid PermissionRead?>()),
+    val workspaceIds = permissions.mapNotNull { it.workspaceId }.distinct()
+    val liveWorkspaceIds =
+      if (workspaceIds.isNotEmpty()) {
+        workspaceService.listStandardWorkspacesWithIds(workspaceIds, false).map { it.workspaceId }.toSet()
+      } else {
+        emptySet()
+      }
+    return PermissionReadList(
+      permissions =
+        permissions
+          .stream()
+          .filter { permission: Permission -> permission.workspaceId == null || liveWorkspaceIds.contains(permission.workspaceId) }
+          .map { permission: Permission -> buildPermissionRead(permission) }
+          .collect(Collectors.toList<@Valid PermissionRead?>()),
     )
   }
 
-  @Throws(IOException::class)
   fun listPermissionsForUser(userId: UUID): List<Permission> = permissionService.getPermissionsForUser(userId)
+
+  /**
+   * Lists the effective permissions for a user: direct user permissions plus permissions derived
+   * through group memberships. Read-only projection — never use for permission CRUD.
+   */
+  fun listEffectivePermissionsForUser(userId: UUID): List<Permission> = permissionService.getEffectivePermissionsForUser(userId)
+
+  /**
+   * Lists the effective permissions for a user as [PermissionRead]s: direct user permissions plus
+   * permissions derived through group memberships. Group-derived rows carry the requested userId
+   * (the underlying permission row has a null user_id) and expose their groupId. Read-only
+   * projection — never use for permission CRUD. Note that a group-derived row's permissionId
+   * identifies the group-owned permission row; it cannot be passed to the get, update or delete
+   * user-permission endpoints.
+   */
+  fun effectivePermissionReadListForUser(userId: UUID): PermissionReadList {
+    val permissions = permissionService.getEffectivePermissionsForUser(userId)
+    return PermissionReadList(
+      permissions =
+        permissions
+          .stream()
+          .map { permission: Permission ->
+            // group-derived rows carry no user id on the underlying permission row; expose the requested user
+            buildPermissionRead(permission, permission.userId ?: userId)
+          }.collect(Collectors.toList<@Valid PermissionRead?>()),
+    )
+  }
 
   /**
    * Lists the permissions by user in an organization.
@@ -378,7 +419,6 @@ open class PermissionHandler(
    * @throws IOException if unable to retrieve the permissions for the user.
    * @throws JsonValidationException if unable to retrieve the permissions for the user.
    */
-  @Throws(IOException::class)
   fun listPermissionsByUserInAnOrganization(
     userId: UUID,
     organizationId: UUID,
@@ -389,11 +429,12 @@ open class PermissionHandler(
         .stream()
         .filter { it: Permission -> organizationId == it.organizationId }
         .toList()
-    return PermissionReadList().permissions(
-      permissions
-        .stream()
-        .map { permission: Permission -> buildPermissionRead(permission) }
-        .collect(Collectors.toList<@Valid PermissionRead?>()),
+    return PermissionReadList(
+      permissions =
+        permissions
+          .stream()
+          .map { permission: Permission -> buildPermissionRead(permission) }
+          .collect(Collectors.toList<@Valid PermissionRead?>()),
     )
   }
 
@@ -402,8 +443,14 @@ open class PermissionHandler(
    *
    * @param permissionIdRequestBody The permission to be deleted.
    * @throws ConflictException if deletion is prevented by business logic.
+   * @throws OperationNotAllowedException if the permission is inherited from a group.
    */
   fun deletePermission(permissionIdRequestBody: PermissionIdRequestBody) {
+    val permission = getPermissionById(permissionIdRequestBody.permissionId)
+    if (permission.groupId != null) {
+      throw OperationNotAllowedException("Permission is inherited from a group and cannot be deleted as a user permission.")
+    }
+
     try {
       permissionService.deletePermission(permissionIdRequestBody.permissionId)
     } catch (e: RemoveLastOrgAdminPermissionException) {
@@ -414,7 +461,6 @@ open class PermissionHandler(
   /**
    * Delete all permission records that match a particular userId and workspaceId.
    */
-  @Throws(IOException::class)
   fun deleteUserFromWorkspace(deleteUserFromWorkspaceRequestBody: PermissionDeleteUserFromWorkspaceRequestBody) {
     val userId = deleteUserFromWorkspaceRequestBody.userId
     val workspaceId = deleteUserFromWorkspaceRequestBody.workspaceId
@@ -435,19 +481,18 @@ open class PermissionHandler(
     }
   }
 
+  @WithSpan
   fun getPermissionsByAuthUserId(authUserId: String): List<Permission> = permissionService.getPermissionsByAuthUserId(authUserId)
 
+  @WithSpan
   fun getPermissionsByServiceAccountId(serviceAccountId: UUID): List<Permission> =
     permissionService.getPermissionsByServiceAccountId(serviceAccountId)
 
-  @Throws(IOException::class)
   fun listUsersInOrganization(organizationId: UUID): List<UserPermission> =
     permissionPersistence?.listUsersInOrganization(organizationId) ?: emptyList()
 
-  @Throws(IOException::class)
   fun listInstanceAdminUsers(): List<UserPermission> = permissionPersistence?.listInstanceAdminUsers() ?: emptyList()
 
-  @Throws(IOException::class)
   fun listPermissionsForOrganization(organizationId: UUID): List<UserPermission> =
     permissionPersistence?.listPermissionsForOrganization(organizationId) ?: emptyList()
 
@@ -458,6 +503,8 @@ open class PermissionHandler(
         Permission.PermissionType.ORGANIZATION_ADMIN,
         Permission.PermissionType.ORGANIZATION_RUNNER,
         Permission.PermissionType.WORKSPACE_EDITOR,
+        Permission.PermissionType.WORKSPACE_SOURCE_EDITOR,
+        Permission.PermissionType.WORKSPACE_DESTINATION_EDITOR,
         Permission.PermissionType.WORKSPACE_OWNER,
         Permission.PermissionType.WORKSPACE_ADMIN,
         Permission.PermissionType.WORKSPACE_RUNNER,
@@ -472,7 +519,6 @@ open class PermissionHandler(
       .size
   }
 
-  @Throws(IOException::class)
   fun findPermissionTypeForUserAndOrganization(
     organizationId: UUID,
     authUserId: String,
@@ -481,13 +527,17 @@ open class PermissionHandler(
   companion object {
     private val log = KotlinLogging.logger {}
 
-    private fun buildPermissionRead(permission: Permission): PermissionRead =
-      PermissionRead()
-        .permissionId(permission.permissionId)
-        .userId(permission.userId)
-        .permissionType(
-          permission.permissionType.convertTo<PermissionType>(),
-        ).workspaceId(permission.workspaceId)
-        .organizationId(permission.organizationId)
+    private fun buildPermissionRead(
+      permission: Permission,
+      readUserId: UUID? = permission.userId,
+    ): PermissionRead =
+      PermissionRead(
+        permissionId = permission.permissionId,
+        userId = readUserId,
+        permissionType = permission.permissionType.convertTo<PermissionType>(),
+        workspaceId = permission.workspaceId,
+        organizationId = permission.organizationId,
+        groupId = permission.groupId,
+      )
   }
 }

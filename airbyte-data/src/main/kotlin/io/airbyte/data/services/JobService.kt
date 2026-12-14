@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services
@@ -7,9 +7,14 @@ package io.airbyte.data.services
 import io.airbyte.config.Job
 import io.airbyte.config.JobConfig.ConfigType
 import io.airbyte.config.JobStatus
+import io.airbyte.data.services.shared.JobMetadata
+import io.airbyte.data.services.shared.LatestJobHealthSummary
 import java.time.OffsetDateTime
+import java.util.Optional
 
 interface JobService {
+  fun findJobMetadataById(id: Long): Optional<JobMetadata>
+
   /**
    * Find latest job by jobId
    */
@@ -33,13 +38,14 @@ interface JobService {
   ): List<Job>
 
   /**
-   * List the latest job per scope with the given filters.
+   * Latest job per scope across all of [configTypes], projected to the fields rollout health
+   * evaluation reads.
    */
   fun findLatestJobPerScope(
     configTypes: Set<ConfigType>,
     scopes: Set<String>,
     createdAtStart: OffsetDateTime,
-  ): List<Job>
+  ): List<LatestJobHealthSummary>
 
   /**
    * Get the first successful job for a given scope.
@@ -50,6 +56,14 @@ interface JobService {
    * Get the last successful job for a given scope.
    */
   fun lastSuccessfulJobForScope(scope: String): Job?
+
+  /**
+   * Get the last successful job of one of [configTypes] for a given scope.
+   */
+  fun lastSuccessfulJobForScope(
+    scope: String,
+    configTypes: Set<ConfigType>,
+  ): Job?
 
   /**
    * Counts the number of failed jobs since the last successful job for a given scope.

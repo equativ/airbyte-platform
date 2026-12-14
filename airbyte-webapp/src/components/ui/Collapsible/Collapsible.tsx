@@ -2,8 +2,8 @@ import { Disclosure, DisclosureButton, DisclosurePanel } from "@headlessui/react
 import classNames from "classnames";
 import React from "react";
 
-import Indicator from "components/Indicator";
 import { Icon } from "components/ui/Icon";
+import Indicator from "components/ui/Indicator";
 
 import styles from "./Collapsible.module.scss";
 import { FlexContainer } from "../Flex";
@@ -18,6 +18,7 @@ interface CollapsibleProps {
   type?: "footer" | "inline" | "section";
   hideWhenEmpty?: boolean;
   "data-testid"?: string;
+  "aria-label"?: string;
   initiallyOpen?: boolean;
   noBodyPadding?: boolean;
   onClick?: (newOpenState: boolean) => void;
@@ -33,6 +34,7 @@ export const Collapsible: React.FC<React.PropsWithChildren<CollapsibleProps>> = 
   hideWhenEmpty = false,
   children,
   "data-testid": dataTestId,
+  "aria-label": ariaLabel,
   initiallyOpen = false,
   noBodyPadding = false,
   onClick,
@@ -51,6 +53,7 @@ export const Collapsible: React.FC<React.PropsWithChildren<CollapsibleProps>> = 
         >
           <DisclosureButton
             data-testid={dataTestId}
+            aria-label={ariaLabel}
             className={classNames(buttonClassName, styles.button, { [styles.buttonSection]: type === "section" })}
             onClick={() => onClick?.(!open)}
           >

@@ -20,14 +20,16 @@ export interface RequestOptions<DataType = unknown> {
 }
 
 function getRequestBody<U>(data: U) {
-  const stringifiedData = JSON.stringify(data);
-  const nonJsonObject = stringifiedData === "{}";
-  if (nonJsonObject) {
-    // The app tries to stringify blobs which results in broken functionality.
-    // There may be some edge cases where we pass in an empty object.
+  if (
+    data instanceof Blob ||
+    data instanceof ArrayBuffer ||
+    ArrayBuffer.isView(data) ||
+    data instanceof FormData ||
+    data instanceof URLSearchParams
+  ) {
     return data as BodyInit;
   }
-  return stringifiedData;
+  return JSON.stringify(data);
 }
 
 export const fetchApiCall = async <T, U = unknown>(
@@ -82,7 +84,7 @@ async function parseResponse<T>(
      * it correct. So I am making an assumption that if it's not explicitly JSON, it's a binary file.
      */
     return responseType === "blob" || response.headers.get("content-type") !== "application/json"
-      ? response.blob()
+      ? ((await response.blob()) as T)
       : response.json();
   }
 

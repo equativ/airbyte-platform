@@ -1,18 +1,21 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods
 
-import com.google.common.annotations.VisibleForTesting
-import datadog.trace.api.Trace
 import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.constants.WorkerConstants.KubeConstants.FULL_POD_TIMEOUT
 import io.airbyte.featureflag.Connection
 import io.airbyte.featureflag.EnableAsyncProfiler
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.ProfilingMode
+import io.airbyte.metrics.MetricAttribute
+import io.airbyte.metrics.MetricClient
+import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.metrics.lib.ApmTraceUtils
+import io.airbyte.metrics.lib.MetricTags
+import io.airbyte.workers.exception.ImagePullException
 import io.airbyte.workers.exception.KubeClientException
 import io.airbyte.workers.exception.KubeCommandType
 import io.airbyte.workers.exception.PodType
@@ -30,6 +33,7 @@ import io.airbyte.workload.launcher.pods.factories.ReplicationPodFactory
 import io.fabric8.kubernetes.api.model.Pod
 import io.fabric8.kubernetes.client.KubernetesClientTimeoutException
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.time.Duration
@@ -45,6 +49,7 @@ private val logger = KotlinLogging.logger {}
 @Singleton
 class KubePodClient(
   private val kubePodLauncher: KubePodLauncher,
+  private val metricClient: MetricClient,
   private val labeler: PodLabeler,
   private val mapper: PayloadKubeInputMapper,
   private val replicationPodFactory: ReplicationPodFactory,
@@ -55,7 +60,7 @@ class KubePodClient(
 ) {
   fun podsExistForAutoId(autoId: UUID): Boolean = kubePodLauncher.podsRunning(labeler.getAutoIdLabels(autoId))
 
-  @Trace(operationName = LAUNCH_REPLICATION_OPERATION_NAME)
+  @WithSpan(LAUNCH_REPLICATION_OPERATION_NAME)
   fun launchReplication(
     payload: SyncPayload,
     launcherInput: LauncherInput,
@@ -117,9 +122,12 @@ class KubePodClient(
     // If it blocks until it moves from PENDING, then we are good. Otherwise, we
     // need this or something similar to wait for the pod to be running on the node.
     waitForPodInitComplete(pod, PodType.REPLICATION.toString())
+
+    // Wait for main containers to be ready or terminal to detect image pull errors early
+    waitForMainContainersReady(pod)
   }
 
-  @Trace(operationName = LAUNCH_RESET_OPERATION_NAME)
+  @WithSpan(LAUNCH_RESET_OPERATION_NAME)
   fun launchReset(
     payload: SyncPayload,
     launcherInput: LauncherInput,
@@ -173,6 +181,9 @@ class KubePodClient(
     // If it blocks until it moves from PENDING, then we are good. Otherwise, we
     // need this or something similar to wait for the pod to be running on the node.
     waitForPodInitComplete(pod, PodType.REPLICATION.toString())
+
+    // Wait for main containers to be ready or terminal to detect image pull errors early
+    waitForMainContainersReady(pod)
   }
 
   fun launchCheck(
@@ -264,16 +275,8 @@ class KubePodClient(
 
     waitForPodInitComplete(pod, podLogLabel)
 
-    try {
-      kubePodLauncher.waitForPodReadyOrTerminalByPod(pod, REPL_CONNECTOR_STARTUP_TIMEOUT_VALUE)
-    } catch (e: RuntimeException) {
-      ApmTraceUtils.addExceptionToTrace(e)
-      throw KubeClientException(
-        message = "$podLogLabel pod failed to start within allotted timeout.",
-        cause = e,
-        commandType = KubeCommandType.WAIT_MAIN,
-      )
-    }
+    val readyPod = waitForMainContainersReady(pod)
+    recordPodStartupMetrics(readyPod, podLogLabel)
   }
 
   fun deleteMutexPods(mutexKey: String): Boolean {
@@ -292,7 +295,7 @@ class KubePodClient(
     }
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun waitForPodInitComplete(
     pod: Pod,
     podLogLabel: String,
@@ -301,6 +304,15 @@ class KubePodClient(
       kubePodLauncher.waitForPodInitComplete(pod, POD_INIT_TIMEOUT_VALUE)
     } catch (e: Exception) {
       when (e) {
+        is ImagePullException -> {
+          ApmTraceUtils.addExceptionToTrace(e)
+          // Re-throw with more context - this will be caught by FailureHandler and reported to workload API
+          throw ImagePullException(
+            message = "Failed to pull container image(s) for $podLogLabel pod. ${e.message}",
+            cause = e,
+            commandType = KubeCommandType.WAIT_INIT,
+          )
+        }
         is TimeoutException, is KubernetesClientTimeoutException -> {
           ApmTraceUtils.addExceptionToTrace(e)
           throw ResourceConstraintException(
@@ -308,13 +320,83 @@ class KubePodClient(
             e,
             KubeCommandType.WAIT_INIT,
           )
-        } else -> throw e
+        }
+        else -> throw e
       }
+    }
+  }
+
+  /**
+   * Waits for main containers to be ready or terminal, detecting image pull errors.
+   * Adds APM tracing for any exceptions encountered.
+   */
+  private fun waitForMainContainersReady(
+    pod: Pod,
+    timeout: Duration = REPL_CONNECTOR_STARTUP_TIMEOUT_VALUE,
+  ): Pod {
+    try {
+      return kubePodLauncher.waitForPodReadyOrTerminalByPod(pod, timeout)
+    } catch (e: RuntimeException) {
+      ApmTraceUtils.addExceptionToTrace(e)
+      throw e
+    }
+  }
+
+  private fun recordPodStartupMetrics(
+    pod: Pod,
+    workloadType: String,
+  ) {
+    try {
+      val durations = extractPodStartupDurations(pod)
+      val attributes =
+        arrayOf(
+          MetricAttribute(MetricTags.WORKLOAD_TYPE_TAG, workloadType),
+          MetricAttribute(MetricTags.CONNECTOR_IMAGE, extractConnectorImage(pod)),
+        )
+
+      durations.createToScheduled?.let {
+        metricClient.distribution(
+          metric = OssMetricsRegistry.WORKLOAD_LAUNCH_POD_CREATE_TO_SCHEDULED_DURATION,
+          value = it.toNanos().toDouble() / NANOS_PER_SECOND,
+          attributes = attributes,
+        )
+      }
+      durations.scheduledToInitialized?.let {
+        metricClient.distribution(
+          metric = OssMetricsRegistry.WORKLOAD_LAUNCH_POD_SCHEDULED_TO_INITIALIZED_DURATION,
+          value = it.toNanos().toDouble() / NANOS_PER_SECOND,
+          attributes = attributes,
+        )
+      }
+      durations.scheduledToInitContainerStarted?.let {
+        metricClient.distribution(
+          metric = OssMetricsRegistry.WORKLOAD_LAUNCH_POD_SCHEDULED_TO_INIT_CONTAINER_STARTED_DURATION,
+          value = it.toNanos().toDouble() / NANOS_PER_SECOND,
+          attributes = attributes,
+        )
+      }
+      durations.initContainerStartedToFinished?.let {
+        metricClient.distribution(
+          metric = OssMetricsRegistry.WORKLOAD_LAUNCH_POD_INIT_CONTAINER_STARTED_TO_FINISHED_DURATION,
+          value = it.toNanos().toDouble() / NANOS_PER_SECOND,
+          attributes = attributes,
+        )
+      }
+      durations.initializedToReady?.let {
+        metricClient.distribution(
+          metric = OssMetricsRegistry.WORKLOAD_LAUNCH_POD_INITIALIZED_TO_READY_DURATION,
+          value = it.toNanos().toDouble() / NANOS_PER_SECOND,
+          attributes = attributes,
+        )
+      }
+    } catch (e: Exception) {
+      logger.warn(e) { "Failed to record pod startup metrics." }
     }
   }
 
   companion object {
     private val TIMEOUT_SLACK: Duration = Duration.ofSeconds(5)
+    private const val NANOS_PER_SECOND = 1_000_000_000.0
     val POD_INIT_TIMEOUT_VALUE: Duration = Duration.ofMinutes(15)
     val REPL_CONNECTOR_STARTUP_TIMEOUT_VALUE: Duration = FULL_POD_TIMEOUT.plus(TIMEOUT_SLACK)
   }

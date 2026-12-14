@@ -1,5 +1,5 @@
 <#import "template.ftl" as layout>
-<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username','password') displayInfo=realm.password && realm.registrationAllowed && !registrationDisabled??; section>
+<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username','password') displayInfo=realm.password && realm.registrationAllowed && !registrationDisabled?? && (client.clientId)! != "sonar-webapp"; section>
     <#if section = "header">
         ${msg("loginAccountTitle")}
     <#elseif section = "form">
@@ -78,7 +78,7 @@
         </div>
         <script type="module" src="${url.resourcesPath}/js/passwordVisibility.js"></script>
     <#elseif section = "info" >
-        <#if realm.password && realm.registrationAllowed && !registrationDisabled??>
+        <#if realm.password && realm.registrationAllowed && !registrationDisabled?? && (client.clientId)! != "sonar-webapp">
             <div id="kc-registration-container">
                 <div id="kc-registration">
                     <span>${msg("noAccount")} <a tabindex="6"
@@ -109,7 +109,8 @@
                 </ul>
             </div>
 
-            <div class="${properties.kcFormGroupClass!} ab-terms-of-service">By signing up and continuing, you agree to our <a target="_blank" href="https://airbyte.com/terms">Terms of Service</a> and <a target="_blank" href="https://airbyte.com/privacy-policy">Privacy Policy</a>.</div>
+            <div class="${properties.kcFormGroupClass!} ab-terms-of-service">By signing up for Airbyte Cloud and continuing, you agree to our Cloud <a target="_blank" href="https://airbyte.com/company/terms">Terms of Service</a> and <a target="_blank" href="https://airbyte.com/company/privacy-policy">Privacy Policy</a>.</div>
+            <div class="${properties.kcFormGroupClass!} ab-terms-of-service">By signing up for Airbyte Agents and continuing, you agree to our Airbyte Agents <a target="_blank" href="https://airbyte.com/company/terms-agent-engine">Terms of Service</a> and <a target="_blank" href="https://airbyte.com/company/privacy-policy">Privacy Policy</a>.</div>
         </#if>
     </#if>
 

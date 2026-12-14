@@ -1,22 +1,31 @@
 @use "scss/colors";
 @use "scss/variables";
 
-.card {
-  width: auto;
-  background: colors.$foreground;
+.step {
   border: variables.$border-thin solid colors.$border-color;
   border-radius: variables.$border-radius-sm;
-  padding: variables.$spacing-xl;
+  padding: variables.$spacing-lg;
+  transition:
+    border-color 0.2s ease,
+    opacity 0.2s ease;
 
-  &__header {
-    cursor: pointer;
+  &--active {
+    border-color: colors.$blue-200;
   }
 
-  &__header-link {
-    margin-left: auto;
+  &--inactive {
+    opacity: 0.5;
   }
+}
 
-  &__header-button {
-    color: colors.$blue-400;
+.stepContent {
+  &--disabled {
+    opacity: 0.5;
   }
+}
+
+.uriText {
+  font-family: monospace;
+  word-break: break-all;
+  display: block;
 }

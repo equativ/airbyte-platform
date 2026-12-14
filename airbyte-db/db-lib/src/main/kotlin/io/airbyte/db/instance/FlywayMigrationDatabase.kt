@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance
@@ -9,7 +9,6 @@ import io.airbyte.db.factory.DSLContextFactory.create
 import io.airbyte.db.factory.DataSourceFactory.close
 import io.airbyte.db.factory.DataSourceFactory.create
 import io.airbyte.db.factory.FlywayFactory.create
-import io.airbyte.db.init.DatabaseInitializationException
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.flywaydb.core.Flyway
 import org.jooq.DSLContext
@@ -18,7 +17,6 @@ import org.jooq.impl.DSL
 import org.jooq.meta.postgres.PostgresDatabase
 import org.jooq.tools.jdbc.JDBCUtils
 import org.testcontainers.containers.PostgreSQLContainer
-import java.io.IOException
 import java.sql.Connection
 import javax.sql.DataSource
 
@@ -38,7 +36,6 @@ abstract class FlywayMigrationDatabase : PostgresDatabase() {
 
   private var dslContext: DSLContext? = null
 
-  @Throws(IOException::class)
   protected abstract fun getDatabase(dslContext: DSLContext): Database
 
   protected abstract fun getDatabaseMigrator(
@@ -52,7 +49,6 @@ abstract class FlywayMigrationDatabase : PostgresDatabase() {
 
   protected abstract val migrationFileLocations: Array<String>
 
-  @Throws(DatabaseInitializationException::class, IOException::class)
   protected abstract fun initializeDatabase(dslContext: DSLContext)
 
   override fun create0(): DSLContext = DSL.using(internalConnection, SQLDialect.POSTGRES)
@@ -97,7 +93,7 @@ abstract class FlywayMigrationDatabase : PostgresDatabase() {
     try {
       close(dataSource)
     } catch (e: Exception) {
-      log.warn("Unable to close data source.", e)
+      log.warn(e) { "Unable to close data source." }
     }
     super.close()
   }

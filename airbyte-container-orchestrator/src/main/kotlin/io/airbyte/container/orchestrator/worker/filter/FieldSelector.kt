@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker.filter
@@ -10,7 +10,6 @@ import io.airbyte.config.ConfiguredAirbyteStream
 import io.airbyte.container.orchestrator.worker.RecordSchemaValidator
 import io.airbyte.container.orchestrator.worker.context.ReplicationInputFeatureFlagReader
 import io.airbyte.container.orchestrator.worker.util.ReplicationMetricReporter
-import io.airbyte.featureflag.FieldSelectionEnabled
 import io.airbyte.featureflag.RemoveValidationLimit
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.protocol.models.v0.AirbyteMessage
@@ -51,12 +50,9 @@ private fun getUnexpectedFieldNames(
 class FieldSelector(
   private val recordSchemaValidator: RecordSchemaValidator,
   private val metricReporter: ReplicationMetricReporter,
-  replicationInput: ReplicationInput,
+  private val replicationInput: ReplicationInput,
   replicationInputFeatureFlagReader: ReplicationInputFeatureFlagReader,
 ) {
-  private val fieldSelectionEnabled: Boolean =
-    replicationInput.workspaceId != null &&
-      replicationInputFeatureFlagReader.read(FieldSelectionEnabled)
   private val removeValidationLimit: Boolean =
     replicationInput.workspaceId != null &&
       replicationInputFeatureFlagReader.read(RemoveValidationLimit)
@@ -75,9 +71,7 @@ class FieldSelector(
    * Initialize the FieldSelector instance with the fields from the catalog.
    */
   fun populateFields(catalog: ConfiguredAirbyteCatalog) {
-    if (fieldSelectionEnabled) {
-      populatedStreamToSelectedFields(catalog)
-    }
+    populatedStreamToSelectedFields(catalog)
     populateStreamToAllFields(catalog)
   }
 
@@ -95,16 +89,29 @@ class FieldSelector(
   }
 
   /**
+   * Track fields present in records but absent from the declared stream schema.
+   *
+   * @param airbyteMessage message to inspect.
+   */
+  fun trackUnexpectedFields(airbyteMessage: AirbyteMessage) {
+    val record = airbyteMessage.record ?: return
+    val messageStream = AirbyteStreamNameNamespacePair.fromRecordMessage(record)
+    val unexpectedFieldNames = getUnexpectedFieldNames(record, streamToAllFields.getOrDefault(messageStream, emptySet()))
+    if (unexpectedFieldNames.isNotEmpty()) {
+      val fields =
+        unexpectedFields.computeIfAbsent(messageStream) {
+          if (removeValidationLimit) ConcurrentHashMap.newKeySet() else mutableSetOf()
+        }
+      fields.addAll(unexpectedFieldNames)
+    }
+  }
+
+  /**
    * Filter the fields according to the field configuration.
    *
    * @param airbyteMessage message to filter.
    */
-  @Throws(RuntimeException::class)
   fun filterSelectedFields(airbyteMessage: AirbyteMessage) {
-    if (!fieldSelectionEnabled) {
-      return
-    }
-
     val record = airbyteMessage.record
 
     if (record == null) {
@@ -156,7 +163,6 @@ class FieldSelector(
    *
    * @param catalog catalog
    */
-  @Throws(RuntimeException::class)
   private fun populatedStreamToSelectedFields(catalog: ConfiguredAirbyteCatalog) {
     catalog.streams.forEach { s ->
       val selectedFields = mutableListOf<String>()
@@ -176,18 +182,32 @@ class FieldSelector(
    *
    * @param catalog catalog
    */
-  @Throws(RuntimeException::class)
   private fun populateStreamToAllFields(catalog: ConfiguredAirbyteCatalog) {
+    val declaredFieldsByStream =
+      replicationInput.declaredStreamFields
+        .orEmpty()
+        .associate { declaredStream ->
+          AirbyteStreamNameNamespacePair(declaredStream.streamDescriptor.name, declaredStream.streamDescriptor.namespace) to
+            declaredStream.fields.map(::replaceEscapeCharacter).toSet()
+        }
+
     catalog.streams.forEach { s ->
-      val fields = mutableSetOf<String>()
-      val propertiesNode = s.stream.jsonSchema.findPath("properties")
-      if (propertiesNode.isObject) {
-        propertiesNode.fieldNames().forEachRemaining { fieldName -> fields.add(replaceEscapeCharacter(fieldName)) }
-      } else {
-        throw RuntimeException("No properties node in stream schema")
-      }
-      streamToAllFields.put(extractStream(s), fields)
+      val stream = extractStream(s)
+      // Fall back per stream because declared field metadata may be incomplete for older or mixed inputs.
+      streamToAllFields[stream] = declaredFieldsByStream[stream] ?: fieldsFromCatalogSchema(s)
     }
+  }
+
+  private fun fieldsFromCatalogSchema(stream: ConfiguredAirbyteStream): Set<String> {
+    val propertiesNode = stream.stream.jsonSchema.findPath("properties")
+    if (!propertiesNode.isObject) {
+      throw RuntimeException("No properties node in stream schema")
+    }
+    return propertiesNode
+      .fieldNames()
+      .asSequence()
+      .map(::replaceEscapeCharacter)
+      .toSet()
   }
 
   private fun extractStream(stream: ConfiguredAirbyteStream) = AirbyteStreamNameNamespacePair(stream.stream.name, stream.stream.namespace)
@@ -201,10 +221,6 @@ class FieldSelector(
     val messageStream = AirbyteStreamNameNamespacePair.fromRecordMessage(record)
 
     recordSchemaValidator.validateSchemaWithoutCounting(record, messageStream, uncountedValidationErrors)
-    val unexpectedFieldNames = getUnexpectedFieldNames(record, streamToAllFields.getOrDefault(messageStream, emptySet()))
-    if (unexpectedFieldNames.isNotEmpty()) {
-      unexpectedFields.computeIfAbsent(messageStream, { _ -> ConcurrentHashMap.newKeySet() }).addAll(unexpectedFieldNames)
-    }
   }
 
   private fun validateSchemaWithCount(message: AirbyteMessage) {
@@ -218,10 +234,6 @@ class FieldSelector(
     val streamHasLessThenTenErrs = validationErrors[messageStream] == null || validationErrors[messageStream]?.second!! < 10
     if (streamHasLessThenTenErrs) {
       recordSchemaValidator.validateSchema(record, messageStream, validationErrors)
-      val unexpectedFieldNames = getUnexpectedFieldNames(record, streamToAllFields.getOrDefault(messageStream, emptySet()))
-      if (!unexpectedFieldNames.isEmpty()) {
-        unexpectedFields.computeIfAbsent(messageStream, { _ -> mutableSetOf() }).addAll(unexpectedFieldNames)
-      }
     }
   }
 

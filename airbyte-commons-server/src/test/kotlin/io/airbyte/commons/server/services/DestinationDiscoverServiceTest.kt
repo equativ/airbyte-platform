@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.services
 
+import io.airbyte.api.problems.throwable.generated.ActorNotReadyProblem
 import io.airbyte.api.problems.throwable.generated.DestinationCatalogNotFoundProblem
 import io.airbyte.api.problems.throwable.generated.DestinationDiscoverNotSupportedProblem
 import io.airbyte.commons.json.Jsons
@@ -24,10 +25,11 @@ import io.airbyte.domain.models.ConnectionId
 import io.airbyte.domain.models.DestinationCatalogId
 import io.airbyte.protocol.models.v0.DestinationOperation
 import io.airbyte.protocol.models.v0.DestinationSyncMode
-import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -94,6 +96,27 @@ class DestinationDiscoverServiceTest {
   @Nested
   inner class GetDestinationCatalog {
     @Test
+    fun `should reject discovery for a draft destination`() {
+      val destination =
+        DestinationConnection()
+          .withWorkspaceId(workspaceId)
+          .withDestinationDefinitionId(destinationDefinitionId)
+          .withDestinationId(destinationId.value)
+          .withConfiguration(Jsons.emptyObject())
+          .withIsDraft(true)
+
+      every { destinationService.getDestinationConnection(destinationId.value) } returns destination
+
+      val problem =
+        assertThrows<ActorNotReadyProblem> {
+          service.getDestinationCatalog(destinationId)
+        }
+      assertEquals(409, problem.problem.getStatus())
+
+      verify(exactly = 0) { synchronousSchedulerClient.createDestinationDiscoverJob(any(), any(), any()) }
+    }
+
+    @Test
     fun `should return cached catalog when available`() {
       val destination =
         DestinationConnection()
@@ -120,8 +143,8 @@ class DestinationDiscoverServiceTest {
 
       val result = service.getDestinationCatalog(destinationId)
 
-      result.catalogId shouldBe DestinationCatalogId(catalogId)
-      result.catalog shouldBe mockCatalog.toModel()
+      assertEquals(DestinationCatalogId(catalogId), result.catalogId)
+      assertEquals(mockCatalog.toModel(), result.catalog)
     }
 
     @Test
@@ -149,13 +172,13 @@ class DestinationDiscoverServiceTest {
       every { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, destinationId.value) } returns destinationVersion
       every { catalogService.getActorCatalog(destinationId.value, "1.0.0", any()) } returns Optional.empty()
       every { synchronousSchedulerClient.createDestinationDiscoverJob(destination, destinationDefinition, destinationVersion) } returns
-        SynchronousResponse(catalogId, mockk())
+        SynchronousResponse(catalogId, mockk { every { isSucceeded } returns true })
       every { catalogService.getActorCatalogById(catalogId) } returns discoveredCatalog
 
       val result = service.getDestinationCatalog(destinationId)
 
-      result.catalogId shouldBe DestinationCatalogId(catalogId)
-      result.catalog shouldBe mockCatalog.toModel()
+      assertEquals(DestinationCatalogId(catalogId), result.catalogId)
+      assertEquals(mockCatalog.toModel(), result.catalog)
 
       verify {
         catalogService.getActorCatalog(destinationId.value, "1.0.0", any())
@@ -189,6 +212,45 @@ class DestinationDiscoverServiceTest {
     }
 
     @Test
+    fun `should throw DestinationCatalogNotFoundProblem when createDestinationDiscoverJob fails`() {
+      val destination =
+        DestinationConnection()
+          .withWorkspaceId(workspaceId)
+          .withDestinationDefinitionId(destinationDefinitionId)
+          .withDestinationId(destinationId.value)
+          .withConfiguration(Jsons.emptyObject())
+
+      val destinationDefinition = StandardDestinationDefinition()
+      val destinationVersion =
+        ActorDefinitionVersion()
+          .withDockerImageTag("1.0.0")
+          .withSupportsDataActivation(true)
+
+      val failedResponse =
+        mockk<SynchronousResponse<UUID>> {
+          every { isSuccess } returns false
+        }
+
+      every { destinationService.getDestinationConnection(destinationId.value) } returns destination
+      every { destinationService.getStandardDestinationDefinition(destinationDefinitionId) } returns destinationDefinition
+      every { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, destinationId.value) } returns destinationVersion
+      every { catalogService.getActorCatalog(destinationId.value, "1.0.0", any()) } returns Optional.empty()
+      every { synchronousSchedulerClient.createDestinationDiscoverJob(destination, destinationDefinition, destinationVersion) } returns failedResponse
+
+      assertThrows<DestinationCatalogNotFoundProblem> {
+        service.getDestinationCatalog(destinationId)
+      }
+
+      verify {
+        catalogService.getActorCatalog(destinationId.value, "1.0.0", any())
+        synchronousSchedulerClient.createDestinationDiscoverJob(destination, destinationDefinition, destinationVersion)
+      }
+      verify(exactly = 0) {
+        catalogService.getActorCatalogById(any())
+      }
+    }
+
+    @Test
     fun `should throw DestinationCatalogNotFoundProblem when connection has no catalog id`() {
       val connection =
         StandardSync()
@@ -217,8 +279,35 @@ class DestinationDiscoverServiceTest {
 
       val result = service.getDestinationCatalog(connectionId)
 
-      result.catalogId shouldBe DestinationCatalogId(catalogId)
-      result.catalog shouldBe mockCatalog.toModel()
+      assertEquals(DestinationCatalogId(catalogId), result.catalogId)
+      assertEquals(mockCatalog.toModel(), result.catalog)
+    }
+  }
+
+  @Nested
+  inner class GetDestinationCatalogIfSupported {
+    @Test
+    fun `should return null when destination version does not support data activation`() {
+      val destination =
+        DestinationConnection()
+          .withWorkspaceId(workspaceId)
+          .withDestinationDefinitionId(destinationDefinitionId)
+          .withDestinationId(destinationId.value)
+          .withConfiguration(Jsons.emptyObject())
+
+      val destinationDefinition = StandardDestinationDefinition()
+      val destinationVersion =
+        ActorDefinitionVersion()
+          .withDockerImageTag("1.0.1")
+          .withSupportsDataActivation(false)
+
+      every { destinationService.getDestinationConnection(destinationId.value) } returns destination
+      every { destinationService.getStandardDestinationDefinition(destinationDefinitionId) } returns destinationDefinition
+      every { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, destinationId.value) } returns destinationVersion
+
+      val result = service.getDestinationCatalogIfSupported(destinationId)
+
+      assertNull(result)
     }
   }
 
@@ -235,7 +324,7 @@ class DestinationDiscoverServiceTest {
 
       val res = service.writeDiscoverCatalogResult(destinationId, mockCatalog.toModel(), configHash, destinationVersion)
 
-      res shouldBe catalogId
+      assertEquals(catalogId, res)
 
       verify {
         catalogService.writeActorCatalogWithFetchEvent(

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods
@@ -25,7 +25,6 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
 import java.util.UUID
-import java.util.stream.Stream
 import io.airbyte.workload.launcher.pods.ORCHESTRATOR_IMAGE_NAME as REPL_ORCHESTRATOR_IMAGE_NAME
 
 internal class PodLabelerTest {
@@ -195,12 +194,55 @@ internal class PodLabelerTest {
     assertEquals(expected, replicationLabels)
   }
 
+  @Test
+  fun getReplicationLabelsWithDigestPinnedImages() {
+    val labeler = PodLabeler(mPodNetworkSecurityLabeler)
+    val digest = "a".repeat(64)
+    val labels =
+      labeler.getReplicationLabels(
+        orchestratorImageName = "airbyte/container-orchestrator:2.3.0@sha256:$digest",
+        sourceImageName = "registry.internal:5000/airbyte/source-postgres:3.0.0@sha256:$digest",
+        destImageName = "registry.internal:5000/airbyte/destination-s3@sha256:$digest",
+      )
+
+    assertEquals(
+      mapOf(
+        REPL_ORCHESTRATOR_IMAGE_NAME to "container-orchestrator",
+        ORCHESTRATOR_IMAGE_VERSION to "2.3.0",
+        SOURCE_IMAGE_NAME to "source-postgres",
+        SOURCE_IMAGE_VERSION to "3.0.0",
+        DESTINATION_IMAGE_NAME to "destination-s3",
+        DESTINATION_IMAGE_VERSION to "latest",
+        JOB_TYPE_KEY to SYNC_JOB,
+        SYNC_STEP_KEY to REPLICATION_STEP,
+      ),
+      labels,
+    )
+  }
+
+  @Test
+  fun getReplicationOrchestratorLabelsWithDigestPinnedImage() {
+    val labeler = PodLabeler(mPodNetworkSecurityLabeler)
+    val digest = "a".repeat(64)
+    val labels = labeler.getReplicationOrchestratorLabels("airbyte/container-orchestrator:2.3.0@sha256:$digest")
+
+    assertEquals(
+      mapOf(
+        IMAGE_NAME to "container-orchestrator",
+        IMAGE_VERSION to "2.3.0",
+        JOB_TYPE_KEY to SYNC_JOB,
+        SYNC_STEP_KEY to ORCHESTRATOR_REPLICATION_STEP,
+      ),
+      labels,
+    )
+  }
+
   companion object {
     const val ORCHESTRATOR_IMAGE_NAME: String = "an image"
 
     @JvmStatic
-    private fun replInputWorkloadIdMatrix(): Stream<Arguments> =
-      Stream.of(
+    private fun replInputWorkloadIdMatrix() =
+      listOf(
         Arguments.of(
           UUID.randomUUID().toString(),
           UUID.randomUUID().toString(),
@@ -228,8 +270,8 @@ internal class PodLabelerTest {
       )
 
     @JvmStatic
-    private fun randomStringMatrix(): Stream<Arguments> =
-      Stream.of(
+    private fun randomStringMatrix() =
+      listOf(
         Arguments.of("random string id 1"),
         Arguments.of("RANdoM strIng Id 2"),
         Arguments.of("literally anything"),

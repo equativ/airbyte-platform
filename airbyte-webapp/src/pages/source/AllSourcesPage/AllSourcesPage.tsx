@@ -2,13 +2,13 @@ import React, { useMemo, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { Navigate, useNavigate } from "react-router-dom";
 
-import { statusFilterOptions } from "components/EntityTable/utils";
-import { HeadTitle } from "components/HeadTitle";
+import { LoadingPage } from "components";
 import { Box } from "components/ui/Box";
 import { Button } from "components/ui/Button";
 import { Card } from "components/ui/Card";
 import { FlexContainer, FlexItem } from "components/ui/Flex";
 import { Heading } from "components/ui/Heading";
+import { HeadTitle } from "components/ui/HeadTitle";
 import { ListBox } from "components/ui/ListBox";
 import { LoadingSpinner } from "components/ui/LoadingSpinner";
 import { PageGridContainer } from "components/ui/PageGridContainer";
@@ -17,14 +17,15 @@ import { ScrollParent } from "components/ui/ScrollParent";
 import { SearchInput } from "components/ui/SearchInput";
 import { Text } from "components/ui/Text";
 
+import { statusFilterOptions } from "area/connection/components/EntityTable/utils";
 import { ActorTable } from "area/connector/components/ActorTable";
 import { SourceLimitReachedModal } from "area/workspace/components/SourceLimitReachedModal";
 import { useCurrentWorkspaceLimits } from "area/workspace/utils/useCurrentWorkspaceLimits";
 import { useFilters, useSourceList } from "core/api";
 import { ActorListSortKey, ActorStatus, SourceRead, SourceReadList } from "core/api/types/AirbyteClient";
 import { PageTrackingCodes, useTrackPage } from "core/services/analytics";
+import { useModalService } from "core/services/Modal";
 import { Intent, useGeneratedIntent } from "core/utils/rbac";
-import { useModalService } from "hooks/services/Modal";
 
 import styles from "./AllSourcesPage.module.scss";
 import { SourcePaths } from "../../routePaths";
@@ -34,7 +35,7 @@ export const AllSourcesPage: React.FC = () => {
   const [pageSize] = useState(() => Math.ceil(window.innerHeight / 45));
   const navigate = useNavigate();
   useTrackPage(PageTrackingCodes.SOURCE_LIST);
-  const canCreateSource = useGeneratedIntent(Intent.CreateOrEditConnector);
+  const canCreateSource = useGeneratedIntent(Intent.CreateOrEditSource);
   const { limits, sourceLimitReached } = useCurrentWorkspaceLimits();
   const { formatMessage } = useIntl();
   const { openModal } = useModalService();
@@ -71,7 +72,15 @@ export const AllSourcesPage: React.FC = () => {
 
   const anyFiltersActive: boolean = search.length > 0 || status !== null;
 
-  if (!query.isLoading && !anyFiltersActive && infiniteSources.sources.length === 0) {
+  // This query is only used to check if the workspace has any sources at all
+  const sourceCountQuery = useSourceList({ pageSize: 1 });
+  const hasAnySources = sourceCountQuery.data?.pages.length && sourceCountQuery.data.pages[0].sources.length > 0;
+
+  if (sourceCountQuery.isLoading) {
+    return <LoadingPage />;
+  }
+
+  if (!hasAnySources) {
     return <Navigate to={SourcePaths.SelectSourceNew} />;
   }
 

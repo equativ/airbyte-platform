@@ -3,7 +3,7 @@ import { Controller, FormProvider, useForm, useFormContext } from "react-hook-fo
 import { FormattedMessage, useIntl } from "react-intl";
 import { z } from "zod";
 
-import { FormControlErrorMessage } from "components/forms/FormControl";
+import { FormControlErrorMessage } from "components/ui/forms/FormControl";
 import { ListBox } from "components/ui/ListBox";
 import { Text } from "components/ui/Text";
 
@@ -48,8 +48,10 @@ const createEmptyDefaultValues = (): RowFilteringMapperFormValues => ({
 
 export const RowFilteringMapperForm: React.FC<RowFilteringMapperFormProps> = ({ mapping, streamDescriptorKey }) => {
   const { formatMessage } = useIntl();
-  const { updateLocalMapping, validatingStreams } = useMappingContext();
+  const { updateLocalMapping, validatingStreams, isMappingsFeatureEnabled, isAdvancedMappingsFeatureEnabled } =
+    useMappingContext();
   const isStreamValidating = validatingStreams.has(streamDescriptorKey);
+  const isDisabled = isStreamValidating || !isMappingsFeatureEnabled || !isAdvancedMappingsFeatureEnabled;
 
   const methods = useForm<RowFilteringMapperFormValues>({
     defaultValues: mapping ? mapperConfigurationToFormValues(mapping.mapperConfiguration) : createEmptyDefaultValues(),
@@ -86,14 +88,14 @@ export const RowFilteringMapperForm: React.FC<RowFilteringMapperFormProps> = ({ 
         <MappingRowContent>
           <MappingRowItem>
             <MappingTypeListBox
-              disabled={isStreamValidating}
+              disabled={isDisabled}
               selectedValue={StreamMapperType["row-filtering"]}
               streamDescriptorKey={streamDescriptorKey}
               mappingId={mapping.id}
             />
           </MappingRowItem>
           <MappingRowItem>
-            <SelectFilterType disabled={isStreamValidating} />
+            <SelectFilterType disabled={isDisabled} />
           </MappingRowItem>
           <MappingRowItem>
             <Text>
@@ -105,7 +107,7 @@ export const RowFilteringMapperForm: React.FC<RowFilteringMapperFormProps> = ({ 
             mappingId={mapping.id}
             streamDescriptorKey={streamDescriptorKey}
             shouldLimitTypes
-            disabled={isStreamValidating}
+            disabled={isDisabled}
           />
           <MappingRowItem>
             <Text>
@@ -114,7 +116,7 @@ export const RowFilteringMapperForm: React.FC<RowFilteringMapperFormProps> = ({ 
           </MappingRowItem>
           <MappingRowItem>
             <MappingFormTextInput
-              disabled={isStreamValidating}
+              disabled={isDisabled}
               placeholder={formatMessage({ id: "connections.mappings.value" })}
               name="comparisonValue"
               testId="comparisonValue"

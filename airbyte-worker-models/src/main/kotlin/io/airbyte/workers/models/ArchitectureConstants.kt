@@ -1,8 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.models
+
+import io.airbyte.micronaut.runtime.DEFAULT_CONTAINER_ORCHESTRATOR_PLATFORM_MODE
 
 object ArchitectureConstants {
   const val SOCKET_PATH = "/var/run/sockets"
@@ -15,5 +17,5 @@ object ArchitectureConstants {
   const val PLATFORM_MODE = "PLATFORM_MODE"
 
   const val BOOKKEEPER = "BOOKKEEPER"
-  const val ORCHESTRATOR = "ORCHESTRATOR"
+  const val ORCHESTRATOR = DEFAULT_CONTAINER_ORCHESTRATOR_PLATFORM_MODE
 }

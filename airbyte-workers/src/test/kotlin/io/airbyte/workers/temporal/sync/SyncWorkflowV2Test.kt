@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.sync
@@ -64,6 +64,15 @@ class SyncWorkflowV2Test {
   @Test
   fun testSyncWorkflowV2StopIfNeeded() {
     every { configFetchActivity.getStatus(connectionId) } returns java.util.Optional.of(ConnectionStatus.INACTIVE)
+
+    val output = syncWorkflowV2.run(input)
+
+    assertEquals(StandardSyncSummary.ReplicationStatus.CANCELLED, output.standardSyncSummary.status)
+  }
+
+  @Test
+  fun testSyncWorkflowV2StopIfLocked() {
+    every { configFetchActivity.getStatus(connectionId) } returns java.util.Optional.of(ConnectionStatus.LOCKED)
 
     val output = syncWorkflowV2.run(input)
 

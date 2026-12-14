@@ -1,19 +1,20 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.OperationCreate
-import io.airbyte.api.model.generated.OperationIdRequestBody
-import io.airbyte.api.model.generated.OperationRead
-import io.airbyte.api.model.generated.OperationUpdate
-import io.airbyte.api.model.generated.OperatorConfiguration
-import io.airbyte.api.model.generated.OperatorType
-import io.airbyte.api.model.generated.OperatorWebhook.WebhookTypeEnum
-import io.airbyte.api.model.generated.OperatorWebhookDbtCloud
+import io.airbyte.api.problems.throwable.generated.BadRequestProblem
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.OperationCreate
+import io.airbyte.api.server.generated.models.OperationIdRequestBody
+import io.airbyte.api.server.generated.models.OperationRead
+import io.airbyte.api.server.generated.models.OperationUpdate
+import io.airbyte.api.server.generated.models.OperatorConfiguration
+import io.airbyte.api.server.generated.models.OperatorType
+import io.airbyte.api.server.generated.models.OperatorWebhookDbtCloud
 import io.airbyte.commons.enums.isCompatible
+import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.json.Jsons.jsonNode
 import io.airbyte.commons.json.Jsons.serialize
 import io.airbyte.config.OperatorWebhook
@@ -22,21 +23,22 @@ import io.airbyte.config.StandardSyncOperation
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.WebhookConfig
 import io.airbyte.config.WebhookOperationConfigs
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.repositories.WebhookConfigNotFoundException
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.OperationService
 import io.airbyte.data.services.WorkspaceService
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.Runs
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
-import org.mockito.Mockito
-import java.io.IOException
 import java.util.UUID
 import java.util.function.Supplier
-import java.util.stream.Collectors
-import java.util.stream.Stream
 
 internal class OperationsHandlerTest {
   lateinit var workspaceService: WorkspaceService
@@ -48,12 +50,11 @@ internal class OperationsHandlerTest {
   lateinit var connectionService: ConnectionService
 
   @BeforeEach
-  @Throws(IOException::class)
   fun setUp() {
-    workspaceService = Mockito.mock(WorkspaceService::class.java)
-    operationService = Mockito.mock(OperationService::class.java)
-    connectionService = Mockito.mock(ConnectionService::class.java)
-    uuidGenerator = Mockito.mock(Supplier::class.java) as Supplier<UUID>
+    workspaceService = mockk<WorkspaceService>()
+    operationService = mockk<OperationService>()
+    connectionService = mockk<ConnectionService>()
+    uuidGenerator = mockk<Supplier<UUID>>()
 
     operationsHandler = OperationsHandler(workspaceService, uuidGenerator, connectionService, operationService)
     operatorWebhook =
@@ -61,9 +62,7 @@ internal class OperationsHandlerTest {
         .withWebhookConfigId(WEBHOOK_CONFIG_ID)
         .withExecutionBody(
           serialize<OperatorWebhookDbtCloud?>(
-            OperatorWebhookDbtCloud().accountId(DBT_CLOUD_WEBHOOK_ACCOUNT_ID).jobId(
-              DBT_CLOUD_WEBHOOK_JOB_ID,
-            ),
+            OperatorWebhookDbtCloud(accountId = DBT_CLOUD_WEBHOOK_ACCOUNT_ID, jobId = DBT_CLOUD_WEBHOOK_JOB_ID),
           ),
         ).withExecutionUrl(String.format(EXECUTION_URL_TEMPLATE, DBT_CLOUD_WEBHOOK_ACCOUNT_ID, DBT_CLOUD_WEBHOOK_JOB_ID))
     standardSyncOperation =
@@ -77,28 +76,44 @@ internal class OperationsHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, ConfigNotFoundException::class)
+  fun `stale webhook reference returns a bad request problem`() {
+    every { uuidGenerator.get() } returns WEBHOOK_OPERATION_ID
+    every { workspaceService.getWorkspaceWithSecrets(standardSyncOperation.workspaceId, false) } returns
+      StandardWorkspace().withWorkspaceId(standardSyncOperation.workspaceId)
+    every { operationService.writeStandardSyncOperation(any()) } throws WebhookConfigNotFoundException()
+    val request =
+      OperationCreate(
+        workspaceId = standardSyncOperation.workspaceId,
+        name = WEBHOOK_OPERATION_NAME,
+        operatorConfiguration =
+          OperatorConfiguration(
+            operatorType = OperatorType.WEBHOOK,
+            webhook =
+              io.airbyte.api.server.generated.models
+                .OperatorWebhook(webhookConfigId = WEBHOOK_CONFIG_ID),
+          ),
+      )
+
+    val problem = Assertions.assertThrows(BadRequestProblem::class.java) { operationsHandler.createOperation(request) }
+
+    Assertions.assertTrue(problem.problem.getDetail()!!.contains("no longer exists"))
+  }
+
+  @Test
   fun testCreateWebhookOperation() {
-    Mockito.`when`<UUID?>(uuidGenerator.get()).thenReturn(WEBHOOK_OPERATION_ID)
+    every { uuidGenerator.get() } returns WEBHOOK_OPERATION_ID
     val webhookConfig =
-      io.airbyte.api.model.generated
-        .OperatorWebhook()
-        .webhookConfigId(WEBHOOK_CONFIG_ID)
-        .webhookType(WebhookTypeEnum.DBT_CLOUD)
-        .dbtCloud(
-          OperatorWebhookDbtCloud()
-            .accountId(DBT_CLOUD_WEBHOOK_ACCOUNT_ID)
-            .jobId(DBT_CLOUD_WEBHOOK_JOB_ID),
-        )
+      io.airbyte.api.server.generated.models.OperatorWebhook(
+        webhookConfigId = WEBHOOK_CONFIG_ID,
+        webhookType = io.airbyte.api.server.generated.models.OperatorWebhook.WebhookType.DBT_CLOUD,
+        dbtCloud = OperatorWebhookDbtCloud(accountId = DBT_CLOUD_WEBHOOK_ACCOUNT_ID, jobId = DBT_CLOUD_WEBHOOK_JOB_ID),
+      )
     val operationCreate =
-      OperationCreate()
-        .workspaceId(standardSyncOperation.getWorkspaceId())
-        .name(WEBHOOK_OPERATION_NAME)
-        .operatorConfiguration(
-          OperatorConfiguration()
-            .operatorType(OperatorType.WEBHOOK)
-            .webhook(webhookConfig),
-        )
+      OperationCreate(
+        workspaceId = standardSyncOperation.workspaceId,
+        name = WEBHOOK_OPERATION_NAME,
+        operatorConfiguration = OperatorConfiguration(operatorType = OperatorType.WEBHOOK, webhook = webhookConfig),
+      )
 
     val webhookOperationConfig =
       jsonNode<WebhookOperationConfigs?>(
@@ -113,7 +128,7 @@ internal class OperationsHandlerTest {
 
     val expectedPersistedOperation =
       StandardSyncOperation()
-        .withWorkspaceId(standardSyncOperation.getWorkspaceId())
+        .withWorkspaceId(standardSyncOperation.workspaceId)
         .withOperationId(WEBHOOK_OPERATION_ID)
         .withName(WEBHOOK_OPERATION_NAME)
         .withOperatorType(StandardSyncOperation.OperatorType.WEBHOOK)
@@ -130,58 +145,53 @@ internal class OperationsHandlerTest {
         ).withTombstone(false)
 
     val workspace = StandardWorkspace().withWebhookOperationConfigs(webhookOperationConfig)
-    Mockito.`when`<StandardWorkspace?>(workspaceService.getWorkspaceWithSecrets(operationCreate.getWorkspaceId(), false)).thenReturn(workspace)
-    Mockito
-      .`when`<StandardSyncOperation?>(operationService.getStandardSyncOperation(WEBHOOK_OPERATION_ID))
-      .thenReturn(expectedPersistedOperation)
+    every { workspaceService.getWorkspaceWithSecrets(operationCreate.workspaceId, false) } returns workspace
+    every { operationService.getStandardSyncOperation(WEBHOOK_OPERATION_ID) } returns expectedPersistedOperation
+
+    every { operationService.writeStandardSyncOperation(any()) } just Runs
 
     val actualOperationRead = operationsHandler.createOperation(operationCreate)
 
-    Assertions.assertEquals(operationCreate.getWorkspaceId(), actualOperationRead.getWorkspaceId())
-    Assertions.assertEquals(WEBHOOK_OPERATION_ID, actualOperationRead.getOperationId())
-    Assertions.assertEquals(WEBHOOK_OPERATION_NAME, actualOperationRead.getName())
-    Assertions.assertEquals(OperatorType.WEBHOOK, actualOperationRead.getOperatorConfiguration().getOperatorType())
+    Assertions.assertEquals(operationCreate.workspaceId, actualOperationRead.workspaceId)
+    Assertions.assertEquals(WEBHOOK_OPERATION_ID, actualOperationRead.operationId)
+    Assertions.assertEquals(WEBHOOK_OPERATION_NAME, actualOperationRead.name)
+    Assertions.assertEquals(OperatorType.WEBHOOK, actualOperationRead.operatorConfiguration.operatorType)
 
     // NOTE: we expect the server to dual-write on read until the frontend moves to the new format.
     val expectedWebhookConfigRead =
-      webhookConfig
-        .executionUrl(
+      webhookConfig.copy(
+        executionUrl =
           String.format(
             EXECUTION_URL_TEMPLATE,
             DBT_CLOUD_WEBHOOK_ACCOUNT_ID,
             DBT_CLOUD_WEBHOOK_JOB_ID,
           ),
-        ).executionBody(EXECUTION_BODY)
-    Assertions.assertEquals(expectedWebhookConfigRead, actualOperationRead.getOperatorConfiguration().getWebhook())
+        executionBody = EXECUTION_BODY,
+      )
+    Assertions.assertEquals(expectedWebhookConfigRead, actualOperationRead.operatorConfiguration.webhook)
 
-    Mockito
-      .verify(operationService)
-      .writeStandardSyncOperation(expectedPersistedOperation)
+    verify { operationService.writeStandardSyncOperation(expectedPersistedOperation) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, ConfigNotFoundException::class)
   fun testUpdateWebhookOperation() {
-    Mockito.`when`(uuidGenerator.get()).thenReturn(WEBHOOK_OPERATION_ID)
+    every { uuidGenerator.get() } returns WEBHOOK_OPERATION_ID
     val webhookConfig =
-      io.airbyte.api.model.generated
-        .OperatorWebhook()
-        .webhookConfigId(WEBHOOK_CONFIG_ID)
-        .webhookType(WebhookTypeEnum.DBT_CLOUD)
-        .dbtCloud(
-          OperatorWebhookDbtCloud()
-            .accountId(NEW_DBT_CLOUD_WEBHOOK_ACCOUNT_ID)
-            .jobId(DBT_CLOUD_WEBHOOK_JOB_ID),
-        )
+      io.airbyte.api.server.generated.models.OperatorWebhook(
+        webhookConfigId = WEBHOOK_CONFIG_ID,
+        webhookType = io.airbyte.api.server.generated.models.OperatorWebhook.WebhookType.DBT_CLOUD,
+        dbtCloud =
+          OperatorWebhookDbtCloud(
+            accountId = NEW_DBT_CLOUD_WEBHOOK_ACCOUNT_ID,
+            jobId = DBT_CLOUD_WEBHOOK_JOB_ID,
+          ),
+      )
     val operationUpdate =
-      OperationUpdate()
-        .name(WEBHOOK_OPERATION_NAME)
-        .operationId(WEBHOOK_OPERATION_ID)
-        .operatorConfiguration(
-          OperatorConfiguration()
-            .operatorType(OperatorType.WEBHOOK)
-            .webhook(webhookConfig),
-        )
+      OperationUpdate(
+        name = WEBHOOK_OPERATION_NAME,
+        operationId = WEBHOOK_OPERATION_ID,
+        operatorConfiguration = OperatorConfiguration(operatorType = OperatorType.WEBHOOK, webhook = webhookConfig),
+      )
 
     val persistedWebhook =
       OperatorWebhook()
@@ -207,7 +217,7 @@ internal class OperationsHandlerTest {
 
     val persistedOperation =
       StandardSyncOperation()
-        .withWorkspaceId(standardSyncOperation.getWorkspaceId())
+        .withWorkspaceId(standardSyncOperation.workspaceId)
         .withOperationId(WEBHOOK_OPERATION_ID)
         .withName(WEBHOOK_OPERATION_NAME)
         .withOperatorType(StandardSyncOperation.OperatorType.WEBHOOK)
@@ -215,42 +225,39 @@ internal class OperationsHandlerTest {
 
     val updatedOperation =
       StandardSyncOperation()
-        .withWorkspaceId(standardSyncOperation.getWorkspaceId())
+        .withWorkspaceId(standardSyncOperation.workspaceId)
         .withOperationId(WEBHOOK_OPERATION_ID)
         .withName(WEBHOOK_OPERATION_NAME)
         .withOperatorType(StandardSyncOperation.OperatorType.WEBHOOK)
         .withOperatorWebhook(updatedWebhook)
 
     val workspace = StandardWorkspace()
-    Mockito
-      .`when`(workspaceService.getWorkspaceWithSecrets(standardSyncOperation.getWorkspaceId(), false))
-      .thenReturn(workspace)
-    Mockito
-      .`when`(operationService.getStandardSyncOperation(WEBHOOK_OPERATION_ID))
-      .thenReturn(persistedOperation)
-      .thenReturn(updatedOperation)
+    every { workspaceService.getWorkspaceWithSecrets(standardSyncOperation.workspaceId, false) } returns workspace
+    every { operationService.getStandardSyncOperation(WEBHOOK_OPERATION_ID) } returnsMany listOf(persistedOperation, updatedOperation)
+
+    every { operationService.writeStandardSyncOperation(any()) } just Runs
 
     val actualOperationRead = operationsHandler.updateOperation(operationUpdate)
 
-    Assertions.assertEquals(WEBHOOK_OPERATION_ID, actualOperationRead.getOperationId())
-    Assertions.assertEquals(WEBHOOK_OPERATION_NAME, actualOperationRead.getName())
-    Assertions.assertEquals(OperatorType.WEBHOOK, actualOperationRead.getOperatorConfiguration().getOperatorType())
+    Assertions.assertEquals(WEBHOOK_OPERATION_ID, actualOperationRead.operationId)
+    Assertions.assertEquals(WEBHOOK_OPERATION_NAME, actualOperationRead.name)
+    Assertions.assertEquals(OperatorType.WEBHOOK, actualOperationRead.operatorConfiguration.operatorType)
     val expectedWebhookConfigRead =
-      webhookConfig
-        .executionUrl(
+      webhookConfig.copy(
+        executionUrl =
           String.format(
             EXECUTION_URL_TEMPLATE,
             NEW_DBT_CLOUD_WEBHOOK_ACCOUNT_ID,
             DBT_CLOUD_WEBHOOK_JOB_ID,
           ),
-        ).executionBody(EXECUTION_BODY)
-    Assertions.assertEquals(expectedWebhookConfigRead, actualOperationRead.getOperatorConfiguration().getWebhook())
+        executionBody = EXECUTION_BODY,
+      )
+    Assertions.assertEquals(expectedWebhookConfigRead, actualOperationRead.operatorConfiguration.webhook)
 
-    Mockito
-      .verify(operationService)
-      .writeStandardSyncOperation(
+    verify {
+      operationService.writeStandardSyncOperation(
         persistedOperation.withOperatorWebhook(
-          persistedOperation.getOperatorWebhook().withExecutionUrl(
+          persistedOperation.operatorWebhook.withExecutionUrl(
             String.format(
               EXECUTION_URL_TEMPLATE,
               NEW_DBT_CLOUD_WEBHOOK_ACCOUNT_ID,
@@ -259,16 +266,14 @@ internal class OperationsHandlerTest {
           ),
         ),
       )
+    }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testGetOperation() {
-    Mockito
-      .`when`(operationService.getStandardSyncOperation(standardSyncOperation.getOperationId()))
-      .thenReturn(standardSyncOperation)
+    every { operationService.getStandardSyncOperation(standardSyncOperation.operationId) } returns standardSyncOperation
 
-    val operationIdRequestBody = OperationIdRequestBody().operationId(standardSyncOperation.getOperationId())
+    val operationIdRequestBody = OperationIdRequestBody(operationId = standardSyncOperation.operationId)
     val actualOperationRead = operationsHandler.getOperation(operationIdRequestBody)
 
     val expectedOperationRead = generateOperationRead()
@@ -276,104 +281,114 @@ internal class OperationsHandlerTest {
     Assertions.assertEquals(expectedOperationRead, actualOperationRead)
   }
 
-  private fun generateOperationRead(): OperationRead? =
-    OperationRead()
-      .workspaceId(standardSyncOperation.getWorkspaceId())
-      .operationId(standardSyncOperation.getOperationId())
-      .name(standardSyncOperation.getName())
-      .operatorConfiguration(
-        OperatorConfiguration()
-          .operatorType(OperatorType.WEBHOOK)
-          .webhook(
-            io.airbyte.api.model.generated
-              .OperatorWebhook()
-              .webhookConfigId(WEBHOOK_CONFIG_ID)
-              .webhookType(WebhookTypeEnum.DBT_CLOUD)
-              .executionUrl(operatorWebhook.getExecutionUrl())
-              .executionBody(operatorWebhook.getExecutionBody())
-              .dbtCloud(
-                OperatorWebhookDbtCloud()
-                  .accountId(DBT_CLOUD_WEBHOOK_ACCOUNT_ID)
-                  .jobId(DBT_CLOUD_WEBHOOK_JOB_ID),
-              ),
-          ),
-      )
+  private fun generateOperationRead(): OperationRead =
+    OperationRead(
+      workspaceId = standardSyncOperation.workspaceId,
+      operationId = standardSyncOperation.operationId,
+      name = standardSyncOperation.name,
+      operatorConfiguration =
+        OperatorConfiguration(
+          operatorType = OperatorType.WEBHOOK,
+          webhook =
+            io.airbyte.api.server.generated.models.OperatorWebhook(
+              webhookConfigId = WEBHOOK_CONFIG_ID,
+              webhookType = io.airbyte.api.server.generated.models.OperatorWebhook.WebhookType.DBT_CLOUD,
+              executionUrl = operatorWebhook.executionUrl,
+              executionBody = operatorWebhook.executionBody,
+              dbtCloud = OperatorWebhookDbtCloud(accountId = DBT_CLOUD_WEBHOOK_ACCOUNT_ID, jobId = DBT_CLOUD_WEBHOOK_JOB_ID),
+            ),
+        ),
+    )
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testListOperationsForConnection() {
     val connectionId = UUID.randomUUID()
 
-    Mockito
-      .`when`<StandardSync?>(connectionService.getStandardSync(connectionId))
-      .thenReturn(
-        StandardSync()
-          .withOperationIds(listOf<UUID?>(standardSyncOperation.getOperationId())),
-      )
+    every { connectionService.getStandardSync(connectionId) } returns
+      StandardSync()
+        .withOperationIds(listOf<UUID?>(standardSyncOperation.operationId))
 
-    Mockito
-      .`when`<StandardSyncOperation?>(operationService.getStandardSyncOperation(standardSyncOperation.getOperationId()))
-      .thenReturn(standardSyncOperation)
+    every { operationService.getStandardSyncOperation(standardSyncOperation.operationId) } returns standardSyncOperation
 
-    Mockito
-      .`when`<List<StandardSyncOperation>?>(operationService.listStandardSyncOperations())
-      .thenReturn(listOf<StandardSyncOperation>(standardSyncOperation))
+    every { operationService.listStandardSyncOperations() } returns listOf(standardSyncOperation)
 
-    val connectionIdRequestBody = ConnectionIdRequestBody().connectionId(connectionId)
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = connectionId)
     val actualOperationReadList = operationsHandler.listOperationsForConnection(connectionIdRequestBody)
 
-    Assertions.assertEquals(generateOperationRead(), actualOperationReadList.getOperations().get(0))
+    Assertions.assertEquals(generateOperationRead(), actualOperationReadList.operations[0])
   }
 
   @Test
-  @Throws(IOException::class)
   fun testDeleteOperation() {
-    val operationIdRequestBody = OperationIdRequestBody().operationId(standardSyncOperation.getOperationId())
+    val operationIdRequestBody = OperationIdRequestBody(operationId = standardSyncOperation.operationId)
 
-    val spiedOperationsHandler = Mockito.spy(operationsHandler)
+    val spiedOperationsHandler = spyk(operationsHandler)
+    every { operationService.deleteStandardSyncOperation(any()) } just Runs
 
     spiedOperationsHandler.deleteOperation(operationIdRequestBody)
 
-    Mockito.verify(operationService).deleteStandardSyncOperation(standardSyncOperation.getOperationId())
+    verify { operationService.deleteStandardSyncOperation(standardSyncOperation.operationId) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testDeleteOperationsForConnection() {
     val syncConnectionId = UUID.randomUUID()
     val otherConnectionId = UUID.randomUUID()
     val operationId = UUID.randomUUID()
     val remainingOperationId = UUID.randomUUID()
-    val toDelete = Stream.of(standardSyncOperation.getOperationId(), operationId).collect(Collectors.toList())
+    val toDelete = mutableListOf(standardSyncOperation.operationId, operationId)
     val sync =
       StandardSync()
         .withConnectionId(syncConnectionId)
-        .withOperationIds(listOf<UUID?>(standardSyncOperation.getOperationId(), operationId, remainingOperationId))
-    Mockito.`when`<List<StandardSync>?>(connectionService.listStandardSyncs()).thenReturn(
+        .withOperationIds(listOf<UUID?>(standardSyncOperation.operationId, operationId, remainingOperationId))
+    every { connectionService.listStandardSyncs() } returns
       listOf<StandardSync>(
         sync,
         StandardSync()
           .withConnectionId(otherConnectionId)
-          .withOperationIds(listOf<UUID?>(standardSyncOperation.getOperationId())),
-      ),
-    )
-    val operation = StandardSyncOperation().withOperationId(operationId)
-    val remainingOperation = StandardSyncOperation().withOperationId(remainingOperationId)
-    Mockito.`when`<StandardSyncOperation?>(operationService.getStandardSyncOperation(operationId)).thenReturn(operation)
-    Mockito.`when`<StandardSyncOperation?>(operationService.getStandardSyncOperation(remainingOperationId)).thenReturn(remainingOperation)
-    Mockito
-      .`when`<StandardSyncOperation?>(operationService.getStandardSyncOperation(standardSyncOperation.getOperationId()))
-      .thenReturn(standardSyncOperation)
+          .withOperationIds(listOf<UUID?>(standardSyncOperation.operationId)),
+      )
+    // removing an operation builds its read, which needs the schema-required fields (operatorType, name, ...)
+    val operation = Jsons.clone(standardSyncOperation).withOperationId(operationId)
+    val remainingOperation = Jsons.clone(standardSyncOperation).withOperationId(remainingOperationId)
+    every { operationService.getStandardSyncOperation(operationId) } returns operation
+    every { operationService.getStandardSyncOperation(remainingOperationId) } returns remainingOperation
+    every { operationService.getStandardSyncOperation(standardSyncOperation.operationId) } returns standardSyncOperation
+
+    every { operationService.writeStandardSyncOperation(any()) } just Runs
+    every { operationService.updateConnectionOperationIds(any(), any()) } just Runs
+    every { connectionService.listStandardSyncsUsingOperation(any()) } returns emptyList()
 
     // first, test that a remaining operation results in proper call
     operationsHandler.deleteOperationsForConnection(sync, toDelete)
-    Mockito.verify(operationService).writeStandardSyncOperation(operation.withTombstone(true))
-    Mockito.verify(operationService).updateConnectionOperationIds(syncConnectionId, mutableSetOf<UUID>(remainingOperationId))
+    verify { operationService.writeStandardSyncOperation(operation.withTombstone(true)) }
+    verify { operationService.updateConnectionOperationIds(syncConnectionId, mutableSetOf<UUID>(remainingOperationId)) }
 
     // next, test that removing all operations results in proper call
     toDelete.add(remainingOperationId)
     operationsHandler.deleteOperationsForConnection(sync, toDelete)
-    Mockito.verify(operationService).updateConnectionOperationIds(syncConnectionId, mutableSetOf<UUID>())
+    verify { operationService.updateConnectionOperationIds(syncConnectionId, mutableSetOf()) }
+  }
+
+  @Test
+  fun `deleting an attached operation still works after its webhook config is gone`() {
+    val connectionId = UUID.randomUUID()
+    val operationId = standardSyncOperation.operationId
+    val sync = StandardSync().withConnectionId(connectionId).withOperationIds(listOf(operationId))
+    var attached = true
+    every { connectionService.listStandardSyncsUsingOperation(operationId) } returns emptyList()
+    every { operationService.getStandardSyncOperation(operationId) } returns standardSyncOperation
+    every { operationService.writeStandardSyncOperation(any()) } answers {
+      if (attached) throw WebhookConfigNotFoundException()
+    }
+    every { operationService.updateConnectionOperationIds(connectionId, emptySet()) } answers { attached = false }
+
+    operationsHandler.deleteOperationsForConnection(sync, listOf(operationId))
+
+    verifyOrder {
+      operationService.updateConnectionOperationIds(connectionId, emptySet())
+      operationService.writeStandardSyncOperation(match { it.operationId == operationId && it.tombstone == true })
+    }
   }
 
   @Test
@@ -384,51 +399,46 @@ internal class OperationsHandlerTest {
   @Test
   fun testDbtCloudRegex() {
     // Validate that a non-url is rejected.
-    Assertions.assertThrows(IllegalArgumentException::class.java, Executable { checkDbtCloudUrl("not-a-url") })
+    Assertions.assertThrows(IllegalArgumentException::class.java) { checkDbtCloudUrl("not-a-url") }
     // Validate that the URL is anchored to the beginning.
     Assertions.assertThrows(
       IllegalArgumentException::class.java,
-      Executable {
-        checkDbtCloudUrl(
-          "some-nonsense-" +
-            String.format(
-              EXECUTION_URL_TEMPLATE,
-              DBT_CLOUD_WEBHOOK_ACCOUNT_ID,
-              DBT_CLOUD_WEBHOOK_JOB_ID,
-            ),
-        )
-      },
-    )
-    // Validate that the URL is anchored to the end.
-    Assertions.assertThrows(
-      IllegalArgumentException::class.java,
-      Executable {
-        checkDbtCloudUrl(
+    ) {
+      checkDbtCloudUrl(
+        "some-nonsense-" +
           String.format(
             EXECUTION_URL_TEMPLATE,
             DBT_CLOUD_WEBHOOK_ACCOUNT_ID,
             DBT_CLOUD_WEBHOOK_JOB_ID,
-          ) + "-some-nonsense",
-        )
-      },
-    )
+          ),
+      )
+    }
+    // Validate that the URL is anchored to the end.
+    Assertions.assertThrows(
+      IllegalArgumentException::class.java,
+    ) {
+      checkDbtCloudUrl(
+        String.format(
+          EXECUTION_URL_TEMPLATE,
+          DBT_CLOUD_WEBHOOK_ACCOUNT_ID,
+          DBT_CLOUD_WEBHOOK_JOB_ID,
+        ) + "-some-nonsense",
+      )
+    }
     // Validate that the account id must be an integer.
     Assertions.assertThrows(
       IllegalArgumentException::class.java,
-      Executable { checkDbtCloudUrl("https://cloud.getdbt.com/api/v2/accounts/abc/jobs/123/run/") },
-    )
+    ) { checkDbtCloudUrl("https://cloud.getdbt.com/api/v2/accounts/abc/jobs/123/run/") }
     // Validate that the job id must be an integer.
     Assertions.assertThrows(
       IllegalArgumentException::class.java,
-      Executable { checkDbtCloudUrl("https://cloud.getdbt.com/api/v2/accounts/123/jobs/abc/run/") },
-    )
+    ) { checkDbtCloudUrl("https://cloud.getdbt.com/api/v2/accounts/123/jobs/abc/run/") }
   }
 
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   private fun checkDbtCloudUrl(urlToCheck: String?) {
     val persistedOperation =
       StandardSyncOperation()
-        .withWorkspaceId(standardSyncOperation.getWorkspaceId())
+        .withWorkspaceId(standardSyncOperation.workspaceId)
         .withOperationId(WEBHOOK_OPERATION_ID)
         .withName(WEBHOOK_OPERATION_NAME)
         .withOperatorType(StandardSyncOperation.OperatorType.WEBHOOK)
@@ -438,9 +448,9 @@ internal class OperationsHandlerTest {
             .withExecutionUrl(urlToCheck)
             .withExecutionBody(EXECUTION_BODY),
         ).withTombstone(false)
-    Mockito.`when`(operationService.getStandardSyncOperation(WEBHOOK_OPERATION_ID)).thenReturn(persistedOperation)
+    every { operationService.getStandardSyncOperation(WEBHOOK_OPERATION_ID) } returns persistedOperation
 
-    val operationIdRequestBody = OperationIdRequestBody().operationId(WEBHOOK_OPERATION_ID)
+    val operationIdRequestBody = OperationIdRequestBody(operationId = WEBHOOK_OPERATION_ID)
     operationsHandler.getOperation(operationIdRequestBody)
   }
 

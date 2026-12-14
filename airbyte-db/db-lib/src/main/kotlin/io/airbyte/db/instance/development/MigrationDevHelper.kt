@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.development
@@ -30,7 +30,6 @@ object MigrationDevHelper {
    * database schema.
    */
   @JvmStatic
-  @Throws(IOException::class)
   fun runLastMigration(migrator: DevDatabaseMigrator) {
     migrator.createBaseline()
 
@@ -48,7 +47,7 @@ object MigrationDevHelper {
       """.trimIndent()
     }
 
-    val migrateResult = migrator.migrate() ?: throw IllegalStateException("MigrationInfo is null")
+    val migrateResult = migrator.migrate()
     log.info {
       "\n==== Migration Result ====\n" +
         formatMigrationResult(migrateResult)
@@ -103,7 +102,6 @@ object MigrationDevHelper {
    * @throws IOException exception while accessing database
    */
   @JvmStatic
-  @Throws(IOException::class)
   fun dumpSchema(
     schema: String,
     schemaDumpFile: String,

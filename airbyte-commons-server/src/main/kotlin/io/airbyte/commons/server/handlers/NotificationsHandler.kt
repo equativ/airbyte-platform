@@ -1,18 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.FieldTransform
-import io.airbyte.api.model.generated.NotificationRead
-import io.airbyte.api.model.generated.NotificationTrigger
-import io.airbyte.api.model.generated.SlackNotificationConfiguration
-import io.airbyte.api.model.generated.StreamDescriptor
-import io.airbyte.api.model.generated.StreamTransform
-import io.airbyte.api.model.generated.StreamTransformUpdateStream
-import io.airbyte.commons.server.converters.NotificationSettingsConverter.toConfig
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.FieldTransform
+import io.airbyte.api.server.generated.models.NotificationRead
+import io.airbyte.api.server.generated.models.NotificationTrigger
+import io.airbyte.api.server.generated.models.SlackNotificationConfiguration
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamTransform
+import io.airbyte.api.server.generated.models.StreamTransformUpdateStream
 import io.airbyte.commons.server.errors.IdNotFoundKnownException
 import io.airbyte.config.FailureReason
 import io.airbyte.notification.SlackNotificationClient
@@ -23,10 +22,8 @@ import io.airbyte.notification.messages.SourceInfo
 import io.airbyte.notification.messages.SyncSummary
 import io.airbyte.notification.messages.WorkspaceInfo
 import jakarta.inject.Singleton
-import jakarta.validation.Valid
 import java.io.IOException
 import java.time.Instant
-import java.util.List
 import java.util.UUID
 
 /**
@@ -38,7 +35,7 @@ open class NotificationsHandler {
    * Send a test notification message to the provided webhook.
    */
   fun tryNotification(
-    slackNotificationConfiguration: SlackNotificationConfiguration?,
+    slackNotificationConfiguration: SlackNotificationConfiguration,
     notificationTrigger: NotificationTrigger,
   ): NotificationRead {
     // Try notification for webhook only.
@@ -46,7 +43,12 @@ open class NotificationsHandler {
     // this function.
 
     val notificationClient =
-      SlackNotificationClient(toConfig(slackNotificationConfiguration), "THIS IS A TEST NOTIFICATION")
+      SlackNotificationClient(
+        io.airbyte.config
+          .SlackNotificationConfiguration()
+          .withWebhook(slackNotificationConfiguration.webhook),
+        "THIS IS A TEST NOTIFICATION",
+      )
 
     val isNotificationSent: Boolean
     try {
@@ -79,15 +81,15 @@ open class NotificationsHandler {
     } catch (e: IllegalArgumentException) {
       throw IdNotFoundKnownException(e.message, notificationTrigger.name, e)
     } catch (e: IOException) {
-      return NotificationRead().status(NotificationRead.StatusEnum.FAILED).message(e.message)
+      return NotificationRead(status = NotificationRead.Status.FAILED, message = e.message)
     } catch (e: InterruptedException) {
-      return NotificationRead().status(NotificationRead.StatusEnum.FAILED).message(e.message)
+      return NotificationRead(status = NotificationRead.Status.FAILED, message = e.message)
     }
 
     return if (isNotificationSent) {
-      NotificationRead().status(NotificationRead.StatusEnum.SUCCEEDED)
+      NotificationRead(status = NotificationRead.Status.SUCCEEDED)
     } else {
-      NotificationRead().status(NotificationRead.StatusEnum.FAILED)
+      NotificationRead(status = NotificationRead.Status.FAILED)
     }
   }
 
@@ -134,34 +136,40 @@ open class NotificationsHandler {
         FailureReason.FailureOrigin.SOURCE,
       )
     val TEST_DIFF: CatalogDiff =
-      CatalogDiff()
-        .addTransformsItem(
-          StreamTransform()
-            .transformType(StreamTransform.TransformTypeEnum.ADD_STREAM)
-            .streamDescriptor(StreamDescriptor().name("some_new_stream").namespace("ns")),
-        ).addTransformsItem(
-          StreamTransform()
-            .transformType(StreamTransform.TransformTypeEnum.REMOVE_STREAM)
-            .streamDescriptor(StreamDescriptor().name("deprecated_stream")),
-        ).addTransformsItem(
-          StreamTransform()
-            .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-            .streamDescriptor(StreamDescriptor().name("altered_stream"))
-            .updateStream(
-              StreamTransformUpdateStream().fieldTransforms(
-                List.of<@Valid FieldTransform?>(
-                  FieldTransform()
-                    .fieldName(listOf("path", "field"))
-                    .transformType(FieldTransform.TransformTypeEnum.REMOVE_FIELD)
-                    .breaking(false),
-                  FieldTransform()
-                    .fieldName(listOf("new_field"))
-                    .transformType(FieldTransform.TransformTypeEnum.ADD_FIELD)
-                    .breaking(false),
-                ),
-              ),
+      CatalogDiff(
+        transforms =
+          listOf(
+            StreamTransform(
+              transformType = StreamTransform.TransformType.ADD_STREAM,
+              streamDescriptor = StreamDescriptor(name = "some_new_stream", namespace = "ns"),
             ),
-        )
+            StreamTransform(
+              transformType = StreamTransform.TransformType.REMOVE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "deprecated_stream"),
+            ),
+            StreamTransform(
+              transformType = StreamTransform.TransformType.UPDATE_STREAM,
+              streamDescriptor = StreamDescriptor(name = "altered_stream"),
+              updateStream =
+                StreamTransformUpdateStream(
+                  fieldTransforms =
+                    listOf(
+                      FieldTransform(
+                        fieldName = listOf("path", "field"),
+                        transformType = FieldTransform.TransformType.REMOVE_FIELD,
+                        breaking = false,
+                      ),
+                      FieldTransform(
+                        fieldName = listOf("new_field"),
+                        transformType = FieldTransform.TransformType.ADD_FIELD,
+                        breaking = false,
+                      ),
+                    ),
+                  streamAttributeTransforms = emptyList(),
+                ),
+            ),
+          ),
+      )
     val TEST_SCHEMA_UPDATE: SchemaUpdateNotification =
       SchemaUpdateNotification(
         WorkspaceInfo(UUID.randomUUID(), "Test notification workspace", AIRBYTE_URL),
@@ -171,19 +179,18 @@ open class NotificationsHandler {
         TEST_DIFF,
       )
     private val NOTIFICATION_TRIGGER_TEST_MESSAGE: Map<NotificationTrigger, String> =
-      java.util.Map.of(
-        NotificationTrigger.SYNC_SUCCESS,
-        "Hello World! This is a test from Airbyte to try slack notification settings for sync successes.",
-        NotificationTrigger.SYNC_FAILURE,
-        "Hello World! This is a test from Airbyte to try slack notification settings for sync failures.",
-        NotificationTrigger.CONNECTION_UPDATE,
-        "Hello World! This is a test from Airbyte to try slack notification settings for connection update warning.",
-        NotificationTrigger.SYNC_DISABLED,
-        "Hello World! This is a test from Airbyte to try slack notification settings for sync disabled.",
-        NotificationTrigger.SYNC_DISABLED_WARNING,
-        "Hello World! This is a test from Airbyte to try slack notification settings for your sync is about to be disabled.",
-        NotificationTrigger.CONNECTION_UPDATE_ACTION_REQUIRED,
-        "Hello World! This is a test from Airbyte to try slack notification settings about your connection has been updated and action is required.",
+      mapOf(
+        NotificationTrigger.SYNC_SUCCESS to "Hello World! This is a test from Airbyte to try slack notification settings for sync successes.",
+        NotificationTrigger.SYNC_FAILURE to "Hello World! This is a test from Airbyte to try slack notification settings for sync failures.",
+        NotificationTrigger.CONNECTION_UPDATE to
+          "Hello World! This is a test from Airbyte to try slack notification settings for connection update warning.",
+        NotificationTrigger.SYNC_DISABLED to "Hello World! This is a test from Airbyte to try slack notification settings for sync disabled.",
+        NotificationTrigger.SYNC_DISABLED_WARNING to
+          "Hello World! This is a test from Airbyte to try slack notification settings for your sync is about to be disabled.",
+        NotificationTrigger.CONNECTION_UPDATE_ACTION_REQUIRED to
+          "Hello World! This is a test from Airbyte to try slack notification settings about your connection has been updated and action is required.",
+        NotificationTrigger.CONNECTION_SYNC_QUEUED to
+          "Hello World! This is a test from Airbyte to try slack notification settings for queued syncs.",
       )
   }
 }

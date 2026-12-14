@@ -1,12 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets
 
 import com.fasterxml.jackson.databind.JsonNode
 import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate
-import io.airbyte.config.secrets.persistence.RuntimeSecretPersistence
 import io.airbyte.config.secrets.persistence.SecretPersistence
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
@@ -15,7 +14,6 @@ import io.airbyte.metrics.lib.ApmTraceUtils
 import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.metrics.lib.MetricTags.SECRET_COORDINATES_UPDATED
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Singleton
@@ -82,7 +80,7 @@ open class SecretsRepositoryWriter(
     secretBaseId: UUID,
     fullConfig: JsonNode,
     connSpec: JsonNode,
-    runtimeSecretPersistence: RuntimeSecretPersistence? = null,
+    runtimeSecretPersistence: SecretPersistence? = null,
     secretBasePrefix: String,
   ): JsonNode {
     val fullConfigWithProcessedSecrets =
@@ -104,7 +102,7 @@ open class SecretsRepositoryWriter(
     secretBaseId: UUID,
     fullConfig: JsonNode,
     connSpec: JsonNode,
-    runtimeSecretPersistence: RuntimeSecretPersistence? = null,
+    runtimeSecretPersistence: SecretPersistence? = null,
   ): JsonNode =
     createFromConfigLegacy(
       secretBaseId = secretBaseId,
@@ -120,7 +118,6 @@ open class SecretsRepositoryWriter(
    * @param config secret config to be deleted
    * @param secretPersistence where secrets are stored
    */
-  @Throws(JsonValidationException::class)
   fun deleteFromConfig(
     config: ConfigWithSecretReferences,
     secretPersistence: SecretPersistence,
@@ -156,10 +153,9 @@ open class SecretsRepositoryWriter(
   }
 
   @Deprecated("Use deleteFromConfig() that takes in ConfigWithSecretReferences instead")
-  @Throws(JsonValidationException::class)
   fun deleteFromConfig(
     config: JsonNode,
-    runtimeSecretPersistence: RuntimeSecretPersistence? = null,
+    runtimeSecretPersistence: SecretPersistence? = null,
   ) {
     val configWithSecretRefs = buildConfigWithSecretRefsJava(config)
     deleteFromConfig(configWithSecretRefs, runtimeSecretPersistence ?: secretPersistence)
@@ -182,13 +178,13 @@ open class SecretsRepositoryWriter(
    * @param secretPersistence where secrets are stored
    * @return partial config
    */
-  @Throws(JsonValidationException::class)
   fun updateFromConfig(
     workspaceId: UUID,
     oldPartialConfig: ConfigWithSecretReferences,
     fullConfig: ConfigWithProcessedSecrets,
     spec: JsonNode,
     secretPersistence: SecretPersistence,
+    validateAsPartial: Boolean = false,
   ): JsonNode =
     updateFromConfig(
       workspaceId,
@@ -197,6 +193,7 @@ open class SecretsRepositoryWriter(
       spec,
       secretPersistence,
       AirbyteManagedSecretCoordinate.DEFAULT_SECRET_BASE_PREFIX,
+      validateAsPartial,
     )
 
   /**
@@ -217,7 +214,6 @@ open class SecretsRepositoryWriter(
    * @param secretBasePrefix the base prefix of the secret (airbyte_workspace_ by default). This value is only used if there when no existing coordinates
    * @return partial config
    */
-  @Throws(JsonValidationException::class)
   fun updateFromConfig(
     secretBaseId: UUID,
     oldPartialConfig: ConfigWithSecretReferences,
@@ -225,13 +221,18 @@ open class SecretsRepositoryWriter(
     spec: JsonNode,
     secretPersistence: SecretPersistence,
     secretBasePrefix: String = AirbyteManagedSecretCoordinate.DEFAULT_SECRET_BASE_PREFIX,
+    validateAsPartial: Boolean = false,
   ): JsonNode {
     val configWithSecretPlaceholders =
       SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders(
         fullConfig.originalConfig,
         spec,
       )
-    validator.ensure(spec, configWithSecretPlaceholders)
+    if (validateAsPartial) {
+      validator.ensurePartial(spec, configWithSecretPlaceholders)
+    } else {
+      validator.ensure(spec, configWithSecretPlaceholders)
+    }
 
     val updatedSplitConfig: SplitSecretConfig =
       SecretsHelpers.splitAndUpdateConfig(secretBaseId, oldPartialConfig, fullConfig, secretPersistence, secretBasePrefix)
@@ -261,22 +262,26 @@ open class SecretsRepositoryWriter(
     fullConfig: ConfigWithProcessedSecrets,
     secretPersistence: SecretPersistence,
   ) {
+    val retainedCoordinates =
+      fullConfig.processedSecrets.values
+        .mapNotNull { it.secretCoordinate }
+        .toSet()
     oldPartialConfig.referencedSecrets.forEach { (path, oldSecretRef) ->
       (oldSecretRef.secretCoordinate as? AirbyteManagedSecretCoordinate)
         ?.takeIf { fullConfig.processedSecrets[path]?.rawValue != null }
+        ?.takeUnless { it in retainedCoordinates }
         ?.takeIf { oldSecretRef.secretStorageId == null }
         ?.let { deleteAirbyteManagedSecretCoordinate(it, secretPersistence) }
     }
   }
 
   @Deprecated("Use updateFromConfig() that takes in ConfigWithSecretReferences instead")
-  @Throws(JsonValidationException::class)
   fun updateFromConfigLegacy(
     secretBaseId: UUID,
     oldPartialConfig: JsonNode,
     fullConfig: JsonNode,
     spec: JsonNode,
-    runtimeSecretPersistence: RuntimeSecretPersistence? = null,
+    runtimeSecretPersistence: SecretPersistence? = null,
     secretBasePrefix: String = AirbyteManagedSecretCoordinate.DEFAULT_SECRET_BASE_PREFIX,
   ): JsonNode {
     val oldPartialConfigWithSecretReferences = buildConfigWithSecretRefsJava(oldPartialConfig)
@@ -298,13 +303,12 @@ open class SecretsRepositoryWriter(
   }
 
   @Deprecated("Use updateFromConfig() that takes in ConfigWithSecretReferences instead")
-  @Throws(JsonValidationException::class)
   fun updateFromConfigLegacy(
     secretBaseId: UUID,
     oldPartialConfig: JsonNode,
     fullConfig: JsonNode,
     spec: JsonNode,
-    runtimeSecretPersistence: RuntimeSecretPersistence? = null,
+    runtimeSecretPersistence: SecretPersistence? = null,
   ): JsonNode =
     updateFromConfigLegacy(
       secretBaseId = secretBaseId,

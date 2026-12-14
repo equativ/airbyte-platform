@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.jobs
@@ -20,7 +20,7 @@ class JobsDatabaseMigrationDevCenter :
   override fun getMigrator(
     database: Database,
     flyway: Flyway,
-  ): FlywayDatabaseMigrator = JobsDatabaseMigrator(database!!, flyway)
+  ): FlywayDatabaseMigrator = JobsDatabaseMigrator(database, flyway)
 
   override fun getFlyway(dataSource: DataSource): Flyway =
     create(

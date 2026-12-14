@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling.activities
@@ -7,7 +7,6 @@ package io.airbyte.workers.temporal.scheduling.activities
 import io.airbyte.config.SlackNotificationConfiguration
 import io.temporal.activity.ActivityInterface
 import io.temporal.activity.ActivityMethod
-import java.io.IOException
 import java.util.Optional
 import java.util.UUID
 
@@ -17,6 +16,5 @@ import java.util.UUID
 @ActivityInterface
 interface SlackConfigActivity {
   @ActivityMethod
-  @Throws(IOException::class)
   fun fetchSlackConfiguration(connectionId: UUID): Optional<SlackNotificationConfiguration>
 }

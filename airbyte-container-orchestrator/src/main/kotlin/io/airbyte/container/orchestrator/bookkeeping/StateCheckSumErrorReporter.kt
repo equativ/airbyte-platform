@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
@@ -17,17 +17,17 @@ import io.airbyte.api.client.model.generated.ReleaseStage
 import io.airbyte.api.client.model.generated.SourceDefinitionIdRequestBody
 import io.airbyte.api.client.model.generated.SourceIdRequestBody
 import io.airbyte.commons.json.Jsons
-import io.airbyte.config.Configs
 import io.airbyte.config.FailureReason
 import io.airbyte.config.Metadata
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.State
+import io.airbyte.micronaut.runtime.AirbyteConfig
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
 import io.airbyte.persistence.job.errorreporter.AttemptConfigReportingContext
 import io.airbyte.persistence.job.errorreporter.JobErrorReporter
 import io.airbyte.persistence.job.errorreporter.JobErrorReportingClient
 import io.airbyte.protocol.models.v0.AirbyteStateMessage
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.time.Duration
@@ -40,8 +40,7 @@ private val logger = KotlinLogging.logger { }
 @Singleton
 class StateCheckSumErrorReporter(
   @Named("stateCheckSumErrorReportingClient") private val jobErrorReportingClient: Optional<JobErrorReportingClient>,
-  @Value("\${airbyte.version}") private val airbyteVersion: String,
-  private val airbyteEdition: Configs.AirbyteEdition,
+  private val airbyteConfig: AirbyteConfig,
   private val airbyteApiClient: AirbyteApiClient,
   private val webUrlHelper: WebUrlHelper,
 ) {
@@ -49,10 +48,7 @@ class StateCheckSumErrorReporter(
   private var errorReported = false
 
   fun reportError(
-    workspaceId: UUID,
-    connectionId: UUID,
-    jobId: Long,
-    attemptNumber: Int,
+    airbyteContextConfig: AirbyteContextConfig,
     origin: FailureReason.FailureOrigin,
     internalMessage: String,
     externalMessage: String,
@@ -64,11 +60,11 @@ class StateCheckSumErrorReporter(
     }
     try {
       jobErrorReportingClient.ifPresent { client ->
-        val standardWorkspace = StandardWorkspace().withWorkspaceId(workspaceId)
+        val standardWorkspace = StandardWorkspace().withWorkspaceId(airbyteContextConfig.workspaceIdAsUUID())
         val commonMetadata: Map<String?, String?> =
-          mapOf(JobErrorReporter.JOB_ID_KEY to jobId.toString()) +
-            getConnectionMetadata(workspaceId, connectionId) +
-            getWorkspaceMetadata(workspaceId) +
+          mapOf(JobErrorReporter.JOB_ID_KEY to airbyteContextConfig.jobId.toString()) +
+            getConnectionMetadata(airbyteContextConfig.workspaceIdAsUUID(), airbyteContextConfig.connectionIdAsUUID()) +
+            getWorkspaceMetadata(airbyteContextConfig.workspaceIdAsUUID()) +
             airbyteMetadata()
 
         val metadata: Map<String, String>
@@ -76,7 +72,8 @@ class StateCheckSumErrorReporter(
 
         when (origin) {
           FailureReason.FailureOrigin.SOURCE -> {
-            val sourceId = retry { airbyteApiClient.connectionApi.getConnection(ConnectionIdRequestBody(connectionId)).sourceId }
+            val sourceId =
+              retry { airbyteApiClient.connectionApi.getConnection(ConnectionIdRequestBody(airbyteContextConfig.connectionIdAsUUID())).sourceId }
             val source = retry { airbyteApiClient.sourceApi.getSource(SourceIdRequestBody(sourceId)) }
             val sourceVersion =
               retry { airbyteApiClient.actorDefinitionVersionApi.getActorDefinitionVersionForSourceId(SourceIdRequestBody(sourceId)) }
@@ -87,7 +84,8 @@ class StateCheckSumErrorReporter(
               getDefinitionMetadata(sourceDefinition.sourceDefinitionId, sourceDefinition.name, dockerImageName, sourceDefinition.releaseStage)
           }
           FailureReason.FailureOrigin.DESTINATION -> {
-            val destinationId = retry { airbyteApiClient.connectionApi.getConnection(ConnectionIdRequestBody(connectionId)).destinationId }
+            val destinationId =
+              retry { airbyteApiClient.connectionApi.getConnection(ConnectionIdRequestBody(airbyteContextConfig.connectionIdAsUUID())).destinationId }
             val destination = retry { airbyteApiClient.destinationApi.getDestination(DestinationIdRequestBody(destinationId)) }
             val destinationVersion =
               retry { airbyteApiClient.actorDefinitionVersionApi.getActorDefinitionVersionForDestinationId(DestinationIdRequestBody(destinationId)) }
@@ -112,7 +110,7 @@ class StateCheckSumErrorReporter(
           }
         }
 
-        val failureReason = createFailureReason(origin, internalMessage, externalMessage, exception, jobId, attemptNumber)
+        val failureReason = createFailureReason(origin, internalMessage, externalMessage, exception, airbyteContextConfig)
         val allMetadata: Map<String?, String?> = getFailureReasonMetadata(failureReason) + metadata + commonMetadata
         client.reportJobFailureReason(
           standardWorkspace,
@@ -134,8 +132,7 @@ class StateCheckSumErrorReporter(
     internalMessage: String,
     externalMessage: String,
     exception: Throwable,
-    jobId: Long,
-    attemptNumber: Int,
+    airbyteContextConfig: AirbyteContextConfig,
   ): FailureReason =
     FailureReason()
       .withFailureType(FailureReason.FailureType.SYSTEM_ERROR)
@@ -146,8 +143,8 @@ class StateCheckSumErrorReporter(
       .withStacktrace(ExceptionUtils.exceptionStackTrace(exception))
       .withMetadata(
         Metadata()
-          .withAdditionalProperty("jobId", jobId)
-          .withAdditionalProperty("attemptNumber", attemptNumber),
+          .withAdditionalProperty("jobId", airbyteContextConfig.jobId)
+          .withAdditionalProperty("attemptNumber", airbyteContextConfig.attemptId),
       )
 
   fun getDockerImageName(
@@ -157,8 +154,8 @@ class StateCheckSumErrorReporter(
 
   fun airbyteMetadata(): Map<String, String> =
     mapOf(
-      JobErrorReporter.AIRBYTE_VERSION_META_KEY to airbyteVersion,
-      JobErrorReporter.AIRBYTE_EDITION_META_KEY to airbyteEdition.name,
+      JobErrorReporter.AIRBYTE_VERSION_META_KEY to airbyteConfig.version,
+      JobErrorReporter.AIRBYTE_EDITION_META_KEY to airbyteConfig.edition.name,
     )
 
   fun getFailureReasonMetadata(failureReason: FailureReason): Map<String, String> =

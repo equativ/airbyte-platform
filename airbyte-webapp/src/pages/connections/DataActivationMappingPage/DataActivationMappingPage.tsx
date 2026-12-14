@@ -4,28 +4,36 @@ import { FormProvider, useForm, useFormContext } from "react-hook-form";
 import { FormattedMessage } from "react-intl";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
-import { SOURCE_ID_PARAM } from "components/connection/CreateConnection/DefineSource";
-import { CreateConnectionFlowLayout } from "components/connection/CreateConnectionFlowLayout";
-import LoadingSchema from "components/LoadingSchema";
 import { Box } from "components/ui/Box";
 import { Button } from "components/ui/Button";
 import { FlexContainer } from "components/ui/Flex";
+import { FormChangeTracker } from "components/ui/forms/FormChangeTracker";
 import { Heading } from "components/ui/Heading";
 import { Icon } from "components/ui/Icon";
 import { ExternalLink, Link } from "components/ui/Link";
+import LoadingSchema from "components/ui/LoadingSchema";
 import { Text } from "components/ui/Text";
 
+import { SOURCE_ID_PARAM } from "area/connection/components/CreateConnection/DefineSource";
+import { CreateConnectionFlowLayout } from "area/connection/components/CreateConnectionFlowLayout";
 import { useGetDestinationFromSearchParams, useGetSourceFromSearchParams } from "area/connector/utils";
 import { StreamMappings } from "area/dataActivation/components/ConnectionForm/StreamMappings";
 import { DataActivationConnectionFormValues } from "area/dataActivation/types";
-import { DataActivationConnectionFormSchema, EMPTY_STREAM } from "area/dataActivation/utils";
+import {
+  DataActivationConnectionFormOutput,
+  DataActivationConnectionFormSchema,
+  EMPTY_STREAM,
+} from "area/dataActivation/utils";
 import { useCurrentWorkspaceLink } from "area/workspace/utils";
 import { useDestinationDefinitionList, useDiscoverDestination, useDiscoverSchemaQuery } from "core/api";
+import { useFormChangeTrackerService } from "core/services/FormChangeTracker";
 import { links } from "core/utils/links";
 import { ConnectionRoutePaths, RoutePaths } from "pages/routePaths";
 
 import styles from "./DataActivationMappingPage.module.scss";
 import { useStreamMappings } from "../CreateDataActivationConnectionRoutes";
+
+const FORM_ID = "create-data-activation-mappings";
 
 export const DataActivationMappingPage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -33,19 +41,22 @@ export const DataActivationMappingPage: React.FC = () => {
   const source = useGetSourceFromSearchParams();
   const destination = useGetDestinationFromSearchParams();
   const createLink = useCurrentWorkspaceLink();
-  const { data: discoveredSource } = useDiscoverSchemaQuery(source.sourceId);
+  const { data: discoveredSource } = useDiscoverSchemaQuery(source);
   const { data: discoveredDestination } = useDiscoverDestination(destination.destinationId);
   const [showGlobalValidationMessage, setShowGlobalValidationMessage] = useState(false);
   const navigate = useNavigate();
+  const { clearFormChange } = useFormChangeTrackerService();
 
   if (!source || !destination) {
     throw new Error("Source ID and Destination ID are required");
   }
 
-  const methods = useForm<DataActivationConnectionFormValues>({
+  const methods = useForm<DataActivationConnectionFormValues, unknown, DataActivationConnectionFormOutput>({
     defaultValues: streamMappings || { streams: [EMPTY_STREAM] },
     mode: "onChange",
-    resolver: zodResolver(DataActivationConnectionFormSchema),
+    resolver: zodResolver<DataActivationConnectionFormValues, unknown, DataActivationConnectionFormOutput>(
+      DataActivationConnectionFormSchema
+    ),
   });
 
   const { destinationDefinitionMap } = useDestinationDefinitionList();
@@ -54,8 +65,10 @@ export const DataActivationMappingPage: React.FC = () => {
     throw new Error("Destination definition not found");
   }
 
-  const handleSubmit = (formValues: DataActivationConnectionFormValues) => {
+  const handleSubmit = (formValues: DataActivationConnectionFormOutput) => {
     setStreamMappings(formValues);
+    // Manually clear the form change, because we're navigating before the form submission is fully complete
+    clearFormChange(FORM_ID);
     navigate(`${ConnectionRoutePaths.ConfigureContinued}?${searchParams.toString()}`);
   };
 
@@ -63,6 +76,7 @@ export const DataActivationMappingPage: React.FC = () => {
 
   return (
     <FormProvider {...methods}>
+      <FormChangeTracker formId={FORM_ID} changed={methods.formState.isDirty} />
       <form
         onSubmit={(event) => {
           setShowGlobalValidationMessage(true);

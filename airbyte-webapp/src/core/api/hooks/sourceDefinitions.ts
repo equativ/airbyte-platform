@@ -1,16 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { v4 as uuid } from "uuid";
 
+import { useCurrentOrganizationId } from "area/organization/utils";
 import { useCurrentWorkspaceId } from "area/workspace/utils";
 import { isDefined } from "core/utils/common";
 import { trackError } from "core/utils/datadog";
 
+import { pollCommandUntilResolved } from "./commands";
 import { connectorDefinitionKeys } from "./connectorUpdates";
+import { useDefaultWorkspaceInOrganization } from "./organizations";
 import {
   createCustomSourceDefinition,
   deleteSourceDefinition,
   getSourceDefinitionForWorkspace,
+  getSpecCommandOutput,
   listLatestSourceDefinitions,
   listSourceDefinitionsForWorkspace,
+  runSpecCommand,
   updateSourceDefinition,
 } from "../generated/AirbyteClient";
 import { SCOPE_WORKSPACE } from "../scopes";
@@ -37,13 +43,15 @@ interface SourceDefinitions {
 
 export const useSourceDefinitionList = ({ filterByUsed }: { filterByUsed?: boolean } = {}): SourceDefinitions => {
   const requestOptions = useRequestOptions();
-  const workspaceId = useCurrentWorkspaceId();
+  const currentWorkspaceId = useCurrentWorkspaceId();
+  const defaultWorkspaceId = useDefaultWorkspaceInOrganization(useCurrentOrganizationId());
+  const workspaceId = currentWorkspaceId || defaultWorkspaceId?.workspaceId;
 
   return useQuery(
     sourceDefinitionKeys.lists(filterByUsed),
     async () => {
       const { sourceDefinitions } = await listSourceDefinitionsForWorkspace(
-        { workspaceId, filterByUsed },
+        { workspaceId: workspaceId || "", filterByUsed },
         requestOptions
       ).then(({ sourceDefinitions }) => ({
         sourceDefinitions: sourceDefinitions.sort((a, b) => a.name.localeCompare(b.name)),
@@ -109,10 +117,73 @@ export const useCreateSourceDefinition = () => {
   );
 };
 
-export const useUpdateSourceDefinition = () => {
+export const useCreateSourceDefinitionCommand = () => {
   const requestOptions = useRequestOptions();
   const queryClient = useQueryClient();
   const workspaceId = useCurrentWorkspaceId();
+
+  return useMutation<SourceDefinitionRead, Error, SourceDefinitionCreate>(
+    async (sourceDefinition) => {
+      // 1. Run SPEC command asynchronously
+      const commandId = uuid();
+      await runSpecCommand(
+        {
+          id: commandId,
+          workspace_id: workspaceId,
+          docker_image: sourceDefinition.dockerRepository,
+          docker_image_tag: sourceDefinition.dockerImageTag,
+        },
+        requestOptions
+      );
+
+      // 2. Poll until complete
+      const status = await pollCommandUntilResolved(commandId, requestOptions);
+
+      if (status === "cancelled") {
+        throw new Error("Spec command was cancelled");
+      }
+
+      // 3. Get spec output
+      const specOutput = await getSpecCommandOutput({ id: commandId }, requestOptions);
+
+      if (specOutput.status !== "succeeded") {
+        const errorMessage = specOutput.failureReason?.externalMessage || "Failed to fetch connector spec";
+        throw new Error(errorMessage);
+      }
+
+      // 4. Create custom definition WITH the pre-fetched spec
+      return createCustomSourceDefinition(
+        {
+          workspaceId,
+          sourceDefinition: {
+            ...sourceDefinition,
+            connectorSpecification: specOutput.spec,
+          },
+        },
+        requestOptions
+      );
+    },
+    {
+      onSuccess: (data) => {
+        queryClient.setQueryData(sourceDefinitionKeys.lists(), (oldData: SourceDefinitions | undefined) => {
+          const newMap = new Map(oldData?.sourceDefinitionMap);
+          newMap.set(data.sourceDefinitionId, data);
+          return {
+            sourceDefinitions: [data, ...(oldData?.sourceDefinitions ?? [])],
+            sourceDefinitionMap: newMap,
+          };
+        });
+      },
+    }
+  );
+};
+
+export const useUpdateSourceDefinition = () => {
+  const requestOptions = useRequestOptions();
+  const queryClient = useQueryClient();
+  const currentWorkspaceId = useCurrentWorkspaceId();
+  const currentOrganizationId = useCurrentOrganizationId();
+  const defaultWorkspace = useDefaultWorkspaceInOrganization(currentOrganizationId);
 
   return useMutation<
     SourceDefinitionRead,
@@ -121,27 +192,37 @@ export const useUpdateSourceDefinition = () => {
       sourceDefinitionId: string;
       dockerImageTag: string;
     }
-  >((sourceDefinition) => updateSourceDefinition({ ...sourceDefinition, workspaceId }, requestOptions), {
-    onSuccess: (data) => {
-      queryClient.setQueryData(sourceDefinitionKeys.detail(data.sourceDefinitionId), data);
+  >(
+    (sourceDefinition) =>
+      updateSourceDefinition(
+        // Note: there is a possible edge case here where this method is called in an organization where all workspaces
+        // have been deleted. In that case, both currentWorkspaceId and defaultWorkspace would be unset, which would
+        // cause the API to fail. This is the best we can do unless the endpoint is changed to not require a workspaceId.
+        { ...sourceDefinition, workspaceId: currentWorkspaceId || defaultWorkspace?.workspaceId || "" },
+        requestOptions
+      ),
+    {
+      onSuccess: (data) => {
+        queryClient.setQueryData(sourceDefinitionKeys.detail(data.sourceDefinitionId), data);
 
-      queryClient.setQueryData(sourceDefinitionKeys.lists(), (oldData: SourceDefinitions | undefined) => {
-        const newMap = new Map(oldData?.sourceDefinitionMap);
-        newMap.set(data.sourceDefinitionId, data);
-        return {
-          sourceDefinitions:
-            oldData?.sourceDefinitions.map((sd) => (sd.sourceDefinitionId === data.sourceDefinitionId ? data : sd)) ??
-            [],
-          sourceDefinitionMap: newMap,
-        };
-      });
+        queryClient.setQueryData(sourceDefinitionKeys.lists(), (oldData: SourceDefinitions | undefined) => {
+          const newMap = new Map(oldData?.sourceDefinitionMap);
+          newMap.set(data.sourceDefinitionId, data);
+          return {
+            sourceDefinitions:
+              oldData?.sourceDefinitions.map((sd) => (sd.sourceDefinitionId === data.sourceDefinitionId ? data : sd)) ??
+              [],
+            sourceDefinitionMap: newMap,
+          };
+        });
 
-      queryClient.invalidateQueries(connectorDefinitionKeys.count());
-    },
-    onError: (error: Error) => {
-      trackError(error);
-    },
-  });
+        queryClient.invalidateQueries(connectorDefinitionKeys.count());
+      },
+      onError: (error: Error) => {
+        trackError(error);
+      },
+    }
+  );
 };
 
 export const useDeleteSourceDefinition = () => {

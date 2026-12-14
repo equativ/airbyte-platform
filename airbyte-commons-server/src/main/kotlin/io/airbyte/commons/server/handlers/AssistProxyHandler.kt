@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
@@ -13,7 +13,6 @@ import com.fasterxml.jackson.databind.ser.std.StdSerializer
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.server.builder.assist.AssistConfiguration
 import io.airbyte.commons.server.builder.assist.AssistProxy
-import io.airbyte.commons.server.builder.exceptions.ConnectorBuilderException
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
 
@@ -29,7 +28,6 @@ class AssistProxyHandler
     /**
      * Call the Assistant to get connector data
      */
-    @Throws(ConnectorBuilderException::class)
     fun process(
       requestBody: Map<String, Any>,
       waitForResponse: Boolean = true,

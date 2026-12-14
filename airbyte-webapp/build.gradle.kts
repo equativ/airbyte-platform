@@ -1,8 +1,7 @@
+
 import com.github.gradle.node.NodeExtension
 import com.github.gradle.node.pnpm.task.PnpmTask
 import groovy.json.JsonSlurper
-import io.airbyte.gradle.plugins.TASK_DOCKER_BUILD
-import io.airbyte.gradle.tasks.DockerBuildxTask
 import java.io.FileReader
 
 plugins {
@@ -41,8 +40,7 @@ val outsideWebappDependencies =
 listOf(
     project(":oss:airbyte-api:server-api").file("src/main/openapi/config.yaml").path,
     project(":oss:airbyte-api:problems-api").file("src/main/openapi/api-problems.yaml").path,
-    project(":oss:airbyte-connector-builder-server").file("src/main/openapi/openapi.yaml").path,
-    project(":oss:airbyte-connector-builder-server").file("CDK_VERSION").path,
+    file("../airbyte-connector-builder-resources/CDK_VERSION").path,
 )
 
 configure<NodeExtension> {
@@ -60,11 +58,7 @@ airbyte {
 }
 
 tasks.named("pnpmInstall") {
-    /*
-    Add patches folder to inputs of pnpmInstall task, since it has pnpm-lock.yml as an output
-    thus wouldn't rerun in case a patch get changed
-     */
-    inputs.dir("patches")
+    doNotTrackState("gradle is slower at caching than pnpm install")
 }
 
 // fileTree to watch node_modules, but exclude the .cache dir since that might have changes on every build
@@ -90,24 +84,34 @@ val cloudEnv = System.getenv("WEBAPP_BUILD_CLOUD_ENV") ?: ""
 //  (even though it's pulled from the oss project).
 var webappVersion = (ext["ossRootProject"] as Project).ext["webapp_version"] as String
 
+val agentsSupportedDefinitionsFile = file("src/core/api/hooks/agentsSupportedSourceDefinitionIds.generated.ts")
+
+tasks.register<PnpmTask>("generateAgentsSupportedDefinitions") {
+    dependsOn("pnpmInstall")
+    args = listOf("exec", "bash", "scripts/load-agents-supported-definitions.sh")
+    // "true" fails the build when the Sonar connector registry is unreachable (set by the Cloud CI build scripts).
+    environment.put("AGENTS_SUPPORTED_DEFINITIONS_STRICT", System.getenv("AGENTS_SUPPORTED_DEFINITIONS_STRICT") ?: "false")
+    outputs.file(agentsSupportedDefinitionsFile)
+    outputs.upToDateWhen { false }
+}
+
 tasks.register<PnpmTask>("pnpmBuild") {
     dependsOn("pnpmInstall")
+    dependsOn("generateAgentsSupportedDefinitions")
 
-    environment.put("VERSION", webappVersion)
+    environment.put("AIRBYTE_VERSION", webappVersion)
+    environment.put("AGENTS_SUPPORTED_DEFINITIONS_SKIP_FETCH", "true")
 
-    // Pass the WEBAPP_ENV_PATH environment variable to the Vite build process
-    System.getenv("WEBAPP_ENV_PATH")?.also {
-        environment.put("WEBAPP_ENV_PATH", it)
-        inputs.file(it)
-    }
     args = listOf("build")
 
     // The WEBAPP_BUILD_CLOUD_ENV environment variable is an input for this task,
     // since it changes for which env we're building the webapp
     inputs.property("cloudEnv", cloudEnv)
     inputs.files(allFiles, outsideWebappDependencies)
+    inputs.file(agentsSupportedDefinitionsFile)
 
     outputs.dir(project.ext.get("appBuildDir") as String)
+    outputs.cacheIf { true }
 }
 
 tasks.register<PnpmTask>("test") {
@@ -121,29 +125,6 @@ tasks.register<PnpmTask>("test") {
     as long as the inputs have not changed
      */
     outputs.upToDateWhen { true }
-}
-
-tasks.register<PnpmTask>("cypress") {
-    dependsOn("pnpmInstall")
-
-    /*
-    If the cypressWebappKey property has been set from the outside via the workflow file
-    we'll record the cypress session, otherwise we're not recording
-     */
-    val hasRecordingKey = !System.getenv("CYPRESS_RECORD_KEY").isNullOrEmpty()
-    args =
-    if (hasRecordingKey && System.getProperty("cypressRecord", "false") == "true") {
-        val group = System.getenv("CYPRESS_GROUP") ?: "default-group"
-        listOf("run", "cypress:run", "--record", "--group", group)
-    } else {
-        listOf("run", "cypress:run")
-    }
-
-    /*
-    Mark the outputs as never up to date, to ensure we always run the tests.
-    We want this because they are e2e tests and can depend on other factors e.g., external dependencies.
-     */
-    outputs.upToDateWhen { false }
 }
 
 tasks.register<PnpmTask>("licenseCheck") {
@@ -200,6 +181,25 @@ tasks.register<PnpmTask>("prettier") {
     outputs.upToDateWhen { true }
 }
 
+tasks.register<PnpmTask>("playwrightPnpmInstall") {
+    dependsOn("pnpmInstall")
+
+    workingDir.set(file("playwright"))
+    args = listOf("install", "--frozen-lockfile")
+
+    doNotTrackState("gradle is slower at caching than pnpm install")
+}
+
+tasks.register<PnpmTask>("playwrightTypeCheck") {
+    dependsOn("pnpmInstall", "playwrightPnpmInstall")
+
+    args = listOf("run", "typecheck:playwright")
+
+    inputs.files(allFiles, outsideWebappDependencies)
+
+    outputs.upToDateWhen { true }
+}
+
 tasks.register<PnpmTask>("buildStorybook") {
     dependsOn("pnpmInstall")
 
@@ -222,8 +222,4 @@ tasks.named("check") {
 
 tasks.named("build") {
     dependsOn("buildStorybook")
-}
-
-tasks.named("assemble").configure {
-    dependsOn("pnpmBuild")
 }

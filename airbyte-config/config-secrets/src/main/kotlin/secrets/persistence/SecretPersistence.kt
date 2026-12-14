@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets.persistence
@@ -23,15 +23,6 @@ fun interface ReadOnlySecretPersistence {
  * because external secret coordinates should never be written to or updated by Airbyte code.
  */
 interface SecretPersistence : ReadOnlySecretPersistence {
-  object ImplementationTypes {
-    const val AWS_SECRET_MANAGER = "aws_secret_manager"
-    const val AZURE_KEY_VAULT = "azure_key_vault"
-    const val GOOGLE_SECRET_MANAGER = "google_secret_manager"
-    const val VAULT = "vault"
-    const val TESTING_CONFIG_DB_TABLE = "testing_config_db_table"
-    const val NO_OP = "no_op"
-  }
-
   /**
    * Performs any initialization prior to utilization of the persistence object. This exists to make
    * it possible to create instances within a dependency management framework, where any
@@ -39,7 +30,6 @@ interface SecretPersistence : ReadOnlySecretPersistence {
    *
    * @throws Exception if unable to perform the initialization.
    */
-  @Throws(Exception::class)
   fun initialize() {}
 
   override fun read(coordinate: SecretCoordinate): String
@@ -49,6 +39,9 @@ interface SecretPersistence : ReadOnlySecretPersistence {
     payload: String,
   )
 
+  /**
+   * TODO: This shouldn't take a nullable `expiry` argument, this should be an optionally implemented method for each secret persistence provider
+   */
   fun writeWithExpiry(
     coordinate: AirbyteManagedSecretCoordinate,
     payload: String,
@@ -59,6 +52,19 @@ interface SecretPersistence : ReadOnlySecretPersistence {
   }
 
   fun delete(coordinate: AirbyteManagedSecretCoordinate)
+
+  /**
+   * Deletes a secret but retains it in the backing store for [recoveryWindowInDays] days before it is
+   * permanently removed, where the provider supports a recovery window. The default implementation
+   * does not support a recovery window and deletes the secret immediately via [delete].
+   */
+  fun deleteWithRecoveryWindow(
+    coordinate: AirbyteManagedSecretCoordinate,
+    recoveryWindowInDays: Long,
+  ) {
+    // Default implementation does not support a recovery window.
+    delete(coordinate)
+  }
 
   fun disable(coordinate: AirbyteManagedSecretCoordinate) {
     println("secret persistence has not implemented disable.")

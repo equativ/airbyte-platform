@@ -1,16 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.handler
 
 import io.airbyte.config.WorkloadPriority
 import io.airbyte.config.WorkloadType
+import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.services.DataplaneGroupService
+import io.airbyte.featureflag.Empty
 import io.airbyte.featureflag.FeatureFlagClient
-import io.airbyte.metrics.MetricAttribute
-import io.airbyte.metrics.MetricClient
-import io.airbyte.metrics.OssMetricsRegistry
-import io.airbyte.metrics.lib.MetricTags
+import io.airbyte.featureflag.UseDeadlineInWorkloadMonitorQueries
+import io.airbyte.micronaut.runtime.AirbyteWorkloadApiClientConfig
+import io.airbyte.workload.api.domain.LogDeliveryMode
 import io.airbyte.workload.api.domain.Workload
 import io.airbyte.workload.api.domain.WorkloadLabel
 import io.airbyte.workload.api.domain.WorkloadQueueStats
@@ -21,16 +23,18 @@ import io.airbyte.workload.repository.WorkloadQueueRepository
 import io.airbyte.workload.repository.WorkloadRepository
 import io.airbyte.workload.repository.domain.WorkloadStatus
 import io.airbyte.workload.services.WorkloadService
-import io.airbyte.workload.signal.SignalSender
-import io.github.oshai.kotlinlogging.KotlinLogging
-import io.micronaut.context.annotation.Property
 import jakarta.inject.Singleton
-import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.UUID
 import io.airbyte.workload.repository.domain.Workload as DomainWorkload
+import io.airbyte.workload.repository.domain.WorkloadType as DomainWorkloadType
 
-private val logger = KotlinLogging.logger {}
+private val FLEX_LOGGING_WORKLOAD_TYPES =
+  setOf(
+    DomainWorkloadType.SYNC,
+    DomainWorkloadType.CHECK,
+    DomainWorkloadType.DISCOVER,
+  )
 
 /**
  * Interface layer between the API and Persistence layers.
@@ -40,12 +44,41 @@ class WorkloadHandlerImpl(
   private val workloadService: WorkloadService,
   private val workloadRepository: WorkloadRepository,
   private val workloadQueueRepository: WorkloadQueueRepository,
-  private val signalSender: SignalSender,
-  private val metricClient: MetricClient,
+  private val airbyteWorkloadApiClientConfig: AirbyteWorkloadApiClientConfig,
   private val featureFlagClient: FeatureFlagClient,
-  @Property(name = "airbyte.workload-api.workload-redelivery-window") private val workloadRedeliveryWindow: Duration,
+  private val dataplaneGroupService: DataplaneGroupService,
 ) : WorkloadHandler {
-  override fun getWorkload(workloadId: String): ApiWorkload = getDomainWorkload(workloadId).toApi()
+  override fun getWorkload(workloadId: String): ApiWorkload {
+    val workload = getDomainWorkload(workloadId)
+    return workload.toApi().apply {
+      logDeliveryMode = workload.getLogDeliveryMode()
+    }
+  }
+
+  override fun getWorkloadOrganizationId(workloadId: String): UUID? = getDomainWorkload(workloadId).organizationId
+
+  private fun DomainWorkload.getLogDeliveryMode(): LogDeliveryMode {
+    val workloadOrganizationId = organizationId
+    if (type !in FLEX_LOGGING_WORKLOAD_TYPES || workloadOrganizationId == null || dataplaneGroup == null) {
+      return LogDeliveryMode.STANDARD
+    }
+
+    val dataplaneGroupId =
+      try {
+        UUID.fromString(dataplaneGroup)
+      } catch (_: IllegalArgumentException) {
+        return LogDeliveryMode.STANDARD
+      }
+
+    val group =
+      try {
+        dataplaneGroupService.getDataplaneGroup(dataplaneGroupId, workloadOrganizationId)
+      } catch (_: ConfigNotFoundException) {
+        return LogDeliveryMode.STANDARD
+      }
+
+    return if (group.organizationId == workloadOrganizationId) LogDeliveryMode.FLEX else LogDeliveryMode.STANDARD
+  }
 
   private fun getDomainWorkload(workloadId: String): DomainWorkload =
     withWorkloadServiceExceptionConverter {
@@ -87,7 +120,11 @@ class WorkloadHandlerImpl(
     withWorkloadServiceExceptionConverter {
       workloadService.createWorkload(
         workloadId = workloadId,
-        labels = labels?.map { it.toDomain() },
+        labels =
+          labels?.map {
+            io.airbyte.workload.repository.domain
+              .WorkloadLabel(key = it.key, value = it.value)
+          },
         logPath = logPath,
         input = input,
         workspaceId = workspaceId,
@@ -107,15 +144,8 @@ class WorkloadHandlerImpl(
     workloadId: String,
     dataplaneId: String,
     deadline: OffsetDateTime,
-  ): Boolean {
-    val workload = workloadRepository.claim(workloadId, dataplaneId, deadline)
-    val claimed = workload != null && workload.status == WorkloadStatus.CLAIMED && workload.dataplaneId == dataplaneId
-    if (claimed) {
-      workload?.let { emitTimeToTransitionMetric(it, WorkloadStatus.CLAIMED) }
-      workloadQueueRepository.ackWorkloadQueueItem(workloadId)
-    }
-    return claimed
-  }
+    dataplaneVersion: String?,
+  ): Boolean = workloadService.claimWorkload(workloadId, dataplaneId, deadline, dataplaneVersion) != null
 
   override fun cancelWorkload(
     workloadId: String,
@@ -131,42 +161,49 @@ class WorkloadHandlerImpl(
     workloadId: String,
     source: String?,
     reason: String?,
+    dataplaneVersion: String?,
   ) {
     withWorkloadServiceExceptionConverter {
-      workloadService.failWorkload(workloadId, source, reason)
+      workloadService.failWorkload(workloadId, source, reason, dataplaneVersion)
     }
   }
 
-  override fun succeedWorkload(workloadId: String) {
+  override fun succeedWorkload(
+    workloadId: String,
+    dataplaneVersion: String?,
+  ) {
     withWorkloadServiceExceptionConverter {
-      workloadService.succeedWorkload(workloadId)
+      workloadService.succeedWorkload(workloadId, dataplaneVersion)
     }
   }
 
   override fun setWorkloadStatusToRunning(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   ) {
     withWorkloadServiceExceptionConverter {
-      workloadService.runningWorkload(workloadId, deadline)
+      workloadService.runningWorkload(workloadId, deadline, dataplaneVersion)
     }
   }
 
   override fun setWorkloadStatusToLaunched(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   ) {
     withWorkloadServiceExceptionConverter {
-      workloadService.launchWorkload(workloadId, deadline)
+      workloadService.launchWorkload(workloadId, deadline, dataplaneVersion)
     }
   }
 
   override fun heartbeat(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   ) {
     withWorkloadServiceExceptionConverter {
-      workloadService.heartbeatWorkload(workloadId, deadline)
+      workloadService.heartbeatWorkload(workloadId, deadline, dataplaneVersion)
     }
   }
 
@@ -177,13 +214,23 @@ class WorkloadHandlerImpl(
     workloadType: List<ApiWorkloadType>?,
     createdBefore: OffsetDateTime?,
   ): List<Workload> {
+    val useDeadline = featureFlagClient.boolVariation(UseDeadlineInWorkloadMonitorQueries, Empty)
     val domainWorkloads =
-      workloadRepository.searchByTypeStatusAndCreationDate(
-        dataplaneId,
-        listOf(WorkloadStatus.RUNNING),
-        workloadType?.map { it.toDomain() },
-        createdBefore,
-      )
+      if (useDeadline) {
+        workloadRepository.searchByTypeStatusAndCreationDateWithDeadline(
+          dataplaneId,
+          listOf(WorkloadStatus.RUNNING),
+          workloadType?.map { it.toDomain() },
+          createdBefore,
+        )
+      } else {
+        workloadRepository.searchByTypeStatusAndCreationDate(
+          dataplaneId,
+          listOf(WorkloadStatus.RUNNING),
+          workloadType?.map { it.toDomain() },
+          createdBefore,
+        )
+      }
 
     return domainWorkloads.map { it.toApi() }
   }
@@ -198,7 +245,7 @@ class WorkloadHandlerImpl(
         dataplaneGroup,
         priority?.toInt(),
         quantity,
-        redeliveryWindowSecs = workloadRedeliveryWindow.seconds.toInt(),
+        redeliveryWindowSecs = airbyteWorkloadApiClientConfig.workloadRedeliveryWindowSeconds,
       )
 
     return domainWorkloads.map { it.toApi() }
@@ -220,6 +267,18 @@ class WorkloadHandlerImpl(
     workloadQueueRepository.cleanUpAckedEntries(limit)
   }
 
+  override fun getActiveWorkloads(
+    dataplaneIds: List<String>?,
+    statuses: List<ApiWorkloadStatus>?,
+  ): List<ApiWorkloadSummary> {
+    val domainWorkloadsDTO =
+      workloadRepository.searchActive(
+        dataplaneIds = dataplaneIds,
+        statuses = statuses?.map { it.toDomain() },
+      )
+    return domainWorkloadsDTO.map { it.toApi() }
+  }
+
   override fun getWorkloadsWithExpiredDeadline(
     dataplaneId: List<String>?,
     workloadStatus: List<ApiWorkloadStatus>?,
@@ -234,29 +293,6 @@ class WorkloadHandlerImpl(
 
     return domainWorkloads.map { it.toApi() }
   }
-
-  private fun emitTimeToTransitionMetric(
-    workload: DomainWorkload,
-    status: WorkloadStatus,
-  ) {
-    workload.timeSinceCreateInMillis()?.let {
-      metricClient.distribution(
-        OssMetricsRegistry.WORKLOAD_TIME_TO_TRANSITION_FROM_CREATE,
-        it.toDouble(),
-        MetricAttribute(MetricTags.WORKLOAD_TYPE_TAG, workload.type.name),
-        MetricAttribute(MetricTags.DATA_PLANE_GROUP_TAG, workload.dataplaneGroup ?: "undefined"),
-        MetricAttribute(MetricTags.DATA_PLANE_ID_TAG, workload.dataplaneId ?: "undefined"),
-        MetricAttribute(MetricTags.STATUS_TAG, status.name),
-      )
-    }
-  }
-
-  private fun DomainWorkload.timeSinceCreateInMillis(): Long? =
-    createdAt?.let { createdAt ->
-      updatedAt?.let { updatedAt ->
-        updatedAt.toInstant().toEpochMilli() - createdAt.toInstant().toEpochMilli()
-      }
-    }
 
   private fun <T> withWorkloadServiceExceptionConverter(f: () -> T): T {
     try {

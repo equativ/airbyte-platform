@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods
@@ -143,9 +143,12 @@ class PodLabeler(
       )
     }
 
-  private fun getImageMetadataPair(imageName: String): Pair<String, String> =
-    shortImageName(imageName) to
-      imageName.substringAfterLast(":", "latest")
+  private fun getImageMetadataPair(imageName: String): Pair<String, String> {
+    val imageWithoutDigest = imageName.substringBefore("@")
+    val imageVersion = imageWithoutDigest.substringAfterLast("/").substringAfter(":", "latest")
+
+    return shortImageName(imageWithoutDigest) to imageVersion
+  }
 
   object LabelKeys {
     const val SWEEPER_LABEL_KEY = "airbyte"

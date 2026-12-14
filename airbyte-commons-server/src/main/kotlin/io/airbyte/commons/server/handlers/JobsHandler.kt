@@ -1,13 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.BooleanRead
-import io.airbyte.api.model.generated.InternalOperationResult
-import io.airbyte.api.model.generated.JobFailureRequest
-import io.airbyte.api.model.generated.JobSuccessWithAttemptNumberRequest
+import io.airbyte.api.server.generated.models.BooleanRead
+import io.airbyte.api.server.generated.models.CheckDataWorkerCapacityRead
+import io.airbyte.api.server.generated.models.InternalOperationResult
+import io.airbyte.api.server.generated.models.JobFailureRequest
+import io.airbyte.api.server.generated.models.JobSuccessWithAttemptNumberRequest
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.server.JobStatus
 import io.airbyte.commons.server.errors.BadRequestException
@@ -18,6 +19,10 @@ import io.airbyte.config.Job
 import io.airbyte.config.JobConfig
 import io.airbyte.config.JobOutput
 import io.airbyte.config.StandardSyncOutput
+import io.airbyte.data.services.ConnectionService
+import io.airbyte.domain.models.OrganizationId
+import io.airbyte.domain.services.dataworker.DataWorkerCapacityService
+import io.airbyte.domain.services.dataworker.DataWorkerUsageService
 import io.airbyte.featureflag.Connection
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.MergeStreamStatWithMetadata
@@ -33,6 +38,8 @@ import jakarta.inject.Singleton
 import java.io.IOException
 import java.util.UUID
 
+private val logger = KotlinLogging.logger {}
+
 /**
  * AttemptHandler. Javadocs suppressed because api docs should be used as source of truth.
  */
@@ -45,6 +52,9 @@ open class JobsHandler(
   private val connectionTimelineEventHelper: ConnectionTimelineEventHelper,
   private val featureFlagClient: FeatureFlagClient,
   private val metricClient: MetricClient,
+  private val dataWorkerUsageService: DataWorkerUsageService,
+  private val connectionService: ConnectionService,
+  private val dataWorkerCapacityService: DataWorkerCapacityService,
 ) {
   /**
    * Mark job as failure.
@@ -66,9 +76,9 @@ open class JobsHandler(
             Connection(input.connectionId),
           )
         if (mergeStatsWithStreamMetadata) {
-          attemptStats.add(jobPersistence.getAttemptStatsWithStreamMetadata(jobId, attempt.getAttemptNumber()))
+          attemptStats.add(jobPersistence.getAttemptStatsWithStreamMetadata(jobId, attempt.attemptNumber))
         } else {
-          attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.getAttemptNumber()))
+          attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.attemptNumber))
         }
       }
       if (job.configType == JobConfig.ConfigType.SYNC) {
@@ -80,7 +90,7 @@ open class JobsHandler(
 
       val connectionId = UUID.fromString(job.scope)
       if (connectionId != input.connectionId) {
-        log.warn("inconsistent connectionId for jobId '{}' (input:'{}', db:'{}')", jobId, input.connectionId, connectionId)
+        log.warn { "inconsistent connectionId for jobId '$jobId' (input:'${input.connectionId}', db:'$connectionId')" }
         metricClient.count(OssMetricsRegistry.INCONSISTENT_ACTIVITY_INPUT)
       }
 
@@ -99,7 +109,13 @@ open class JobsHandler(
       val jobContext = SyncJobReportingContext(jobId, sourceDefinitionVersionId, destinationDefinitionVersionId)
       reportIfLastFailedAttempt(job, connectionId, jobContext)
       jobCreationAndStatusUpdateHelper.trackCompletion(job, JobStatus.FAILED)
-      return InternalOperationResult().succeeded(true)
+      try {
+        dataWorkerUsageService.releaseReservedUsageForJob(job.id)
+      } catch (e: Exception) {
+        logger.error(e) { "Failed to update usage for job ${job.id}" }
+      }
+
+      return InternalOperationResult(succeeded = true)
     } catch (e: IOException) {
       jobCreationAndStatusUpdateHelper.trackCompletionForInternalFailure(
         input.jobId,
@@ -120,30 +136,28 @@ open class JobsHandler(
     val lastFailedAttempt = job.getLastFailedAttempt()
     if (lastFailedAttempt.isPresent) {
       val attempt = lastFailedAttempt.get()
-      val failureSummaryOpt = attempt.getFailureSummary()
+      val failureSummaryOpt = attempt.failureSummary
 
-      if (failureSummaryOpt.isPresent) {
-        val failureSummary = failureSummaryOpt.get()
+      if (failureSummaryOpt != null) {
+        val failureSummary = failureSummaryOpt
         var attemptConfig: AttemptConfigReportingContext? = null
 
-        val syncConfigOpt = attempt.getSyncConfig()
-        if (syncConfigOpt.isPresent) {
-          val syncConfig = syncConfigOpt.get()
+        attempt.syncConfig?.let {
           attemptConfig =
             AttemptConfigReportingContext(
-              syncConfig.sourceConfiguration,
-              syncConfig.destinationConfiguration,
-              syncConfig.state,
+              it.sourceConfiguration,
+              it.destinationConfiguration,
+              it.state,
             )
         }
 
         jobErrorReporter.reportSyncJobFailure(connectionId, failureSummary, jobContext, attemptConfig)
-        log.info("Successfully reported failure for job id '{}' connectionId: '{}'", job.id, connectionId)
+        log.info { "Successfully reported failure for job id '${job.id}' connectionId: '$connectionId'" }
       } else {
-        log.info("Failure summary is missing, skipping reporting for jobId '{}', connectionId '{}'", job.id, connectionId)
+        log.info { "Failure summary is missing, skipping reporting for jobId '${job.id}', connectionId '$connectionId'" }
       }
     } else {
-      log.info("Last failed attempt is missing, skipping reporting for jobId '{}', connectionId '{}'", job.id, connectionId)
+      log.info { "Last failed attempt is missing, skipping reporting for jobId '${job.id}', connectionId '$connectionId'" }
     }
   }
 
@@ -165,7 +179,7 @@ open class JobsHandler(
           )
         jobPersistence.writeOutput(jobId, attemptNumber, jobOutput)
       } else {
-        log.warn("The job {} doesn't have any output for the attempt {}", jobId, attemptNumber)
+        log.warn { "The job $jobId doesn't have any output for the attempt $attemptNumber" }
       }
       jobPersistence.succeedAttempt(jobId, attemptNumber)
       val job = jobPersistence.getJob(jobId)
@@ -179,9 +193,9 @@ open class JobsHandler(
             Connection(input.connectionId),
           )
         if (mergeStatsWithStreamMetadata) {
-          attemptStats.add(jobPersistence.getAttemptStatsWithStreamMetadata(jobId, attempt.getAttemptNumber()))
+          attemptStats.add(jobPersistence.getAttemptStatsWithStreamMetadata(jobId, attempt.attemptNumber))
         } else {
-          attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.getAttemptNumber()))
+          attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.attemptNumber))
         }
       }
       if (job.configType == JobConfig.ConfigType.SYNC) {
@@ -191,7 +205,13 @@ open class JobsHandler(
       jobCreationAndStatusUpdateHelper.emitJobToReleaseStagesMetric(OssMetricsRegistry.JOB_SUCCEEDED_BY_RELEASE_STAGE, job, input)
       jobCreationAndStatusUpdateHelper.trackCompletion(job, JobStatus.SUCCEEDED)
 
-      return InternalOperationResult().succeeded(true)
+      try {
+        dataWorkerUsageService.releaseReservedUsageForJob(job.id)
+      } catch (e: Exception) {
+        logger.error(e) { "Failed to update usage for job ${job.id}" }
+      }
+
+      return InternalOperationResult(succeeded = true)
     } catch (e: IOException) {
       jobCreationAndStatusUpdateHelper.trackCompletionForInternalFailure(
         input.jobId,
@@ -210,7 +230,6 @@ open class JobsHandler(
    * @param connectionId - the connection id.
    * @throws IOException - exception.
    */
-  @Throws(IOException::class)
   fun failNonTerminalJobs(connectionId: UUID) {
     jobCreationAndStatusUpdateHelper.failNonTerminalJobs(connectionId)
   }
@@ -218,10 +237,59 @@ open class JobsHandler(
   /**
    * Report a job as started.
    */
-  @Throws(IOException::class)
   fun reportJobStart(jobId: Long): InternalOperationResult {
     jobCreationAndStatusUpdateHelper.reportJobStart(jobId)
-    return InternalOperationResult().succeeded(true)
+    return InternalOperationResult(succeeded = true)
+  }
+
+  /**
+   * Set a job status to QUEUED when waiting for Data Worker capacity.
+   */
+  fun setJobQueued(jobId: Long): InternalOperationResult {
+    jobCreationAndStatusUpdateHelper.setJobQueued(jobId)
+    return InternalOperationResult(succeeded = true)
+  }
+
+  /**
+   * Cancel a job that is still queued while waiting for capacity.
+   */
+  fun cancelQueuedJob(jobId: Long): InternalOperationResult {
+    jobCreationAndStatusUpdateHelper.cancelQueuedJob(jobId)
+    return InternalOperationResult(succeeded = true)
+  }
+
+  /**
+   * Check and reserve Data Worker capacity for a queued job.
+   */
+  fun checkDataWorkerCapacity(
+    jobId: Long,
+    connectionId: UUID,
+    organizationId: UUID,
+  ): CheckDataWorkerCapacityRead {
+    val job = jobPersistence.getJob(jobId)
+    // Data worker enforcement only applies to sync jobs. Other job types bypass capacity gating.
+    if (job.configType != JobConfig.ConfigType.SYNC) {
+      return CheckDataWorkerCapacityRead(capacityAvailable = true, useOnDemandCapacity = false)
+    }
+
+    val onDemandEnabled = connectionService.getStandardSync(connectionId).onDemandEnabled ?: false
+    val requiredDataWorkers = getRequiredDataWorkers(job)
+    val capacityResult =
+      dataWorkerCapacityService.checkCapacityAndReserve(
+        OrganizationId(organizationId),
+        job,
+        requiredDataWorkers,
+        onDemandEnabled,
+      )
+
+    if (capacityResult.usedOnDemandCapacity && job.config.sync?.usedOnDemandCapacity != true) {
+      jobPersistence.updateSyncJobOnDemandCapacity(job.id, true)
+    }
+
+    return CheckDataWorkerCapacityRead(
+      capacityAvailable = capacityResult.hasAvailableCapacity,
+      useOnDemandCapacity = capacityResult.usedOnDemandCapacity,
+    )
   }
 
   /**
@@ -232,7 +300,6 @@ open class JobsHandler(
    * @return - the result of the operation.
    * @throws IOException - exception.
    */
-  @Throws(IOException::class)
   fun didPreviousJobSucceed(
     connectionId: UUID,
     jobId: Long,
@@ -251,7 +318,7 @@ open class JobsHandler(
           )
         }.orElse(false)
 
-    return BooleanRead().value(previousJobSucceeded)
+    return BooleanRead(value = previousJobSucceeded)
   }
 
   /**
@@ -283,10 +350,16 @@ open class JobsHandler(
       val job = jobPersistence.getJob(jobId)
       val attemptStats: MutableList<JobPersistence.AttemptStats> = ArrayList()
       for (attempt in job.attempts) {
-        attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.getAttemptNumber()))
+        attemptStats.add(jobPersistence.getAttemptStats(jobId, attempt.attemptNumber))
       }
       jobCreationAndStatusUpdateHelper.emitJobToReleaseStagesMetric(OssMetricsRegistry.JOB_CANCELLED_BY_RELEASE_STAGE, job)
       jobCreationAndStatusUpdateHelper.trackCompletion(job, JobStatus.FAILED)
+
+      try {
+        dataWorkerUsageService.releaseReservedUsageForJob(job.id)
+      } catch (e: Exception) {
+        logger.error(e) { "Failed to update usage for job ${job.id}" }
+      }
     } catch (e: IOException) {
       jobCreationAndStatusUpdateHelper.trackCompletionForInternalFailure(
         jobId,
@@ -299,7 +372,27 @@ open class JobsHandler(
     }
   }
 
+  private fun getRequiredDataWorkers(job: Job): Double {
+    val syncResourceRequirements = job.config.sync?.syncResourceRequirements
+    val sourceCpu = syncResourceRequirements?.source?.cpuRequest.toCpuOrDefault(DEFAULT_SOURCE_CPU)
+    val destinationCpu = syncResourceRequirements?.destination?.cpuRequest.toCpuOrDefault(DEFAULT_DESTINATION_CPU)
+    val orchestratorCpu = syncResourceRequirements?.orchestrator?.cpuRequest.toCpuOrDefault(DEFAULT_ORCHESTRATOR_CPU)
+
+    return (sourceCpu + destinationCpu + orchestratorCpu) / DATA_WORKER_CPU_DIVISOR
+  }
+
+  private fun String?.toCpuOrDefault(defaultValue: Double): Double =
+    this
+      ?.takeIf { it.isNotBlank() }
+      ?.toDoubleOrNull()
+      ?: defaultValue
+
   companion object {
     private val log = KotlinLogging.logger {}
+
+    private const val DATA_WORKER_CPU_DIVISOR = 8.0
+    private const val DEFAULT_SOURCE_CPU = 1.0
+    private const val DEFAULT_DESTINATION_CPU = 1.0
+    private const val DEFAULT_ORCHESTRATOR_CPU = 0.5
   }
 }

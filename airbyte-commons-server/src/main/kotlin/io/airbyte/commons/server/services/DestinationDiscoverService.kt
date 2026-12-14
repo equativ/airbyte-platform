@@ -1,15 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.services
 
-import com.google.common.hash.Hashing
 import io.airbyte.api.problems.model.generated.ProblemDestinationCatalogNotFoundData
 import io.airbyte.api.problems.model.generated.ProblemDestinationDiscoverData
+import io.airbyte.api.problems.throwable.generated.ActorNotReadyProblem
 import io.airbyte.api.problems.throwable.generated.DestinationCatalogNotFoundProblem
 import io.airbyte.api.problems.throwable.generated.DestinationDiscoverNotSupportedProblem
 import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.security.md5
 import io.airbyte.commons.server.scheduler.SynchronousSchedulerClient
 import io.airbyte.config.ActorCatalog
 import io.airbyte.config.DestinationCatalog
@@ -53,6 +54,9 @@ class DestinationDiscoverService(
     skipCache: Boolean = false,
   ): DestinationCatalogWithId {
     val destination = destinationService.getDestinationConnection(destinationId.value)
+    if (destination.isDraft == true) {
+      throw ActorNotReadyProblem()
+    }
     val destinationDefinition = destinationService.getStandardDestinationDefinition(destination.destinationDefinitionId)
     val destinationVersion =
       actorDefinitionVersionHelper.getDestinationVersion(
@@ -70,7 +74,7 @@ class DestinationDiscoverService(
       )
     }
 
-    val configHash = Hashing.md5().hashBytes(Jsons.serialize(destination.configuration).toByteArray()).toString()
+    val configHash = Jsons.serialize(destination.configuration).toByteArray().md5()
 
     if (!skipCache) {
       val cachedCatalog = catalogService.getActorCatalog(destinationId.value, destinationVersion.dockerImageTag, configHash).getOrNull()
@@ -82,11 +86,25 @@ class DestinationDiscoverService(
 
     val discoveredCatalogResponse = synchronousSchedulerClient.createDestinationDiscoverJob(destination, destinationDefinition, destinationVersion)
 
+    if (!discoveredCatalogResponse.isSuccess) {
+      throw DestinationCatalogNotFoundProblem()
+    }
+
     val discoveredCatalogId = DestinationCatalogId(discoveredCatalogResponse.output)
 
     val actorCatalog = catalogService.getActorCatalogById(discoveredCatalogId.value)
     return actorCatalogToDestinationCatalog(actorCatalog)
   }
+
+  fun getDestinationCatalogIfSupported(
+    destinationId: ActorId,
+    skipCache: Boolean = false,
+  ): DestinationCatalogWithId? =
+    try {
+      getDestinationCatalog(destinationId, skipCache)
+    } catch (_: DestinationDiscoverNotSupportedProblem) {
+      null
+    }
 
   /**
    * Retrieves the destination catalog associated with a given connection.

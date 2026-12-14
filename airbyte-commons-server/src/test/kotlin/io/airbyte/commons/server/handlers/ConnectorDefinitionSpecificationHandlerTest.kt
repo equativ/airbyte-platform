@@ -1,16 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.DestinationDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.SourceDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.DestinationDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.SourceDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SynchronousJobRead
 import io.airbyte.commons.json.Jsons.jsonNode
-import io.airbyte.commons.lang.Exceptions.toRuntime
 import io.airbyte.commons.server.converters.JobConverter
+import io.airbyte.commons.server.scheduler.SynchronousJobMetadata
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.DestinationConnection
 import io.airbyte.config.DestinationOAuthParameter
@@ -19,19 +21,17 @@ import io.airbyte.config.SourceOAuthParameter
 import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.OAuthService
 import io.airbyte.data.services.SourceService
 import io.airbyte.domain.models.EntitledConnectorSpec
 import io.airbyte.domain.models.OrganizationId
 import io.airbyte.domain.services.entitlements.ConnectorConfigEntitlementService
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.protocol.models.v0.AdvancedAuth
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.protocol.models.v0.DestinationSyncMode
 import io.airbyte.protocol.models.v0.OAuthConfigSpecification
-import io.airbyte.validation.json.JsonValidationException
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -41,11 +41,10 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import java.io.IOException
 import java.net.URI
-import java.util.List
 import java.util.Optional
 import java.util.UUID
+import io.airbyte.api.server.generated.models.DestinationSyncMode as KotlinDestinationSyncMode
 
 /**
  * Unit tests for [ConnectorDefinitionSpecificationHandler].
@@ -65,6 +64,15 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
   fun setup() {
     actorDefinitionVersionHelper = mockk()
     jobConverter = mockk(relaxed = true)
+    // the handler converts this to the Kotlin model through JSON, so it must be a real object, not a relaxed mock
+    every { jobConverter.getSynchronousJobRead(any<SynchronousJobMetadata>()) } returns
+      SynchronousJobRead(
+        id = UUID.randomUUID(),
+        configType = JobConfigType.GET_SPEC,
+        createdAt = 0,
+        endedAt = 0,
+        succeeded = true,
+      )
     sourceService = mockk()
     destinationService = mockk()
     oAuthService = mockk()
@@ -89,15 +97,13 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testGetDestinationSpecForDestinationId() {
     val destinationId = UUID.randomUUID()
     val workspaceId = UUID.randomUUID()
     val organizationId = UUID.randomUUID()
     val destinationDefinitionId = UUID.randomUUID()
     val destinationIdRequestBody =
-      DestinationIdRequestBody()
-        .destinationId(destinationId)
+      DestinationIdRequestBody(destinationId = destinationId)
 
     val destinationDefinition =
       StandardDestinationDefinition()
@@ -128,30 +134,24 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
 
     verify { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, destinationId) }
     verify { connectorEntitlementSerivce.getEntitledConnectorSpec(OrganizationId(organizationId), destinationVersion) }
-    Assertions.assertEquals(CONNECTOR_SPECIFICATION.getConnectionSpecification(), response.getConnectionSpecification())
+    Assertions.assertEquals(CONNECTOR_SPECIFICATION.connectionSpecification, response.connectionSpecification)
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    IOException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testGetSourceSpecWithoutDocs() {
     val workspaceId = UUID.randomUUID()
     val sourceDefinitionIdWithWorkspaceId =
-      SourceDefinitionIdWithWorkspaceId().sourceDefinitionId(UUID.randomUUID()).workspaceId(workspaceId)
+      SourceDefinitionIdWithWorkspaceId(sourceDefinitionId = UUID.randomUUID(), workspaceId = workspaceId)
 
     val sourceDefinition =
       StandardSourceDefinition()
         .withName(NAME)
-        .withSourceDefinitionId(sourceDefinitionIdWithWorkspaceId.getSourceDefinitionId())
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.getSourceDefinitionId()) } returns sourceDefinition
+        .withSourceDefinitionId(sourceDefinitionIdWithWorkspaceId.sourceDefinitionId)
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.sourceDefinitionId) } returns sourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         sourceDefinition,
-        sourceDefinitionIdWithWorkspaceId.getWorkspaceId(),
+        sourceDefinitionIdWithWorkspaceId.workspaceId,
       )
     } returns
       ActorDefinitionVersion()
@@ -164,21 +164,19 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
     val response =
       connectorDefinitionSpecificationHandler.getSourceDefinitionSpecification(sourceDefinitionIdWithWorkspaceId)
 
-    verify { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.getSourceDefinitionId()) }
-    verify { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, sourceDefinitionIdWithWorkspaceId.getWorkspaceId()) }
-    Assertions.assertEquals(CONNECTOR_SPECIFICATION_WITHOUT_DOCS_URL.getConnectionSpecification(), response.getConnectionSpecification())
+    verify { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.sourceDefinitionId) }
+    verify { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, sourceDefinitionIdWithWorkspaceId.workspaceId) }
+    Assertions.assertEquals(CONNECTOR_SPECIFICATION_WITHOUT_DOCS_URL.connectionSpecification, response.connectionSpecification)
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testGetSourceSpecForSourceId() {
     val sourceId = UUID.randomUUID()
     val workspaceId = UUID.randomUUID()
     val sourceDefinitionId = UUID.randomUUID()
 
     val sourceIdRequestBody =
-      SourceIdRequestBody()
-        .sourceId(sourceId)
+      SourceIdRequestBody(sourceId = sourceId)
 
     val sourceDefinition =
       StandardSourceDefinition()
@@ -200,65 +198,61 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
     val response = connectorDefinitionSpecificationHandler.getSpecificationForSourceId(sourceIdRequestBody)
 
     verify { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, workspaceId, sourceId) }
-    Assertions.assertEquals(CONNECTOR_SPECIFICATION.getConnectionSpecification(), response.getConnectionSpecification())
+    Assertions.assertEquals(CONNECTOR_SPECIFICATION.connectionSpecification, response.connectionSpecification)
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testGetDestinationSpec() {
     val destinationDefinitionIdWithWorkspaceId =
-      DestinationDefinitionIdWithWorkspaceId().destinationDefinitionId(UUID.randomUUID()).workspaceId(UUID.randomUUID())
+      DestinationDefinitionIdWithWorkspaceId(
+        destinationDefinitionId = UUID.randomUUID(),
+        workspaceId = UUID.randomUUID(),
+      )
 
     val organizationId = UUID.randomUUID()
-    every { workspaceHelper.getOrganizationForWorkspace(destinationDefinitionIdWithWorkspaceId.getWorkspaceId()) } returns organizationId
+    every { workspaceHelper.getOrganizationForWorkspace(destinationDefinitionIdWithWorkspaceId.workspaceId) } returns organizationId
 
     val destinationDefinition =
       StandardDestinationDefinition()
         .withName(NAME)
-        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId())
+        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId)
     val destinationVersion =
       ActorDefinitionVersion()
         .withDockerImageTag(DESTINATION_DOCKER_TAG)
         .withSpec(CONNECTOR_SPECIFICATION)
-    every { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId()) }
+    every { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId) }
       .returns(destinationDefinition)
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         destinationDefinition,
-        destinationDefinitionIdWithWorkspaceId.getWorkspaceId(),
+        destinationDefinitionIdWithWorkspaceId.workspaceId,
       )
     } returns (destinationVersion)
 
     val response =
       connectorDefinitionSpecificationHandler.getDestinationSpecification(destinationDefinitionIdWithWorkspaceId)
 
-    verify { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId()) }
-    verify { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, destinationDefinitionIdWithWorkspaceId.getWorkspaceId()) }
+    verify { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId) }
+    verify { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, destinationDefinitionIdWithWorkspaceId.workspaceId) }
     verify { connectorEntitlementSerivce.getEntitledConnectorSpec(OrganizationId(organizationId), destinationVersion) }
-    Assertions.assertEquals(CONNECTOR_SPECIFICATION.getConnectionSpecification(), response.getConnectionSpecification())
+    Assertions.assertEquals(CONNECTOR_SPECIFICATION.connectionSpecification, response.connectionSpecification)
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    IOException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testGetSourceSpec() {
     val workspaceId = UUID.randomUUID()
     val sourceDefinitionIdWithWorkspaceId =
-      SourceDefinitionIdWithWorkspaceId().sourceDefinitionId(UUID.randomUUID()).workspaceId(workspaceId)
+      SourceDefinitionIdWithWorkspaceId(sourceDefinitionId = UUID.randomUUID(), workspaceId = workspaceId)
 
     val sourceDefinition =
       StandardSourceDefinition()
         .withName(NAME)
-        .withSourceDefinitionId(sourceDefinitionIdWithWorkspaceId.getSourceDefinitionId())
-    every { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.getSourceDefinitionId()) } returns sourceDefinition
+        .withSourceDefinitionId(sourceDefinitionIdWithWorkspaceId.sourceDefinitionId)
+    every { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.sourceDefinitionId) } returns sourceDefinition
     every {
       actorDefinitionVersionHelper.getSourceVersion(
         sourceDefinition,
-        sourceDefinitionIdWithWorkspaceId.getWorkspaceId(),
+        sourceDefinitionIdWithWorkspaceId.workspaceId,
       )
     } returns (
       ActorDefinitionVersion()
@@ -270,43 +264,45 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
     val response =
       connectorDefinitionSpecificationHandler.getSourceDefinitionSpecification(sourceDefinitionIdWithWorkspaceId)
 
-    verify { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.getSourceDefinitionId()) }
-    verify { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, sourceDefinitionIdWithWorkspaceId.getWorkspaceId()) }
-    Assertions.assertEquals(CONNECTOR_SPECIFICATION.getConnectionSpecification(), response.getConnectionSpecification())
+    verify { sourceService.getStandardSourceDefinition(sourceDefinitionIdWithWorkspaceId.sourceDefinitionId) }
+    verify { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, sourceDefinitionIdWithWorkspaceId.workspaceId) }
+    Assertions.assertEquals(CONNECTOR_SPECIFICATION.connectionSpecification, response.connectionSpecification)
   }
 
   @ValueSource(booleans = [true, false])
   @ParameterizedTest
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testDestinationSyncModeEnrichment(supportsRefreshes: Boolean) {
     val workspaceId = UUID.randomUUID()
     val destinationDefinitionIdWithWorkspaceId =
-      DestinationDefinitionIdWithWorkspaceId().destinationDefinitionId(UUID.randomUUID()).workspaceId(workspaceId)
+      DestinationDefinitionIdWithWorkspaceId(
+        destinationDefinitionId = UUID.randomUUID(),
+        workspaceId = workspaceId,
+      )
 
     val destinationDefinition =
       StandardDestinationDefinition()
         .withName(NAME)
-        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId())
+        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId)
     every {
       destinationService.getStandardDestinationDefinition(
-        destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId(),
+        destinationDefinitionIdWithWorkspaceId.destinationDefinitionId,
       )
     } returns (destinationDefinition)
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         destinationDefinition,
-        destinationDefinitionIdWithWorkspaceId.getWorkspaceId(),
+        destinationDefinitionIdWithWorkspaceId.workspaceId,
       )
     } returns (
       ActorDefinitionVersion()
         .withDockerImageTag(DESTINATION_DOCKER_TAG)
         .withSpec(
           ConnectorSpecification()
-            .withDocumentationUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-            .withChangelogUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-            .withConnectionSpecification(jsonNode<HashMap<Any?, Any?>?>(HashMap<Any?, Any?>()))
+            .withDocumentationUrl(URI(CONNECTOR_URL))
+            .withChangelogUrl(URI(CONNECTOR_URL))
+            .withConnectionSpecification(jsonNode(emptyMap<Any?, Any?>()))
             .withSupportedDestinationSyncModes(
-              List.of<DestinationSyncMode?>(
+              listOf(
                 DestinationSyncMode.APPEND,
                 DestinationSyncMode.APPEND_DEDUP,
                 DestinationSyncMode.OVERWRITE,
@@ -321,31 +317,31 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
     val response =
       connectorDefinitionSpecificationHandler.getDestinationSpecification(destinationDefinitionIdWithWorkspaceId)
 
-    verify { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId()) }
-    verify { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, destinationDefinitionIdWithWorkspaceId.getWorkspaceId()) }
+    verify { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId) }
+    verify { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, destinationDefinitionIdWithWorkspaceId.workspaceId) }
     if (supportsRefreshes) {
       CollectionAssert
-        .assertThatCollection<io.airbyte.api.model.generated.DestinationSyncMode?>(response.getSupportedDestinationSyncModes())
+        .assertThatCollection(response.supportedDestinationSyncModes)
         .containsExactlyInAnyOrderElementsOf(
-          List.of<io.airbyte.api.model.generated.DestinationSyncMode?>(
-            io.airbyte.api.model.generated.DestinationSyncMode.APPEND,
-            io.airbyte.api.model.generated.DestinationSyncMode.APPEND_DEDUP,
-            io.airbyte.api.model.generated.DestinationSyncMode.OVERWRITE,
-            io.airbyte.api.model.generated.DestinationSyncMode.SOFT_DELETE,
-            io.airbyte.api.model.generated.DestinationSyncMode.UPDATE,
-            io.airbyte.api.model.generated.DestinationSyncMode.OVERWRITE_DEDUP,
+          listOf(
+            KotlinDestinationSyncMode.APPEND,
+            KotlinDestinationSyncMode.APPEND_DEDUP,
+            KotlinDestinationSyncMode.OVERWRITE,
+            KotlinDestinationSyncMode.SOFT_DELETE,
+            KotlinDestinationSyncMode.UPDATE,
+            KotlinDestinationSyncMode.OVERWRITE_DEDUP,
           ),
         )
     } else {
       CollectionAssert
-        .assertThatCollection<io.airbyte.api.model.generated.DestinationSyncMode?>(response.getSupportedDestinationSyncModes())
+        .assertThatCollection(response.supportedDestinationSyncModes)
         .containsExactlyInAnyOrderElementsOf(
-          List.of<io.airbyte.api.model.generated.DestinationSyncMode?>(
-            io.airbyte.api.model.generated.DestinationSyncMode.APPEND,
-            io.airbyte.api.model.generated.DestinationSyncMode.APPEND_DEDUP,
-            io.airbyte.api.model.generated.DestinationSyncMode.OVERWRITE,
-            io.airbyte.api.model.generated.DestinationSyncMode.UPDATE,
-            io.airbyte.api.model.generated.DestinationSyncMode.SOFT_DELETE,
+          listOf(
+            KotlinDestinationSyncMode.APPEND,
+            KotlinDestinationSyncMode.APPEND_DEDUP,
+            KotlinDestinationSyncMode.OVERWRITE,
+            KotlinDestinationSyncMode.UPDATE,
+            KotlinDestinationSyncMode.SOFT_DELETE,
           ),
         )
     }
@@ -353,36 +349,38 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
 
   @ValueSource(booleans = [true, false])
   @ParameterizedTest
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testDestinationSyncModeEnrichmentWithoutOverwrite(supportsRefreshes: Boolean) {
     val workspaceId = UUID.randomUUID()
     val destinationDefinitionIdWithWorkspaceId =
-      DestinationDefinitionIdWithWorkspaceId().destinationDefinitionId(UUID.randomUUID()).workspaceId(workspaceId)
+      DestinationDefinitionIdWithWorkspaceId(
+        destinationDefinitionId = UUID.randomUUID(),
+        workspaceId = workspaceId,
+      )
 
     val destinationDefinition =
       StandardDestinationDefinition()
         .withName(NAME)
-        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId())
+        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId)
     every {
       destinationService.getStandardDestinationDefinition(
-        destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId(),
+        destinationDefinitionIdWithWorkspaceId.destinationDefinitionId,
       )
     } returns (destinationDefinition)
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         destinationDefinition,
-        destinationDefinitionIdWithWorkspaceId.getWorkspaceId(),
+        destinationDefinitionIdWithWorkspaceId.workspaceId,
       )
     } returns (
       ActorDefinitionVersion()
         .withDockerImageTag(DESTINATION_DOCKER_TAG)
         .withSpec(
           ConnectorSpecification()
-            .withDocumentationUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-            .withChangelogUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-            .withConnectionSpecification(jsonNode<HashMap<Any?, Any?>?>(HashMap<Any?, Any?>()))
+            .withDocumentationUrl(URI(CONNECTOR_URL))
+            .withChangelogUrl(URI(CONNECTOR_URL))
+            .withConnectionSpecification(jsonNode(emptyMap<Any?, Any?>()))
             .withSupportedDestinationSyncModes(
-              List.of<DestinationSyncMode?>(
+              listOf(
                 DestinationSyncMode.APPEND,
                 DestinationSyncMode.APPEND_DEDUP,
               ),
@@ -394,21 +392,20 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
     val response =
       connectorDefinitionSpecificationHandler.getDestinationSpecification(destinationDefinitionIdWithWorkspaceId)
 
-    verify { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId()) }
-    verify { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, destinationDefinitionIdWithWorkspaceId.getWorkspaceId()) }
+    verify { destinationService.getStandardDestinationDefinition(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId) }
+    verify { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, destinationDefinitionIdWithWorkspaceId.workspaceId) }
     CollectionAssert
-      .assertThatCollection<io.airbyte.api.model.generated.DestinationSyncMode?>(response.getSupportedDestinationSyncModes())
+      .assertThatCollection(response.supportedDestinationSyncModes)
       .containsExactlyInAnyOrderElementsOf(
-        List.of<io.airbyte.api.model.generated.DestinationSyncMode?>(
-          io.airbyte.api.model.generated.DestinationSyncMode.APPEND,
-          io.airbyte.api.model.generated.DestinationSyncMode.APPEND_DEDUP,
+        listOf(
+          KotlinDestinationSyncMode.APPEND,
+          KotlinDestinationSyncMode.APPEND_DEDUP,
         ),
       )
   }
 
   @ValueSource(booleans = [true, false])
   @ParameterizedTest
-  @Throws(IOException::class)
   fun getDestinationSpecificationReadAdvancedAuth(advancedAuthGlobalCredentialsAvailable: Boolean) {
     val workspaceId = UUID.randomUUID()
     val destinationDefinitionId = UUID.randomUUID()
@@ -420,17 +417,20 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
     } returns (if (advancedAuthGlobalCredentialsAvailable) Optional.of(DestinationOAuthParameter()) else Optional.empty())
 
     val destinationDefinitionIdWithWorkspaceId =
-      DestinationDefinitionIdWithWorkspaceId().destinationDefinitionId(destinationDefinitionId).workspaceId(workspaceId)
+      DestinationDefinitionIdWithWorkspaceId(
+        destinationDefinitionId = destinationDefinitionId,
+        workspaceId = workspaceId,
+      )
     val destinationDefinition =
       StandardDestinationDefinition()
         .withName(NAME)
-        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.getDestinationDefinitionId())
+        .withDestinationDefinitionId(destinationDefinitionIdWithWorkspaceId.destinationDefinitionId)
 
     val connectorSpecification =
       ConnectorSpecification()
-        .withDocumentationUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-        .withChangelogUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-        .withConnectionSpecification(jsonNode<HashMap<Any?, Any?>?>(HashMap()))
+        .withDocumentationUrl(URI(CONNECTOR_URL))
+        .withChangelogUrl(URI(CONNECTOR_URL))
+        .withConnectionSpecification(jsonNode(emptyMap<Any?, Any?>()))
         .withAdvancedAuth(
           AdvancedAuth().withAuthFlowType(AdvancedAuth.AuthFlowType.OAUTH_2_0).withOauthConfigSpecification(OAuthConfigSpecification()),
         )
@@ -441,12 +441,11 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
       connectorDefinitionSpecificationHandler.getDestinationSpecificationRead(destinationDefinition, entitledConnectorSpec, true, workspaceId)
 
     verify { oAuthService.getDestinationOAuthParameterOptional(workspaceId, destinationDefinitionId) }
-    Assertions.assertEquals(advancedAuthGlobalCredentialsAvailable, response.getAdvancedAuthGlobalCredentialsAvailable())
+    Assertions.assertEquals(advancedAuthGlobalCredentialsAvailable, response.advancedAuthGlobalCredentialsAvailable)
   }
 
   @ValueSource(booleans = [true, false])
   @ParameterizedTest
-  @Throws(IOException::class)
   fun getSourceSpecificationReadAdvancedAuth(advancedAuthGlobalCredentialsAvailable: Boolean) {
     val workspaceId = UUID.randomUUID()
     val sourceDefinitionId = UUID.randomUUID()
@@ -454,17 +453,20 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
       (if (advancedAuthGlobalCredentialsAvailable) Optional.of(SourceOAuthParameter()) else Optional.empty())
 
     val sourceDefinitionIdWithWorkspaceId =
-      SourceDefinitionIdWithWorkspaceId().sourceDefinitionId(sourceDefinitionId).workspaceId(workspaceId)
+      SourceDefinitionIdWithWorkspaceId(
+        sourceDefinitionId = sourceDefinitionId,
+        workspaceId = workspaceId,
+      )
     val sourceDefinition =
       StandardSourceDefinition()
         .withName(NAME)
-        .withSourceDefinitionId(sourceDefinitionIdWithWorkspaceId.getSourceDefinitionId())
+        .withSourceDefinitionId(sourceDefinitionIdWithWorkspaceId.sourceDefinitionId)
 
     val connectorSpecification =
       ConnectorSpecification()
-        .withDocumentationUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-        .withChangelogUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-        .withConnectionSpecification(jsonNode<HashMap<Any?, Any?>?>(HashMap()))
+        .withDocumentationUrl(URI(CONNECTOR_URL))
+        .withChangelogUrl(URI(CONNECTOR_URL))
+        .withConnectionSpecification(jsonNode(emptyMap<Any?, Any?>()))
         .withAdvancedAuth(
           AdvancedAuth().withAuthFlowType(AdvancedAuth.AuthFlowType.OAUTH_2_0).withOauthConfigSpecification(OAuthConfigSpecification()),
         )
@@ -475,7 +477,7 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
       connectorDefinitionSpecificationHandler.getSourceSpecificationRead(sourceDefinition, entitledConnectorSpec, workspaceId)
 
     verify { oAuthService.getSourceOAuthParameterOptional(workspaceId, sourceDefinitionId) }
-    Assertions.assertEquals(advancedAuthGlobalCredentialsAvailable, response.getAdvancedAuthGlobalCredentialsAvailable())
+    Assertions.assertEquals(advancedAuthGlobalCredentialsAvailable, response.advancedAuthGlobalCredentialsAvailable)
   }
 
   companion object {
@@ -487,13 +489,13 @@ internal class ConnectorDefinitionSpecificationHandlerTest {
 
     private val CONNECTOR_SPECIFICATION: ConnectorSpecification =
       ConnectorSpecification()
-        .withDocumentationUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-        .withChangelogUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-        .withConnectionSpecification(jsonNode<HashMap<Any?, Any?>?>(HashMap<Any?, Any?>()))
+        .withDocumentationUrl(URI(CONNECTOR_URL))
+        .withChangelogUrl(URI(CONNECTOR_URL))
+        .withConnectionSpecification(jsonNode(emptyMap<Any?, Any?>()))
 
     private val CONNECTOR_SPECIFICATION_WITHOUT_DOCS_URL: ConnectorSpecification =
       ConnectorSpecification()
-        .withChangelogUrl(toRuntime<URI?> { URI(CONNECTOR_URL) })
-        .withConnectionSpecification(jsonNode<HashMap<Any?, Any?>?>(HashMap<Any?, Any?>()))
+        .withChangelogUrl(URI(CONNECTOR_URL))
+        .withConnectionSpecification(jsonNode(emptyMap<Any?, Any?>()))
   }
 }

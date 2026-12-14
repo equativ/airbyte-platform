@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.commands
@@ -12,6 +12,7 @@ import io.airbyte.config.ActorType
 import io.airbyte.config.ConnectorJobOutput
 import io.airbyte.config.WorkloadPriority
 import io.airbyte.config.WorkloadType
+import io.airbyte.micronaut.runtime.AirbyteWorkerConfig
 import io.airbyte.workers.input.isReset
 import io.airbyte.workers.models.DiscoverCatalogInput
 import io.airbyte.workers.pod.Metadata
@@ -20,7 +21,6 @@ import io.airbyte.workers.workload.DataplaneGroupResolver
 import io.airbyte.workers.workload.WorkloadIdGenerator
 import io.airbyte.workload.api.domain.WorkloadCreateRequest
 import io.airbyte.workload.api.domain.WorkloadLabel
-import io.micronaut.context.annotation.Property
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.nio.file.Path
@@ -32,7 +32,7 @@ class DiscoverCommand(
   @Named("workspaceRoot") private val workspaceRoot: Path,
   airbyteApiClient: AirbyteApiClient,
   workloadClient: WorkloadClient,
-  @Property(name = "airbyte.worker.discover.auto-refresh-window") discoverAutoRefreshWindowMinutes: Int,
+  airbyteWorkerConfig: AirbyteWorkerConfig,
   private val workloadIdGenerator: WorkloadIdGenerator,
   private val logClientManager: LogClientManager,
   private val dataplaneGroupResolver: DataplaneGroupResolver,
@@ -45,7 +45,13 @@ class DiscoverCommand(
   }
 
   private val discoverAutoRefreshWindow: Duration =
-    if (discoverAutoRefreshWindowMinutes > 0) discoverAutoRefreshWindowMinutes.minutes else Duration.INFINITE
+    if (airbyteWorkerConfig.discover.autoRefreshWindow >
+      0
+    ) {
+      airbyteWorkerConfig.discover.autoRefreshWindow.minutes
+    } else {
+      Duration.INFINITE
+    }
 
   override val name: String = "discover"
 
@@ -100,7 +106,6 @@ class DiscoverCommand(
     val organizationId = input.discoverCatalogInput.actorContext.organizationId
     val dataplaneGroup =
       dataplaneGroupResolver.resolveForDiscover(
-        organizationId = organizationId,
         workspaceId = workspaceId,
         actorId = input.discoverCatalogInput.actorContext.actorId,
       )
@@ -124,7 +129,7 @@ class DiscoverCommand(
       organizationId = organizationId,
       logPath = logClientManager.fullLogPath(TemporalUtils.getJobRoot(workspaceRoot, jobId, attemptNumber.toLong())),
       type = WorkloadType.DISCOVER,
-      priority = WorkloadPriority.fromValue(input.launcherConfig.priority.toString())!!,
+      priority = WorkloadPriority.fromValue(input.launcherConfig.priority.toString()),
       signalInput = signalPayload,
       dataplaneGroup = dataplaneGroup,
     )

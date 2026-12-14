@@ -22,8 +22,7 @@ dependencies {
   implementation(libs.reactor.core)
   implementation(libs.kotlin.logging)
   implementation(libs.bundles.micronaut.metrics)
-  implementation(libs.bundles.datadog)
-  
+
   implementation(project(":oss:airbyte-commons"))
   implementation(project(":oss:airbyte-commons-micronaut"))
   implementation(project(":oss:airbyte-commons-storage"))
@@ -35,7 +34,7 @@ dependencies {
 
   runtimeOnly(libs.snakeyaml)
   runtimeOnly(libs.bundles.logback)
-  
+
   kspTest(platform(libs.micronaut.platform))
   kspTest(libs.bundles.micronaut.test.annotation.processor)
   testAnnotationProcessor(platform(libs.micronaut.platform))
@@ -46,7 +45,6 @@ dependencies {
   testImplementation(libs.postgresql)
   testImplementation(libs.platform.testcontainers.postgresql)
   testImplementation(libs.mockwebserver)
-  testImplementation(libs.mockito.inline)
   testImplementation(libs.reactor.test)
   testImplementation(libs.mockk)
 }
@@ -63,11 +61,4 @@ tasks.named<Test>("test") {
 
 tasks.withType(JavaCompile::class).configureEach {
   options.compilerArgs = listOf("-parameters")
-}
-
-// Even though Kotlin is excluded on Spotbugs, this projects
-// still runs into SpotBugs issues. Working theory is that
-// generated code is being picked up. Disable as a short-term fix.
-tasks.named("spotbugsMain") {
-  enabled = false
 }

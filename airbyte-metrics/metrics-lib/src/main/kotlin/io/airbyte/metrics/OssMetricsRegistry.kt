@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.metrics
@@ -35,42 +35,6 @@ enum class OssMetricsRegistry(
   ),
 
   // Internal Metrics
-  ACTIVITY_CHECK_CONNECTION(
-    metricName = "activity_check_connection",
-    metricDescription = "increments when we start a check connection activity",
-  ),
-  ACTIVITY_DISCOVER_CATALOG(
-    metricName = "activity_discover_catalog",
-    metricDescription = "increments when we start a discover catalog activity",
-  ),
-  ACTIVITY_NORMALIZATION(
-    metricName = "activity_normalization",
-    metricDescription = "increments when we start a normalization activity",
-  ),
-  ACTIVITY_NORMALIZATION_SUMMARY_CHECK(
-    metricName = "activity_normalization_summary_check",
-    metricDescription = "increments when we start a normalization summary check activity",
-  ),
-  ACTIVITY_REFRESH_SCHEMA(
-    metricName = "activity_refresh_schema",
-    metricDescription = "increments when we start a refresh schema activity",
-  ),
-  ACTIVITY_REPLICATION(
-    metricName = "activity_replication",
-    metricDescription = "increments when we start a replication activity",
-  ),
-  ACTIVITY_SPEC(
-    metricName = "activity_spec",
-    metricDescription = "increments when we start a spec activity",
-  ),
-  ACTIVITY_SUBMIT_CHECK_DESTINATION_CONNECTION(
-    metricName = "activity_submit_check_destination_connection",
-    metricDescription = "increments when we start a submit check connection activity",
-  ),
-  ACTIVITY_SUBMIT_CHECK_SOURCE_CONNECTION(
-    metricName = "activity_submit_check_source_connection",
-    metricDescription = "increments when we start a submit check connection activity",
-  ),
   ACTIVITY_WEBHOOK_OPERATION(
     metricName = "activity_webhook_operation",
     metricDescription = "increments when we start a webhook operation activity",
@@ -111,6 +75,10 @@ enum class OssMetricsRegistry(
     metricName = "api-trace",
     metricDescription = "",
   ),
+  PUBLIC_API_LOAD_SHED(
+    metricName = "public-api.load-shed",
+    metricDescription = "increments once per public API request shed by PublicApiLoadShedFilter, tagged by token_subject",
+  ),
   ATTEMPTS_CREATED(
     metricName = "attempt_created",
     metricDescription = "increments when a new attempt is created. one is emitted per attempt",
@@ -141,6 +109,10 @@ enum class OssMetricsRegistry(
     metricName = "authentication_request",
     metricDescription = "increments when an authentication request is attempted.",
   ),
+  AUTHORIZATION_SCOPE_CONFLICT(
+    metricName = "authorization_scope_conflict",
+    metricDescription = "increments when a request is denied because its scope identifiers resolved to different workspaces or organizations.",
+  ),
   COMMAND(
     metricName = "command",
     metricDescription = "increments when a command is done.",
@@ -161,6 +133,22 @@ enum class OssMetricsRegistry(
     metricName = "keycloak_token_validation",
     metricDescription = "increments when a keycloak auth token validation occurs",
   ),
+  KEYCLOAK_TOKEN_INVALID_REALM(
+    metricName = "keycloak_token_invalid_realm",
+    metricDescription = "increments when a keycloak auth token validation fails because of an invalid realm",
+  ),
+  SSO_CONFIG_OPERATION(
+    metricName = "sso_config_operation",
+    metricDescription = "SSO config lifecycle operation result; operation (create_active|create_draft|activate) and status (success|failure) tags",
+  ),
+  SSO_SETUP_COMPENSATION(
+    metricName = "sso_setup_compensation",
+    metricDescription = "active SSO config persistence failed and the Keycloak realm was compensated; status tag = cleanup success|failure",
+  ),
+  SSO_PERMISSION_GRANTED(
+    metricName = "sso_permission_granted",
+    metricDescription = "users auto-granted an org permission during SSO setup/activation; tagged by the default role applied",
+  ),
   OIDC_TOKEN_VALIDATION(
     metricName = "oidc_token_validation",
     metricDescription = "increments when a oidc auth token validation occurs",
@@ -173,9 +161,46 @@ enum class OssMetricsRegistry(
     metricName = "cron_jobs_run",
     metricDescription = "number of cron runs by cron type",
   ),
-  CONNECTOR_REGISTRY_DEFINITION_PROCESSED( // Actually `cron` or `bootloader` based on which metric client calls the code
+  CONNECTOR_EXIT_CODE(
+    metricName = "connector_exit_code",
+    metricDescription = "connector container process exit code",
+  ),
+  CONNECTOR_REGISTRY_DEFINITION_PROCESSED(
+    // Actually `cron` or `bootloader` based on which metric client calls the code
     metricName = "connector_registry_definition_processed",
     metricDescription = "increments when a connector registry definition is processed by the ApplyDefinitionsHelper",
+  ),
+  DATAPLANE_HEARTBEAT(
+    metricName = "dataplane_heartbeat",
+    metricDescription = "increments when a dataplane heartbeat is called",
+  ),
+  DATAPLANE_INITIALIZE(
+    metricName = "dataplane_initialize",
+    metricDescription = "increments when a dataplane initialize is called",
+  ),
+  DATAPLANE_TOKEN_REJECTED(
+    metricName = "dataplane_token_rejected",
+    metricDescription = "increments when a dataplane token exchange is rejected, tagged by the data plane it was attributed to",
+  ),
+  DATA_WORKER_CAPACITY_ADMISSION(
+    metricName = "data_worker_capacity_admission",
+    metricDescription = "increments after a Data Worker capacity admission, tagged by admission result",
+  ),
+  DATA_WORKER_CAPACITY_QUEUE_ENTERED(
+    metricName = "data_worker_capacity_queue_entered",
+    metricDescription = "increments after a job enters the Data Worker capacity queue",
+  ),
+  DATA_WORKER_CAPACITY_QUEUE_AGE_SECONDS(
+    metricName = "data_worker_capacity_queue_age_seconds",
+    metricDescription = "distribution of Data Worker capacity queue age in seconds",
+  ),
+  DATA_WORKER_CAPACITY_QUEUE_EXITED(
+    metricName = "data_worker_capacity_queue_exited",
+    metricDescription = "increments after a job exits the Data Worker capacity queue",
+  ),
+  DATA_WORKER_CAPACITY_QUEUE_DURATION_SECONDS(
+    metricName = "data_worker_capacity_queue_duration_seconds",
+    metricDescription = "distribution of Data Worker capacity queue duration in seconds",
   ),
   ERROR_REPORTING_EVENT_COUNT(
     metricName = "error_reporting_event_count",
@@ -188,6 +213,10 @@ enum class OssMetricsRegistry(
   INCONSISTENT_ACTIVITY_INPUT(
     metricName = "inconsistent_activity_input",
     metricDescription = "whenever we detect a mismatch between the input and the actual config",
+  ),
+  JOB_COMPLETED(
+    metricName = "job_completed",
+    metricDescription = "increments when a job is completed",
   ),
   JOB_CANCELLED_BY_RELEASE_STAGE(
     metricName = "job_cancelled_by_release_stage",
@@ -204,10 +233,6 @@ enum class OssMetricsRegistry(
   JOB_SUCCEEDED_BY_RELEASE_STAGE(
     metricName = "job_succeeded_by_release_stage",
     metricDescription = "increments when a job succeeds. jobs are double counted as this is tagged by release stage.",
-  ),
-  KUBE_POD_PROCESS_CREATE_TIME_MILLISECS(
-    metricName = "kube_pod_process_create_time_millisecs",
-    metricDescription = "time taken to create a new kube pod process",
   ),
   LOG_CLIENT_FILE_LINE_BYTES_RETRIEVED(
     metricName = "log_client_file_byte_count",
@@ -233,13 +258,9 @@ enum class OssMetricsRegistry(
     metricName = "missing_apply_schema_change_input",
     metricDescription = "one expected value for applying the schema change is missing",
   ),
-  NORMALIZATION_IN_DESTINATION_CONTAINER(
-    metricName = "normalization_in_destination_container",
-    metricDescription = "increments when normalization is run in the destination container",
-  ),
-  NORMALIZATION_IN_NORMALIZATION_CONTAINER(
-    metricName = "normalization_in_normalization_container",
-    metricDescription = "increments when normalization is run in the normalization container",
+  MISSING_ORGANIZATION_ID(
+    metricName = "missing_organization_id",
+    metricDescription = "increments when organization ID cannot be fetched for an actor context",
   ),
   NUM_ABNORMAL_SCHEDULED_SYNCS_IN_LAST_DAY(
     metricName = "num_abnormal_scheduled_syncs_last_day",
@@ -289,55 +310,15 @@ enum class OssMetricsRegistry(
     metricName = "oldest_running_job_age_secs",
     metricDescription = "oldest running job in seconds",
   ),
-  ORCHESTRATOR_OUT_OF_MEMORY(
-    metricName = "orchestrator_out_of_memory",
-    metricDescription = "orchestrator out of memory error",
-  ),
-  ORCHESTRATOR_INIT_COPY_FAILURE(
-    metricName = "orchestrator_init_copy_failure",
-    metricDescription = "init files failed to copy over to orchestrator",
-  ),
   OVERALL_JOB_RUNTIME_IN_LAST_HOUR_BY_TERMINAL_STATE_SECS(
     metricName = "overall_job_runtime_in_last_hour_by_terminal_state_secs",
     metricDescription =
       "overall job runtime - scheduling and execution for all attempts - for jobs that reach terminal states in the last hour. " +
         "tagged by terminal states.",
   ),
-  RUNNING_PODS_FOUND_FOR_CONNECTION_ID(
-    metricName = "running_pods_found_for_connection_id",
-    metricDescription = "whether we found pods running for a given connection id when attempting to start a sync for that connection id",
-  ),
-  REPLICATION_THROUGHPUT_BPS(
-    metricName = "replication_throughput_bps",
-    metricDescription = "throughput of replication in bytes per second",
-  ),
-  REPLICATION_BYTES_SYNCED(
-    metricName = "replication_bytes_synced",
-    metricDescription = "number of bytes synced during replication",
-  ),
-  REPLICATION_RECORDS_SYNCED(
-    metricName = "replication_records_synced",
-    metricDescription = "number of records synced during replication",
-  ),
-  REPLICATION_WORKER_CREATED(
-    metricName = "replication_worker_created",
-    metricDescription = "number of replication worker created",
-  ),
-  REPLICATION_WORKER_EXECUTOR_SHUTDOWN_ERROR(
-    metricName = "replication_worker_executor_shutdown_error",
-    metricDescription = "number of failure to shutdown executors",
-  ),
   REPLICATION_MADE_PROGRESS(
     metricName = "replication_made_progress",
     metricDescription = "Count of replication runs that made progress. To be faceted by attributes.",
-  ),
-  RESET_REQUEST(
-    metricName = "reset_request",
-    metricDescription = "number of requested resets",
-  ),
-  SOURCE_HEARTBEAT_FAILURE(
-    metricName = "source_hearbeat_failure",
-    metricDescription = "Fail a replication because the source missed an heartbeat",
   ),
   STATE_BUFFERING(
     metricName = "state_buffering",
@@ -347,46 +328,6 @@ enum class OssMetricsRegistry(
     metricName = "state_checksum_error",
     metricDescription = "number of state checksum errors for a given connection",
   ),
-  STATE_COMMIT_ATTEMPT(
-    metricName = "state_commit_attempt",
-    metricDescription = "number of attempts to commit states from the orchestrator/workers",
-  ),
-  STATE_COMMIT_ATTEMPT_FAILED(
-    metricName = "state_commit_attempt_failed",
-    metricDescription = "number of failed attempts to commit states from the orchestrator/workers",
-  ),
-  STATE_COMMIT_ATTEMPT_SUCCESSFUL(
-    metricName = "state_commit_attempt_successful",
-    metricDescription = "number of successful attempts to commit states from the orchestrator/workers",
-  ),
-  STATE_COMMIT_NOT_ATTEMPTED(
-    metricName = "state_commit_not_attempted",
-    metricDescription = "number of attempts to commit states dropped due to an early termination",
-  ),
-  STATE_COMMIT_CLOSE_SUCCESSFUL(
-    metricName = "state_commit_close_successful",
-    metricDescription = "number of final to connection exiting with the a successful final state flush",
-  ),
-  STATS_COMMIT_ATTEMPT(
-    metricName = "stats_commit_attempt",
-    metricDescription = "number of attempts to commit stats from the orchestrator/workers",
-  ),
-  STATS_COMMIT_ATTEMPT_FAILED(
-    metricName = "stats_commit_attempt_failed",
-    metricDescription = "number of failed attempts to commit stats from the orchestrator/workers",
-  ),
-  STATS_COMMIT_ATTEMPT_SUCCESSFUL(
-    metricName = "stats_commit_attempt_successful",
-    metricDescription = "number of successful attempts to commit stats from the orchestrator/workers",
-  ),
-  STATS_COMMIT_NOT_ATTEMPTED(
-    metricName = "stats_commit_not_attempted",
-    metricDescription = "number of attempts to commit stats dropped due to an early termination",
-  ),
-  STATS_COMMIT_CLOSE_SUCCESSFUL(
-    metricName = "stats_commit_close_successful",
-    metricDescription = "number of final to connection exiting with the a successful final stats flush",
-  ),
   STATE_ERROR_COLLISION_FROM_SOURCE(
     metricName = "state_error_collision_from_source",
     metricDescription = "number of state collision from source",
@@ -395,12 +336,6 @@ enum class OssMetricsRegistry(
     metricName = "state_error_unknown_from_destination",
     metricDescription = "number of unknown states from destination",
   ),
-  STATE_METRIC_TRACKER_ERROR(
-    metricName = "state_timestamp_metric_tracker_error",
-    metricDescription =
-      "number of syncs where the state timestamp metric tracker ran out of memory or " +
-        "was unable to match destination state message to source state message",
-  ),
   STATE_PROCESSED_FROM_DESTINATION(
     metricName = "state_processed_from_destination",
     metricDescription = "counter for number of state messages received from destination",
@@ -408,16 +343,6 @@ enum class OssMetricsRegistry(
   STATE_PROCESSED_FROM_SOURCE(
     metricName = "state_processed_from_source",
     metricDescription = "counter for number of state messages received from source",
-  ),
-
-  // TEMPORARY, delete after the migration.
-  STATS_TRACKER_IMPLEMENTATION(
-    metricName = "stats_tracker_implementation",
-    metricDescription = "count the number of syncs by implementation of stats tracker",
-  ),
-  STREAM_STATS_WRITE_NUM_QUERIES(
-    metricName = "stream_stats_write_num_queries",
-    metricDescription = "number of separate queries to update the stream stats table",
   ),
   TEMPORAL_API_TRANSIENT_ERROR_RETRY(
     metricName = "temporal_api_transient_error_retry",
@@ -439,9 +364,9 @@ enum class OssMetricsRegistry(
     metricName = "schema_change_auto_propagated",
     metricDescription = "a schema change have been propagated",
   ),
-  WORKER_DESTINATION_BUFFER_SIZE(
-    metricName = "worker_destination_buffer_size",
-    metricDescription = "the size of the replication worker destination buffer queue",
+  COLUMN_TYPE_WIDENED(
+    metricName = "column_type_widened",
+    metricDescription = "a column type change was kept at a supertype during schema auto-propagation",
   ),
   WORKER_DESTINATION_MESSAGE_READ(
     metricName = "worker_destination_message_read",
@@ -454,10 +379,6 @@ enum class OssMetricsRegistry(
   WORKER_DESTINATION_NOTIFY_END_OF_INPUT_TIMEOUT(
     metricName = "notify_end_of_input_timeout",
     metricDescription = "destination call to notify end of input has timed out",
-  ),
-  WORKER_SOURCE_BUFFER_SIZE(
-    metricName = "worker_source_buffer_size",
-    metricDescription = "the size of the replication worker source buffer queue",
   ),
   WORKER_DESTINATION_ACCEPT_TIMEOUT(
     metricName = "accept_timeout",
@@ -474,6 +395,22 @@ enum class OssMetricsRegistry(
   WORKFLOWS_HEALED(
     metricName = "workflows_healed",
     metricDescription = "number of workflow the self healing cron healed",
+  ),
+  WORKLOAD_HEARTBEAT(
+    metricName = "workload_heartbeat",
+    metricDescription = "number of workload heartbeat",
+  ),
+  WORKLOAD_LAUNCHER_CRON(
+    metricName = "workload_launcher_cron",
+    metricDescription = "number of cron run for the workload_launcher",
+  ),
+  WORKLOAD_LAUNCHER_ACTIVE_LAUNCH(
+    metricName = "workload_launcher_active_launch",
+    metricDescription = "gauge of the number of workloads actively being processed by the launcher from claim to completion",
+  ),
+  WORKLOAD_LAUNCHER_CRON_DURATION(
+    metricName = "workload_launcher_cron_duration",
+    metricDescription = "duration of a run of the workload_launcher",
   ),
   WORKLOAD_MONITOR_RUN(
     metricName = "workload_monitor_run",
@@ -494,6 +431,14 @@ enum class OssMetricsRegistry(
   WORKLOADS_SIGNAL(
     metricName = "workloads_signal",
     metricDescription = "When emitting signal from the workload-api",
+  ),
+  WORKLOAD_LOG_UPLOAD_AUTHORIZATION(
+    metricName = "workload_log_upload_authorization",
+    metricDescription = "Count of workload log upload authorization outcomes.",
+  ),
+  WORKLOAD_LOG_UPLOAD_AUTHORIZATION_LATENCY_MS(
+    metricName = "workload_log_upload_authorization_latency_ms",
+    metricDescription = "Latency of workload log upload authorization requests in milliseconds.",
   ),
   NOTIFICATIONS_SENT(
     metricName = "notifications_sent",
@@ -523,9 +468,90 @@ enum class OssMetricsRegistry(
     metricName = "workload_pods_cleaned",
     metricDescription = "Number of pods cleaned up by the pod sweeper",
   ),
-  WORKLOAD_LAUNCHER_KUBE_COPY_SUCCESS_OOM(
-    metricName = "workload_launcher_kube_copy_success_oom",
-    metricDescription = "Number of kube cp errors when trying to write the success file in the launcher",
+  DIRECT_JOB_DISPATCH(
+    metricName = "direct_job_dispatch",
+    metricDescription = "Number of direct jobs the workload launcher handed to the direct job runner, by result",
+  ),
+  DIRECT_JOB_SUBMISSION(
+    metricName = "direct_job_submission",
+    metricDescription = "Number of direct jobs the direct job runner was handed, by workload type and result",
+  ),
+  DIRECT_JOB_QUEUE_WAIT(
+    metricName = "direct_job_queue_wait",
+    metricDescription = "Milliseconds an accepted direct job waited for a thread in the direct job runner, by workload type",
+  ),
+  DIRECT_JOB_RUN(
+    metricName = "direct_job_run",
+    metricDescription = "Number of direct jobs the direct job runner finished, by workload type and result",
+  ),
+  DIRECT_JOB_RUN_DURATION(
+    metricName = "direct_job_run_duration",
+    metricDescription = "Milliseconds a direct job handler ran, excluding reporting the result, by workload type and handler result",
+  ),
+  DIRECT_JOB_FAILURE_REPORT_ERROR(
+    metricName = "direct_job_failure_report_error",
+    metricDescription = "Number of failed direct jobs the direct job runner could not mark failed; they stay running until their deadline",
+  ),
+  DIRECT_JOB_IN_FLIGHT(
+    metricName = "direct_job_in_flight",
+    metricDescription = "Number of direct jobs accepted and not yet finished in a direct job runner pod",
+  ),
+  CONNECT_PROBE(
+    metricName = "connect_probe",
+    metricDescription = "Number of connect probes, by outcome and whether the overall timeout ran out",
+  ),
+  CONNECT_PROBE_DNS_DURATION(
+    metricName = "connect_probe_dns_duration",
+    metricDescription = "Milliseconds a connect probe spent resolving the host, by result",
+  ),
+  CONNECT_PROBE_TCP_CONNECT_DURATION(
+    metricName = "connect_probe_tcp_connect_duration",
+    metricDescription = "Milliseconds of each TCP connection attempt a connect probe made, by result",
+  ),
+  DIRECT_CHECK_CONNECTOR_DURATION(
+    metricName = "direct_check_connector_duration",
+    metricDescription =
+      "Milliseconds a check's connector process ran on the direct job runner, by connector image, result and jar source (cached or downloaded)",
+  ),
+  DIRECT_CHECK_JAR_CACHE_LOOKUP(
+    metricName = "direct_check_jar_cache_lookup",
+    metricDescription = "Number of checks that looked their connector jar up in the direct job runner's cache, by connector image and hit or miss",
+  ),
+  DIRECT_CHECK_JAR_DOWNLOAD(
+    metricName = "direct_check_jar_download",
+    metricDescription =
+      "Number of connector jar downloads into the direct job runner's cache, by connector image and result; " +
+        "timeout counts a check that stopped waiting on a download",
+  ),
+  DIRECT_CHECK_JAR_DOWNLOAD_DURATION(
+    metricName = "direct_check_jar_download_duration",
+    metricDescription = "Milliseconds a connector jar download into the direct job runner's cache took, by connector image and result",
+  ),
+  DIRECT_CHECK_JAR_PUBLISHED_CHECK(
+    metricName = "direct_check_jar_published_check",
+    metricDescription =
+      "Number of times the direct job runner asked the jar repository whether a connector jar is published, by connector image and result",
+  ),
+  DIRECT_CHECK_JAR_PUBLISHED_CHECK_DURATION(
+    metricName = "direct_check_jar_published_check_duration",
+    metricDescription = "Milliseconds the direct job runner's jar repository existence check took, by result",
+  ),
+  DIRECT_CHECK_JAR_CACHE_SIZE(
+    metricName = "direct_check_jar_cache_size",
+    metricDescription = "Number of connector jars in a direct job runner pod's cache",
+  ),
+  DIRECT_CHECK_JAR_CACHE_DISK_BYTES(
+    metricName = "direct_check_jar_cache_disk_bytes",
+    metricDescription =
+      "Bytes of connector jars on a direct job runner pod's jar cache volume: cached jars and evicted jars not yet deleted",
+  ),
+  DIRECT_CHECK_TURNED_DOWN(
+    metricName = "direct_check_turned_down",
+    metricDescription = "Number of checks the direct job runner turned down so they run in a pod, by reason",
+  ),
+  DIRECT_CHECK_ROUTE(
+    metricName = "direct_check_route",
+    metricDescription = "Number of checks the workload launcher sent to the direct job runner or to a pod, by destination and reason",
   ),
   JOB_OUTPUT_WRITE(
     metricName = "job_output_write",
@@ -535,17 +561,13 @@ enum class OssMetricsRegistry(
     metricName = "job_output_read",
     metricDescription = "Read a job output from the output folder",
   ),
+  CONNECTOR_CONFIG_PERSISTENCE_FAILURE(
+    metricName = "connector_config_persistence_failure",
+    metricDescription = "Failed to persist updated connector config (e.g. refreshed OAuth token) via the platform API",
+  ),
   DESTINATION_DESERIALIZATION_ERROR(
     metricName = "destination_deserialization_error",
     metricDescription = "When a sync failed with a deserialization error from the destination",
-  ),
-  HEARTBEAT_TERMINAL_SHUTDOWN(
-    metricName = "heartbeat_terminal_shutdown",
-    metricDescription = "When the heartbeat receives a terminal response from the server, and we shut down the orchestrator",
-  ),
-  HEARTBEAT_CONNECTIVITY_FAILURE_SHUTDOWN(
-    metricName = "heartbeat_connectivity_failure_shutdown",
-    metricDescription = "When the heartbeat cannot communicate with the server, and we shut down the orchestrator",
   ),
   SIDECAR_CHECK(
     metricName = "sidecar_check",
@@ -615,29 +637,9 @@ enum class OssMetricsRegistry(
     metricName = "notification_failure",
     metricDescription = "A notification failed to send",
   ),
-  REPLICATION_CONTEXT_NOT_INITIALIZED_ERROR(
-    metricName = "replication_context_not_initialized_error",
-    metricDescription = "The replication context was not initialized when it was expected to be.",
-  ),
-  DISCOVER_CATALOG_RUN_TIME(
-    metricName = "discover_catalog_run_time",
-    metricDescription = "Time to run a discover catalog before a replication.",
-  ),
-  REPLICATION_RUN_TIME(
-    metricName = "replication_run_time",
-    metricDescription = "Time to run a replication withing a sync.",
-  ),
-  SYNC_TOTAL_TIME(
-    metricName = "sync_total_time",
-    metricDescription = "Time to run a sync workflow.",
-  ),
   SYNC_WITH_EMPTY_CATALOG(
     metricName = "sync_with_empty_catalog",
     metricDescription = "Sync was started with an empty configured catalog.",
-  ),
-  CONNECTOR_FAILURE_EXIT_VALUE(
-    metricName = "connector_failure_exit_value",
-    metricDescription = "Count of failure exit codes produced by a connector.",
   ),
   CONNECTOR_STORAGE_USAGE_MB(
     metricName = "connector_storage_usage_mb",
@@ -683,6 +685,10 @@ enum class OssMetricsRegistry(
     metricName = "workload_message_published",
     metricDescription = "Count of workloads published to the queue",
   ),
+  WORKLOAD_LAUNCHER_IMAGE_PULL_FAILURE(
+    metricName = "workload_launcher_image_pull_failure",
+    metricDescription = "Count of image pull failures encountered during pod launching",
+  ),
   WORKLOAD_LAUNCHER_KUBE_API_CLIENT_ABORT(
     metricName = "kube_api_client.abort",
     metricDescription = "Count of Kubernetes API client request aborts.",
@@ -698,10 +704,6 @@ enum class OssMetricsRegistry(
   WORKLOAD_LAUNCHER_KUBE_API_CLIENT_SUCCESS(
     metricName = "kube_api_client.success",
     metricDescription = "Count of Kubernetes API client successful requests.",
-  ),
-  WORKLOAD_LAUNCHER_POLLER_STATUS(
-    metricName = "workload_launcher_poller_status",
-    metricDescription = "tracks the status of the workload task poller",
   ),
   WORKLOAD_LAUNCHER_REHYDRATE_FAILURE(
     metricName = "workload_launcher_rehydrate_failure",
@@ -731,6 +733,30 @@ enum class OssMetricsRegistry(
     metricName = "workload_launch_duration",
     metricDescription = "tracks the duration of the launch of a workload",
   ),
+  WORKLOAD_LAUNCH_POD_CREATE_TO_SCHEDULED_DURATION(
+    metricName = "workload_launch_pod_create_to_scheduled_duration",
+    metricDescription = "duration in seconds from pod creation to pod scheduling",
+  ),
+  WORKLOAD_LAUNCH_POD_SCHEDULED_TO_INITIALIZED_DURATION(
+    metricName = "workload_launch_pod_scheduled_to_initialized_duration",
+    metricDescription = "duration in seconds from pod scheduling to pod initialization",
+  ),
+  WORKLOAD_LAUNCH_POD_SCHEDULED_TO_INIT_CONTAINER_STARTED_DURATION(
+    metricName = "workload_launch_pod_scheduled_to_init_container_started_duration",
+    metricDescription = "duration in seconds from pod scheduling to init container start",
+  ),
+  WORKLOAD_LAUNCH_POD_INIT_CONTAINER_STARTED_TO_FINISHED_DURATION(
+    metricName = "workload_launch_pod_init_container_started_to_finished_duration",
+    metricDescription = "duration in seconds from init container start to init container finish",
+  ),
+  WORKLOAD_LAUNCH_POD_INITIALIZED_TO_READY_DURATION(
+    metricName = "workload_launch_pod_initialized_to_ready_duration",
+    metricDescription = "duration in seconds from pod initialization to pod readiness",
+  ),
+  WORKLOAD_LAUNCH_STATUS(
+    metricName = "workload_launch_status",
+    metricDescription = "tracks the outcome of a workload launch as reported to the control plane",
+  ),
   WORKLOAD_CLAIM_RESUMED(
     metricName = "workload_claim_resumed",
     metricDescription = "increments when a claimed workload is retrieved and processed on startup",
@@ -754,6 +780,14 @@ enum class OssMetricsRegistry(
   WORKLOAD_PROCESSED(
     metricName = "workload_processed",
     metricDescription = "increments when the launcher processes a workload",
+  ),
+  WORKLOAD_RUNAWAY_POD(
+    metricName = "workload_runaway_pod",
+    metricDescription = "increments when an unexpected workload is found",
+  ),
+  WORKLOAD_RUNAWAY_POD_DELETED(
+    metricName = "workload_runaway_pod_deleted",
+    metricDescription = "increments when an unexpected workload is deleted",
   ),
   WORKLOAD_STAGE_START(
     metricName = "workload_stage_start",
@@ -790,6 +824,162 @@ enum class OssMetricsRegistry(
   DATA_OBS_OUTLIER_CHECK(
     metricName = "data_obs_outlier_check",
     metricDescription = "outcome of the outlier check",
+  ),
+  DATA_OBS_OUTLIER_CHECK_FRESHNESS(
+    metricName = "data_obs_outlier_check_freshness",
+    metricDescription = "outcome of the freshness outlier check (job-level metrics)",
+  ),
+  DATA_OBS_OUTLIER_CHECK_CORRECTNESS(
+    metricName = "data_obs_outlier_check_correctness",
+    metricDescription = "outcome of the correctness outlier check (stream-level metrics)",
+  ),
+  DATA_OBS_OUTLIER_CHECK_ERRORS(
+    metricName = "data_obs_outlier_check_errors",
+    metricDescription = "number of errors encountered during the outlier check",
+  ),
+  WORKLOAD_PRUNING_DELETED(
+    metricName = "workload_pruning_deleted",
+    metricDescription = "number of workloads deleted during scheduled pruning",
+  ),
+  WORKLOAD_PRUNING_DURATION(
+    metricName = "workload_pruning_duration",
+    metricDescription = "duration in milliseconds of scheduled workload pruning",
+  ),
+  WORKLOAD_PRUNING_FAILURE(
+    metricName = "workload_pruning_failure",
+    metricDescription = "number of failed scheduled workload pruning runs",
+  ),
+  DATABASE_PRUNING_JOBS_DELETED(
+    metricName = "database_pruning_jobs_deleted",
+    metricDescription = "number of jobs deleted during database pruning operation",
+  ),
+  DATABASE_PRUNING_DURATION(
+    metricName = "database_pruning_duration",
+    metricDescription = "duration of database pruning operation",
+  ),
+  ENTITLEMENT_CHECK(
+    metricName = "entitlement_check",
+    metricDescription = "a request was made to check a single entitlement",
+  ),
+  ENTITLEMENT_ORGANIZATION_ENROLMENT(
+    metricName = "entitlements_organization_enrolment",
+    metricDescription = "an airbyte organization was added to entitlements platform",
+  ),
+  ENTITLEMENT_PLAN_ORGANIZATION_UPDATE(
+    metricName = "entitlements_organization_update",
+    metricDescription = "an airbyte organization's entitlements were updated",
+  ),
+  ENTITLEMENT_PLAN_DOWNGRADE_STEP(
+    metricName = "entitlements_plan_downgrade_step",
+    metricDescription = "a plan limit enforcement step (sso teardown, workspace consolidation) ran for an organization",
+  ),
+  ENTITLEMENT_RETRIEVAL(
+    metricName = "entitlement_retrieval",
+    metricDescription = "a request was made to retrieve all entitlements for a customer",
+  ),
+  STIGG_FALLBACK(
+    metricName = "stigg_fallback",
+    metricDescription = "stigg entitlement check returned a fallback value",
+  ),
+  ENTITLEMENT_PLAN_RETRIEVAL(
+    metricName = "entitlement_plan_retrieval",
+    metricDescription = "a request was made to retrieve all entitlement plans for a customer",
+  ),
+  DATA_WORKER_USAGE_RECORDED(
+    metricName = "data_worker_usage_recorded",
+    metricDescription = "a sync was recorded in the data_worker_usage table",
+  ),
+  DATA_WORKER_USAGE_RECONCILIATION_RUN(
+    metricName = "data_worker_usage_reconciliation_run",
+    metricDescription = "outcome of a data worker usage reconciliation run",
+  ),
+  DATA_WORKER_USAGE_RECONCILIATION_CANDIDATE_COUNT(
+    metricName = "data_worker_usage_reconciliation_candidate_count",
+    metricDescription = "number of candidates found in a data worker usage reconciliation run",
+  ),
+  DOMAIN_VERIFICATION_RUN(
+    metricName = "domain_verification_run",
+    metricDescription = "number of cron runs for the domain verification cron",
+  ),
+  DOMAIN_VERIFICATION_DONE(
+    metricName = "domain_verification_done",
+    metricDescription = "number of cron runs completed run for the domain verification cron",
+  ),
+  DOMAIN_VERIFICATION_DURATION(
+    metricName = "domain_verification_duration",
+    metricDescription = "duration of a run of the domain verification cron",
+  ),
+  OAUTH_CONSENT_URL_REQUEST(
+    metricName = "oauth_consent_url_request",
+    metricDescription = "count of OAuth consent URL requests",
+  ),
+  OAUTH_COMPLETE_REQUEST(
+    metricName = "oauth_complete_request",
+    metricDescription = "count of OAuth complete flow requests",
+  ),
+  OAUTH_GET_SCOPES_REQUEST(
+    metricName = "oauth_get_scopes_request",
+    metricDescription = "count of OAuth get scopes requests",
+  ),
+  OAUTH_REVOKE_TOKEN_REQUEST(
+    metricName = "oauth_revoke_token_request",
+    metricDescription = "count of OAuth token revocation requests",
+  ),
+  ORPHANED_SECRET_CONFIGS_FOUND(
+    metricName = "orphaned_secret_configs_found",
+    metricDescription = "count of orphaned secret configs found in cleanup batch",
+  ),
+  ORPHANED_SECRET_CONFIGS_TOTAL(
+    metricName = "orphaned_secret_configs_total",
+    metricDescription = "total orphaned secret configs across all storages, emitted as counter each cron run",
+  ),
+  DSR_DELETION_PREPARED(
+    metricName = "dsr_deletion_prepared",
+    metricDescription = "Count of DSR / GDPR deletion requests that have been prepared (Phase 1, soft delete).",
+  ),
+  DSR_DELETION_COMPLETED(
+    metricName = "dsr_deletion_completed",
+    metricDescription = "Count of DSR / GDPR deletion requests that have been hard-deleted successfully (Phase 2).",
+  ),
+  DSR_DELETION_FAILED(
+    metricName = "dsr_deletion_failed",
+    metricDescription = "Count of DSR / GDPR deletion confirmations that finished with at least one error.",
+  ),
+  DSR_DELETION_EXECUTION_STARTED(
+    metricName = "dsr_deletion_execution_started",
+    metricDescription = "Count of DSR / GDPR deletion background workers that started claimed execution.",
+  ),
+  DSR_DELETION_EXECUTION_DURATION_MS(
+    metricName = "dsr_deletion_execution_duration_ms",
+    metricDescription = "Distribution of total DSR / GDPR deletion execution duration in milliseconds.",
+  ),
+  DSR_DELETION_EXECUTION_PHASE(
+    metricName = "dsr_deletion_execution_phase",
+    metricDescription = "Count of DSR / GDPR deletion execution phases by phase and status.",
+  ),
+  DSR_DELETION_EXECUTION_PHASE_DURATION_MS(
+    metricName = "dsr_deletion_execution_phase_duration_ms",
+    metricDescription = "Distribution of DSR / GDPR deletion execution phase duration in milliseconds by phase and status.",
+  ),
+  DSR_DELETION_HEARTBEAT(
+    metricName = "dsr_deletion_heartbeat",
+    metricDescription = "Count of DSR / GDPR deletion worker heartbeat attempts by status.",
+  ),
+  DSR_DELETION_TIMEOUT_SWEEP(
+    metricName = "dsr_deletion_timeout_sweep",
+    metricDescription = "Count of DSR / GDPR deletion timeout recovery sweeps by status.",
+  ),
+  DSR_DELETION_TIMEOUT_RECOVERED(
+    metricName = "dsr_deletion_timeout_recovered",
+    metricDescription = "Count of DSR / GDPR deletion requests recovered or terminalized after timing out.",
+  ),
+  ORGANIZATION_ATTRIBUTE_AGE_HOURS(
+    metricName = "organization_attribute_age_hours",
+    metricDescription = "age in hours between now and the timestamp of the most recent organization customer attributes file in GCS",
+  ),
+  ORGANIZATION_ATTRIBUTE_COUNT(
+    metricName = "organization_attribute_count",
+    metricDescription = "number of organizations present in organization customer attributes file from GCS",
   ),
   ;
 

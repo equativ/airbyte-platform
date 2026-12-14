@@ -33,6 +33,7 @@ import CommunityIcon from "./icons/communityIcon.svg?react";
 import ConnectionIcon from "./icons/connectionIcon.svg?react";
 import ContractIcon from "./icons/contractIcon.svg?react";
 import CopyIcon from "./icons/copyIcon.svg?react";
+import CreditCardIcon from "./icons/creditCardIcon.svg?react";
 import CreditsIcon from "./icons/creditsIcon.svg?react";
 import CrossIcon from "./icons/crossIcon.svg?react";
 import CursorIcon from "./icons/cursorIcon.svg?react";
@@ -61,12 +62,15 @@ import FilesIcon from "./icons/filesIcon.svg?react";
 import FlashIcon from "./icons/flashIcon.svg?react";
 import FolderIcon from "./icons/folderIcon.svg?react";
 import FolderOpenIcon from "./icons/folderOpenIcon.svg?react";
+import ForkIcon from "./icons/forkIcon.svg?react";
 import GearIcon from "./icons/gearIcon.svg?react";
 import GithubIcon from "./icons/github.svg?react";
 import GlobeIcon from "./icons/globeIcon.svg?react";
 import GoogleIcon from "./icons/googleIcon.svg?react";
 import GridIcon from "./icons/gridIcon.svg?react";
+import GrowthIcon from "./icons/growthIcon.svg?react";
 import HelpIcon from "./icons/helpIcon.svg?react";
+import HourglassIcon from "./icons/hourglassIcon.svg?react";
 import HouseIcon from "./icons/houseIcon.svg?react";
 import IdCardIcon from "./icons/idCardIcon.svg?react";
 import ImportIcon from "./icons/importIcon.svg?react";
@@ -83,6 +87,7 @@ import LoadingIcon from "./icons/loadingIcon.svg?react";
 import LocationIcon from "./icons/locationIcon.svg?react";
 import LockIcon from "./icons/lockIcon.svg?react";
 import MappingIcon from "./icons/mappingIcon.svg?react";
+import McpIcon from "./icons/mcpIcon.svg?react";
 import MenuIcon from "./icons/menuIcon.svg?react";
 import MetricSuccessHighIcon from "./icons/metricSuccessHighIcon.svg?react";
 import MetricSuccessLowIcon from "./icons/metricSuccessLowIcon.svg?react";
@@ -113,6 +118,7 @@ import PulseIcon from "./icons/pulseIcon.svg?react";
 import QuestionIcon from "./icons/questionIcon.svg?react";
 import RecipesIcon from "./icons/recipesIcon.svg?react";
 import ResetIcon from "./icons/resetIcon.svg?react";
+import RobotIcon from "./icons/robot.svg?react";
 import RocketIcon from "./icons/rocketIcon.svg?react";
 import RotateIcon from "./icons/rotateIcon.svg?react";
 import SchemaIcon from "./icons/schemaIcon.svg?react";
@@ -131,12 +137,14 @@ import StatusCancelledIcon from "./icons/statusCancelledIcon.svg?react";
 import StatusErrorIcon from "./icons/statusErrorIcon.svg?react";
 import StatusInactiveIcon from "./icons/statusInactiveIcon.svg?react";
 import StatusInProgressIcon from "./icons/statusInProgressIcon.svg?react";
+import StatusQueuedConnectionIcon from "./icons/statusQueuedConnectionIcon.svg?react";
 import StatusQueuedIcon from "./icons/statusQueuedIcon.svg?react";
 import StatusSleepIcon from "./icons/statusSleepIcon.svg?react";
 import StatusSuccessIcon from "./icons/statusSuccessIcon.svg?react";
 import StatusWarningIcon from "./icons/statusWarningIcon.svg?react";
 import StopFilledIcon from "./icons/stopFilledIcon.svg?react";
 import StopOutlineIcon from "./icons/stopOutlineIcon.svg?react";
+import StoreIcon from "./icons/storeIcon.svg?react";
 import SuccessFilledIcon from "./icons/successFilledIcon.svg?react";
 import SuccessOutlineIcon from "./icons/successOutlineIcon.svg?react";
 import SuitcaseIcon from "./icons/suitcaseIcon.svg?react";
@@ -203,6 +211,7 @@ export const Icons: Record<IconType, React.FC<React.SVGProps<SVGSVGElement>>> = 
   contract: ContractIcon,
   collapseAll: CollapseAllIcon,
   copy: CopyIcon,
+  creditCard: CreditCardIcon,
   credits: CreditsIcon,
   cross: CrossIcon,
   cursor: CursorIcon,
@@ -231,12 +240,15 @@ export const Icons: Record<IconType, React.FC<React.SVGProps<SVGSVGElement>>> = 
   flash: FlashIcon,
   folder: FolderIcon,
   folderOpen: FolderOpenIcon,
+  fork: ForkIcon,
   gear: GearIcon,
   github: GithubIcon,
   globe: GlobeIcon,
   google: GoogleIcon,
   grid: GridIcon,
+  growth: GrowthIcon,
   help: HelpIcon,
+  hourglass: HourglassIcon,
   house: HouseIcon,
   idCard: IdCardIcon,
   import: ImportIcon,
@@ -253,6 +265,7 @@ export const Icons: Record<IconType, React.FC<React.SVGProps<SVGSVGElement>>> = 
   location: LocationIcon,
   lock: LockIcon,
   mapping: MappingIcon,
+  mcp: McpIcon,
   menu: MenuIcon,
   metricSuccessHigh: MetricSuccessHighIcon,
   metricSuccessLow: MetricSuccessLowIcon,
@@ -283,6 +296,7 @@ export const Icons: Record<IconType, React.FC<React.SVGProps<SVGSVGElement>>> = 
   question: QuestionIcon,
   recipes: RecipesIcon,
   reset: ResetIcon,
+  robot: RobotIcon,
   rocket: RocketIcon,
   rotate: RotateIcon,
   schema: SchemaIcon,
@@ -302,11 +316,13 @@ export const Icons: Record<IconType, React.FC<React.SVGProps<SVGSVGElement>>> = 
   statusInactive: StatusInactiveIcon,
   statusInProgress: StatusInProgressIcon,
   statusQueued: StatusQueuedIcon,
+  statusQueuedConnection: StatusQueuedConnectionIcon,
   statusSleep: StatusSleepIcon,
   statusSuccess: StatusSuccessIcon,
   statusWarning: StatusWarningIcon,
   stopFilled: StopFilledIcon,
   stopOutline: StopOutlineIcon,
+  store: StoreIcon,
   successFilled: SuccessFilledIcon,
   successOutline: SuccessOutlineIcon,
   suitcase: SuitcaseIcon,

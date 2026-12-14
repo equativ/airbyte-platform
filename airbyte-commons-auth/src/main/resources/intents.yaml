@@ -9,6 +9,8 @@ intents:
       - ORGANIZATION_ADMIN
       - WORKSPACE_READER
       - WORKSPACE_RUNNER
+      - WORKSPACE_SOURCE_EDITOR
+      - WORKSPACE_DESTINATION_EDITOR
       - WORKSPACE_EDITOR
       - WORKSPACE_ADMIN
       - ADMIN
@@ -18,6 +20,8 @@ intents:
     roles:
       - ORGANIZATION_EDITOR
       - ORGANIZATION_ADMIN
+      - WORKSPACE_SOURCE_EDITOR
+      - WORKSPACE_DESTINATION_EDITOR
       - WORKSPACE_EDITOR
       - WORKSPACE_ADMIN
       - ADMIN
@@ -27,6 +31,30 @@ intents:
     roles:
       - ORGANIZATION_EDITOR
       - ORGANIZATION_ADMIN
+      # Coarse "can edit some connector" check, kept for call sites shared between sources and
+      # destinations. Use CreateOrEditSource / CreateOrEditDestination where the actor type is known.
+      - WORKSPACE_SOURCE_EDITOR
+      - WORKSPACE_DESTINATION_EDITOR
+      - WORKSPACE_EDITOR
+      - WORKSPACE_ADMIN
+      - ADMIN
+  CreateOrEditSource:
+    name: Create or edit source
+    description: Create a source connector, or change the settings of an existing source
+    roles:
+      - ORGANIZATION_EDITOR
+      - ORGANIZATION_ADMIN
+      - WORKSPACE_SOURCE_EDITOR
+      - WORKSPACE_EDITOR
+      - WORKSPACE_ADMIN
+      - ADMIN
+  CreateOrEditDestination:
+    name: Create or edit destination
+    description: Create a destination connector, or change the settings of an existing destination
+    roles:
+      - ORGANIZATION_EDITOR
+      - ORGANIZATION_ADMIN
+      - WORKSPACE_DESTINATION_EDITOR
       - WORKSPACE_EDITOR
       - WORKSPACE_ADMIN
       - ADMIN
@@ -36,6 +64,10 @@ intents:
     roles:
       - ORGANIZATION_EDITOR
       - ORGANIZATION_ADMIN
+      # WORKSPACE_SOURCE_EDITOR only. This single intent covers custom source *and* destination
+      # definition uploads, so it also lets a source editor upload a custom destination definition —
+      # it still cannot create a destination instance. Splitting the intent is a follow-up.
+      - WORKSPACE_SOURCE_EDITOR
       - WORKSPACE_EDITOR
       - WORKSPACE_ADMIN
       - ADMIN
@@ -43,6 +75,15 @@ intents:
     name: Update or delete custom docker connector
     description: Update or delete a custom docker connector in the workspace
     roles:
+      - ORGANIZATION_ADMIN
+      - ADMIN
+  ViewOrganizationSettings:
+    name: View organization settings
+    description: Ability to see the settings of an organization
+    roles:
+      - ORGANIZATION_READER
+      - ORGANIZATION_RUNNER
+      - ORGANIZATION_EDITOR
       - ORGANIZATION_ADMIN
       - ADMIN
   ViewOrganizationTrialStatus:
@@ -66,9 +107,9 @@ intents:
     roles:
       - ORGANIZATION_ADMIN
       - ADMIN
-  ViewOrganizationBilling:
-    name: View organization billing
-    description: View billing information for the organization
+  ViewOrganizationDetails:
+    name: View organization details
+    description: View detailed information about the organization
     roles:
       - ORGANIZATION_MEMBER
       - ORGANIZATION_READER
@@ -83,6 +124,12 @@ intents:
     # POST request bodies, thus our authentication logic might not find the organizationId in the request.
     roles:
       - ADMIN
+  ManageDomainVerification:
+    name: Manage domain verification
+    description: Manage domain verification request for an organization
+    roles:
+      - ORGANIZATION_ADMIN
+      - ADMIN
 
   RunAndCancelConnectionSyncAndRefresh:
     name: Run and cancel connection sync and refresh
@@ -92,6 +139,8 @@ intents:
       - ORGANIZATION_EDITOR
       - ORGANIZATION_ADMIN
       - WORKSPACE_RUNNER
+      - WORKSPACE_SOURCE_EDITOR
+      - WORKSPACE_DESTINATION_EDITOR
       - WORKSPACE_EDITOR
       - WORKSPACE_ADMIN
       - ADMIN
@@ -102,35 +151,14 @@ intents:
     roles:
       - ADMIN
 
-  ViewConfigTemplates:
-    name: View config templates
-    description: Allow user to get and list config templates
-    roles:
-      - EMBEDDED_END_USER
-      - WORKSPACE_READER
-      - WORKSPACE_RUNNER
-      - WORKSPACE_EDITOR
-      - WORKSPACE_ADMIN
-      - ORGANIZATION_READER
-      - ORGANIZATION_RUNNER
-      - ORGANIZATION_EDITOR
-      - ORGANIZATION_ADMIN
-      - ADMIN
-
-  ViewAndEditPartialConfigs:
-    name: View and edit partial configs
-    description: Allow user to view and edit partial configs
-    roles:
-      - EMBEDDED_END_USER
-      - ORGANIZATION_EDITOR
-      - ORGANIZATION_ADMIN
-      - ADMIN
-
   RunOAuthFlow:
     name: Run the OAuth flow
     description: Allow user to run OAuth flow
     roles:
       - EMBEDDED_END_USER
+      # WORKSPACE_SOURCE_EDITOR only: this intent is applied class-level on SourceOauthApiController.
+      # Destination OAuth is guarded by @Secured on DestinationOauthApiController instead.
+      - WORKSPACE_SOURCE_EDITOR
       - WORKSPACE_EDITOR
       - WORKSPACE_ADMIN
       - ORGANIZATION_EDITOR
@@ -164,6 +192,13 @@ intents:
     roles:
       - ORGANIZATION_ADMIN
       - ADMIN
+  UpdateOrganizationOnboardingStatus:
+    name: Update organization onboarding status
+    description: Move an organization through the Cloud onboarding flow
+    roles:
+      - ORGANIZATION_EDITOR
+      - ORGANIZATION_ADMIN
+      - ADMIN
   ViewWorkspaceSettings:
     name: View workspace settings
     description: View settings for a workspace
@@ -174,6 +209,8 @@ intents:
       - ORGANIZATION_READER
       - WORKSPACE_ADMIN
       - WORKSPACE_EDITOR
+      - WORKSPACE_SOURCE_EDITOR
+      - WORKSPACE_DESTINATION_EDITOR
       - WORKSPACE_RUNNER
       - WORKSPACE_READER
   CreateOrEditConnectorBuilder:
@@ -182,6 +219,27 @@ intents:
     roles:
       - ORGANIZATION_EDITOR
       - ORGANIZATION_ADMIN
+      # WORKSPACE_SOURCE_EDITOR only — connector builder projects produce sources.
+      - WORKSPACE_SOURCE_EDITOR
       - WORKSPACE_EDITOR
+      - WORKSPACE_ADMIN
+      - ADMIN
+  ManageDataplanes:
+    name: Manage dataplanes
+    description: Create, edit, list, and delete dataplanes
+    roles:
+      - ORGANIZATION_ADMIN
+      - ADMIN
+  ManageDataplaneGroups:
+    name: Manage dataplane groups
+    description: Create, edit, list, and delete dataplane groups
+    roles:
+      - ORGANIZATION_ADMIN
+      - ADMIN
+  ManageConnectionOnDemandCapacity:
+    name: Manage connection on-demand capacity
+    description: Enable or disable on-demand capacity for a connection
+    roles:
+      - ORGANIZATION_ADMIN
       - WORKSPACE_ADMIN
       - ADMIN

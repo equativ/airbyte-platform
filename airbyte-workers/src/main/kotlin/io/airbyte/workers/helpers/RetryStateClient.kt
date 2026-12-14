@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.helpers
@@ -24,10 +24,9 @@ import io.airbyte.featureflag.SuccessivePartialFailureLimit
 import io.airbyte.featureflag.TotalCompleteFailureLimit
 import io.airbyte.featureflag.TotalPartialFailureLimit
 import io.airbyte.featureflag.Workspace
-import io.micronaut.context.annotation.Value
+import io.airbyte.workers.runtime.AirbyteWorkerRetryConfig
 import io.micronaut.http.HttpStatus
 import jakarta.inject.Singleton
-import org.openapitools.client.infrastructure.ApiResponse
 import org.openapitools.client.infrastructure.ClientException
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -43,13 +42,7 @@ import java.util.UUID
 class RetryStateClient(
   val airbyteApiClient: AirbyteApiClient,
   val featureFlagClient: FeatureFlagClient,
-  @param:Value("\${airbyte.retries.complete-failures.max-successive}") val successiveCompleteFailureLimit: Int,
-  @param:Value("\${airbyte.retries.complete-failures.max-total}") val totalCompleteFailureLimit: Int,
-  @param:Value("\${airbyte.retries.partial-failures.max-successive}") val successivePartialFailureLimit: Int,
-  @param:Value("\${airbyte.retries.partial-failures.max-total}") val totalPartialFailureLimit: Int,
-  @param:Value("\${airbyte.retries.complete-failures.backoff.min-interval-s}") val minInterval: Int,
-  @param:Value("\${airbyte.retries.complete-failures.backoff.max-interval-s}") val maxInterval: Int,
-  @param:Value("\${airbyte.retries.complete-failures.backoff.base}") val backoffBase: Int,
+  val airbyteWorkerRetryConfig: AirbyteWorkerRetryConfig,
 ) {
   /**
    * Returns a RetryManager hydrated from persistence or a fresh RetryManager if there's no persisted
@@ -61,7 +54,6 @@ class RetryStateClient(
    * @throws RetryableException — Delegates to Temporal to retry for now (retryWithJitter swallowing
    * 404's is problematic).
    */
-  @Throws(RetryableException::class)
   fun hydrateRetryState(
     jobId: Long?,
     workspaceId: UUID,
@@ -130,10 +122,10 @@ class RetryStateClient(
     return RetryManager(
       buildBackOffPolicy(ffContext),
       null,
-      initializedOrElse(ffSuccessiveCompleteFailureLimit, successiveCompleteFailureLimit),
-      initializedOrElse(ffSuccessivePartialFailureLimit, successivePartialFailureLimit),
-      initializedOrElse(ffTotalCompleteFailureLimit, totalCompleteFailureLimit),
-      initializedOrElse(ffTotalPartialFailureLimit, totalPartialFailureLimit),
+      initializedOrElse(ffSuccessiveCompleteFailureLimit, airbyteWorkerRetryConfig.completeFailures.maxSuccessive),
+      initializedOrElse(ffSuccessivePartialFailureLimit, airbyteWorkerRetryConfig.partialFailures.maxSuccessive),
+      initializedOrElse(ffTotalCompleteFailureLimit, airbyteWorkerRetryConfig.completeFailures.maxTotal),
+      initializedOrElse(ffTotalPartialFailureLimit, airbyteWorkerRetryConfig.partialFailures.maxTotal),
     )
   }
 
@@ -143,9 +135,9 @@ class RetryStateClient(
     val ffBase = featureFlagClient.intVariation(CompleteFailureBackoffBase, ffContext)
 
     return BackoffPolicy(
-      Duration.ofSeconds(initializedOrElse(ffMin, minInterval).toLong()),
-      Duration.ofSeconds(initializedOrElse(ffMax, maxInterval).toLong()),
-      initializedOrElse(ffBase, backoffBase).toLong(),
+      Duration.ofSeconds(initializedOrElse(ffMin, airbyteWorkerRetryConfig.completeFailures.backoff.minIntervalS).toLong()),
+      Duration.ofSeconds(initializedOrElse(ffMax, airbyteWorkerRetryConfig.completeFailures.backoff.maxIntervalS).toLong()),
+      initializedOrElse(ffBase, airbyteWorkerRetryConfig.completeFailures.backoff.base).toLong(),
     )
   }
 
@@ -157,7 +149,6 @@ class RetryStateClient(
     b: Int,
   ): Int = if (a == -1) b else a
 
-  @Throws(RetryableException::class)
   private fun fetchRetryState(jobId: Long): RetryStateRead? {
     val req = JobIdRequestBody(jobId)
 
@@ -179,14 +170,12 @@ class RetryStateClient(
    * @param jobId — the job in question.
    * @param connectionId — the connection in question.
    * @param manager — the RetryManager we want to persist.
-   * @return true if successful, otherwise false.
    */
-  @Throws(IOException::class)
   fun persistRetryState(
     jobId: Long,
     connectionId: UUID,
     manager: RetryManager,
-  ): Boolean {
+  ) {
     val req =
       JobRetryStateRequestBody(
         connectionId,
@@ -198,10 +187,7 @@ class RetryStateClient(
         null,
       )
 
-    val result: ApiResponse<Unit?> = airbyteApiClient.jobRetryStatesApi.createOrUpdateWithHttpInfo(req)
-
-    // retryWithJitter returns null if unsuccessful
-    return result != null
+    airbyteApiClient.jobRetryStatesApi.createOrUpdateWithHttpInfo(req)
   }
 
   companion object {

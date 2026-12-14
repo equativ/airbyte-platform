@@ -1,12 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ConnectionStream
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.RefreshMode
+import io.airbyte.api.server.generated.models.ConnectionStream
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.RefreshMode
 import io.airbyte.commons.server.converters.JobConverter
 import io.airbyte.commons.server.handlers.helpers.ConnectionTimelineEventHelper
 import io.airbyte.commons.server.scheduler.EventRunner
@@ -41,11 +41,11 @@ class StreamRefreshesHandler(
     connectionId: UUID,
     refreshMode: RefreshMode,
     streams: List<ConnectionStream>,
-  ): io.airbyte.api.model.generated.JobRead? {
+  ): io.airbyte.api.server.generated.models.JobRead? {
     val destinationId = connectionService.getStandardSync(connectionId).destinationId
     val destinationDefinitionVersion =
       actorDefinitionVersionHandler.getActorDefinitionVersionForDestinationId(
-        DestinationIdRequestBody().destinationId(destinationId),
+        DestinationIdRequestBody(destinationId = destinationId),
       )
     val shouldRunRefresh = destinationDefinitionVersion.supportsRefreshes
 
@@ -64,7 +64,7 @@ class StreamRefreshesHandler(
 
     // Store connection timeline event (start a refresh).
     val manualSyncResult = eventRunner.startNewManualSync(connectionId)
-    val job = manualSyncResult?.jobId?.let { jobPersistence.getJob(it) }
+    val job = manualSyncResult.jobId?.let { jobPersistence.getJob(it) }
     job?.let {
       val userId = connectionTimelineEventHelper.currentUserIdIfExist
       val refreshStartedEvent =
@@ -77,10 +77,10 @@ class StreamRefreshesHandler(
               refreshStream.streamDescriptor
             },
         )
-      connectionTimelineEventService.writeEvent(connectionId, refreshStartedEvent, userId)
+      connectionTimelineEventService.writeEvent(connectionId, refreshStartedEvent, userId, it.id)
     }
 
-    return if (job == null) null else JobConverter.getJobRead(job)
+    return job?.let { JobConverter.getJobRead(it) }
   }
 
   fun getRefreshesForConnection(connectionId: UUID): List<StreamRefresh> = streamRefreshesRepository.findByConnectionId(connectionId)

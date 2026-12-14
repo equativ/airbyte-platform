@@ -1,15 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.controllers
 
-import io.airbyte.commons.auth.roles.AuthRoleConstants
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
 import io.airbyte.commons.entitlements.Entitlement
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
-import io.airbyte.commons.server.authorization.RoleResolver
 import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
-import io.airbyte.commons.server.support.AuthenticationId
 import io.airbyte.commons.server.support.CurrentUserService
 import io.airbyte.domain.models.OrganizationId
 import io.airbyte.publicApi.server.generated.apis.PublicOrganizationsApi
@@ -17,10 +16,13 @@ import io.airbyte.publicApi.server.generated.models.ActorTypeEnum
 import io.airbyte.publicApi.server.generated.models.OrganizationOAuthCredentialsRequest
 import io.airbyte.server.apis.publicapi.apiTracking.TrackingHelper
 import io.airbyte.server.apis.publicapi.constants.API_PATH
+import io.airbyte.server.apis.publicapi.constants.DELETE
 import io.airbyte.server.apis.publicapi.constants.GET
 import io.airbyte.server.apis.publicapi.constants.ORGANIZATIONS_PATH
 import io.airbyte.server.apis.publicapi.constants.PUT
 import io.airbyte.server.apis.publicapi.services.OrganizationService
+import io.airbyte.server.auth.PublicCurrentUserRule
+import io.airbyte.server.auth.PublicOrganizationAdminRule
 import io.micronaut.http.annotation.Controller
 import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.security.annotation.Secured
@@ -35,19 +37,16 @@ open class OrganizationsController(
   private val trackingHelper: TrackingHelper,
   private val currentUserService: CurrentUserService,
   private val licenseEntitlementChecker: LicenseEntitlementChecker,
-  private val roleResolver: RoleResolver,
 ) : PublicOrganizationsApi {
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicOrganizationAdminRule::class,
+  )
   override fun createOrUpdateOrganizationOAuthCredentials(
     organizationId: String,
     organizationOAuthCredentialsRequest: OrganizationOAuthCredentialsRequest,
   ): Response {
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.ORGANIZATION_ID, organizationId)
-      .requireRole(AuthRoleConstants.ORGANIZATION_ADMIN)
-
     trackingHelper.callWithTracker(
       {
         licenseEntitlementChecker.ensureEntitled(
@@ -57,8 +56,8 @@ open class OrganizationsController(
 
         val actorType =
           when (organizationOAuthCredentialsRequest.actorType) {
-            ActorTypeEnum.SOURCE -> io.airbyte.api.model.generated.ActorTypeEnum.SOURCE
-            ActorTypeEnum.DESTINATION -> io.airbyte.api.model.generated.ActorTypeEnum.DESTINATION
+            ActorTypeEnum.SOURCE -> io.airbyte.api.server.generated.models.ActorTypeEnum.SOURCE
+            ActorTypeEnum.DESTINATION -> io.airbyte.api.server.generated.models.ActorTypeEnum.DESTINATION
           }
 
         organizationService.setOrganizationOverrideOauthParams(
@@ -78,6 +77,49 @@ open class OrganizationsController(
   }
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicOrganizationAdminRule::class,
+  )
+  override fun deleteOrganizationOAuthCredentials(
+    organizationId: String,
+    actorType: ActorTypeEnum,
+    name: String,
+  ): Response {
+    trackingHelper.callWithTracker(
+      {
+        licenseEntitlementChecker.ensureEntitled(
+          UUID.fromString(organizationId),
+          Entitlement.CONFIG_TEMPLATE_ENDPOINTS,
+        )
+
+        val internalActorType =
+          when (actorType) {
+            ActorTypeEnum.SOURCE -> io.airbyte.api.server.generated.models.ActorTypeEnum.SOURCE
+            ActorTypeEnum.DESTINATION -> io.airbyte.api.server.generated.models.ActorTypeEnum.DESTINATION
+          }
+
+        organizationService.deleteOrganizationOverrideOauthParams(
+          OrganizationId(UUID.fromString(organizationId)),
+          name,
+          internalActorType,
+        )
+      },
+      ORGANIZATIONS_PATH,
+      DELETE,
+      currentUserService.getCurrentUser().userId,
+    )
+
+    return Response
+      .status(Response.Status.NO_CONTENT.statusCode)
+      .build()
+  }
+
+  @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicCurrentUserRule::class,
+  )
   override fun publicListOrganizationsForUser(): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
     val organizationsResponse =

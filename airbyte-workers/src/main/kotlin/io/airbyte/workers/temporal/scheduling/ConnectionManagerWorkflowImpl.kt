@@ -1,15 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling
 
-import datadog.trace.api.Trace
+import io.airbyte.api.client.model.generated.ConnectionScheduleType
 import io.airbyte.commons.temporal.TemporalJobType
 import io.airbyte.commons.temporal.TemporalTaskQueueUtils.getTaskQueue
 import io.airbyte.commons.temporal.TemporalWorkflowUtils.buildStartWorkflowInput
 import io.airbyte.commons.temporal.annotations.TemporalActivityStub
-import io.airbyte.commons.temporal.exception.RetryableException
 import io.airbyte.commons.temporal.scheduling.CheckCommandApiInput
 import io.airbyte.commons.temporal.scheduling.ConnectionManagerWorkflow
 import io.airbyte.commons.temporal.scheduling.ConnectionManagerWorkflow.JobInformation
@@ -29,11 +28,11 @@ import io.airbyte.config.FailureReason
 import io.airbyte.config.JobStatus
 import io.airbyte.config.StandardSyncOutput
 import io.airbyte.config.StandardSyncSummary
+import io.airbyte.featureflag.EnforceDataWorkerCapacity
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.metrics.lib.ApmTraceConstants.Tags.ATTEMPT_NUMBER_KEY
 import io.airbyte.metrics.lib.ApmTraceConstants.Tags.CONNECTION_ID_KEY
-import io.airbyte.metrics.lib.ApmTraceConstants.WORKFLOW_TRACE_OPERATION_NAME
 import io.airbyte.metrics.lib.ApmTraceUtils
 import io.airbyte.metrics.lib.ApmTraceUtils.addExceptionToTrace
 import io.airbyte.metrics.lib.MetricTags
@@ -50,9 +49,13 @@ import io.airbyte.workers.temporal.scheduling.activities.AppendToAttemptLogActiv
 import io.airbyte.workers.temporal.scheduling.activities.AppendToAttemptLogActivity.LogOutput
 import io.airbyte.workers.temporal.scheduling.activities.AutoDisableConnectionActivity
 import io.airbyte.workers.temporal.scheduling.activities.AutoDisableConnectionActivity.AutoDisableConnectionActivityInput
+import io.airbyte.workers.temporal.scheduling.activities.CapacityCheckActivity
+import io.airbyte.workers.temporal.scheduling.activities.CapacityCheckActivity.CapacityCheckInput
+import io.airbyte.workers.temporal.scheduling.activities.CapacityCheckActivity.CapacityCheckOutput
 import io.airbyte.workers.temporal.scheduling.activities.CheckRunProgressActivity
 import io.airbyte.workers.temporal.scheduling.activities.ConfigFetchActivity
 import io.airbyte.workers.temporal.scheduling.activities.ConfigFetchActivity.ScheduleRetrieverInput
+import io.airbyte.workers.temporal.scheduling.activities.ConfigFetchActivity.ScheduleRetrieverOutput
 import io.airbyte.workers.temporal.scheduling.activities.FeatureFlagFetchActivity
 import io.airbyte.workers.temporal.scheduling.activities.FeatureFlagFetchActivity.FeatureFlagFetchInput
 import io.airbyte.workers.temporal.scheduling.activities.FeatureFlagFetchActivity.FeatureFlagFetchOutput
@@ -60,6 +63,7 @@ import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpd
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.AttemptCreationInput
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.AttemptNumberCreationOutput
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.AttemptNumberFailureInput
+import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.CancelJobInput
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.EnsureCleanJobStateInput
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.JobCancelledInputWithAttemptNumber
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.JobCheckFailureInput
@@ -67,6 +71,7 @@ import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpd
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.JobFailureInput
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.JobSuccessInputWithAttemptNumber
 import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.ReportJobStartInput
+import io.airbyte.workers.temporal.scheduling.activities.JobCreationAndStatusUpdateActivity.SetJobQueuedInput
 import io.airbyte.workers.temporal.scheduling.activities.RecordMetricActivity
 import io.airbyte.workers.temporal.scheduling.activities.RecordMetricActivity.FailureCause
 import io.airbyte.workers.temporal.scheduling.activities.RecordMetricActivity.RecordMetricInput
@@ -78,8 +83,10 @@ import io.airbyte.workers.temporal.scheduling.activities.RetryStatePersistenceAc
 import io.airbyte.workers.temporal.scheduling.activities.StreamResetActivity
 import io.airbyte.workers.temporal.scheduling.activities.StreamResetActivity.DeleteStreamResetRecordsForJobInput
 import io.airbyte.workers.temporal.scheduling.activities.WorkflowConfigActivity
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import io.temporal.api.enums.v1.ParentClosePolicy
 import io.temporal.failure.ActivityFailure
+import io.temporal.failure.ApplicationFailure
 import io.temporal.failure.CanceledFailure
 import io.temporal.failure.ChildWorkflowFailure
 import io.temporal.workflow.Async
@@ -90,7 +97,6 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.lang.invoke.MethodHandles
 import java.time.Duration
-import java.util.Map
 import java.util.Objects
 import java.util.Optional
 import java.util.UUID
@@ -135,6 +141,9 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
   @TemporalActivityStub(activityOptionsBeanName = "shortActivityOptions")
   private val appendToAttemptLogActivity: AppendToAttemptLogActivity? = null
 
+  @TemporalActivityStub(activityOptionsBeanName = "shortActivityOptions")
+  private val capacityCheckActivity: CapacityCheckActivity? = null
+
   private var cancellableSyncWorkflow: CancellationScope? = null
 
   private var connectionId: UUID? = null
@@ -145,41 +154,47 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
   private var connectionContext: ConnectionContext? = null
 
-  @Trace(operationName = WORKFLOW_TRACE_OPERATION_NAME)
-  @Throws(RetryableException::class)
+  private var capacityQueueMetricAttributes: Array<MetricAttribute>? = null
+
+  private var capacityQueueStartTimeMillis: Long? = null
+
+  private var capacityQueueMetricsEnabled: Boolean = false
+
+  @Suppress("UNUSED")
+  @WithSpan
   override fun run(connectionUpdaterInput: ConnectionUpdaterInput) {
     try {
-      if (isTombstone(connectionUpdaterInput.connectionId)) {
+      if (connectionUpdaterInput.connectionId == null || isTombstone(connectionUpdaterInput.connectionId)) {
         return
       }
 
-            /*
-             * Hydrate the connection context (workspace, org, source, dest, etc. ids) as soon as possible.
-             */
+      /*
+       * Hydrate the connection context (workspace, org, source, dest, etc. ids) as soon as possible.
+       */
       val hydratedContext =
         runMandatoryActivityWithOutput(
-          Function { input: GetConnectionContextInput? -> configFetchActivity?.getConnectionContext(input!!) },
+          { input: GetConnectionContextInput? -> configFetchActivity?.getConnectionContext(input!!) },
           GetConnectionContextInput(connectionUpdaterInput.connectionId!!),
         )!!
       setConnectionContext(hydratedContext.connectionContext)
 
-            /*
-             * Sleep and periodically check in a loop until we're no longer load shed.
-             */
+      /*
+       * Sleep and periodically check in a loop until we're no longer load shed.
+       */
       backoffIfLoadShedEnabled(hydratedContext.connectionContext)
 
-            /*
-             * Always ensure that the connection ID is set from the input before performing any additional work.
-             * Failure to set the connection ID before performing any work in this workflow could result in
-             * additional failures when attempting to handle a failed workflow AND/OR the inability to identify
-             * impacted connections when errors do occur.
-             */
+      /*
+       * Always ensure that the connection ID is set from the input before performing any additional work.
+       * Failure to set the connection ID before performing any work in this workflow could result in
+       * additional failures when attempting to handle a failed workflow AND/OR the inability to identify
+       * impacted connections when errors do occur.
+       */
       setConnectionId(connectionUpdaterInput)
 
       // Copy over data from the input to workflowState early to minimize gaps with signals
       initializeWorkflowStateFromInput(connectionUpdaterInput)
 
-      // Fetch workflow delay first so that it is set if any subsequent activities fail and need to be
+      // Fetch workflow delay first so that it is set if any following activities fail and need to be
       // re-attempted.
       workflowDelay = this.workflowRestartDelaySeconds
 
@@ -196,7 +211,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         cancellableSyncWorkflow = generateSyncWorkflowRunnable(connectionUpdaterInput)
         cancellableSyncWorkflow!!.run()
       } catch (cf: CanceledFailure) {
-        // When a scope is cancelled temporal will throw a CanceledFailure as you can see here:
+        // When a scope is canceled, temporal will throw a CanceledFailure as you can see here:
         // https://github.com/temporalio/sdk-java/blob/master/temporal-sdk/src/main/java/io/temporal/workflow/CancellationScope.java#L72
         // The naming is very misleading, it is not a failure but the expected behavior...
         recordMetric(
@@ -223,7 +238,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         return
       }
 
-      // this means that the current workflow is being cancelled so that a reset can be run instead.
+      // this means that the current workflow is being canceled so that a reset can be run instead.
       if (workflowState.isCancelledForReset) {
         reportCancelledAndContinueWith(true, connectionUpdaterInput)
       }
@@ -281,18 +296,18 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         // setup retry manager before scheduling to resolve schedule with backoff
         retryManager = hydrateRetryManager()
         if (retryManager != null) {
-          runAppendToAttemptLogActivity(String.format("Retry State: %s", retryManager), AppendToAttemptLogActivity.LogLevel.INFO)
+          runAppendToAttemptLogActivity("Retry State: $retryManager", AppendToAttemptLogActivity.LogLevel.INFO)
         }
 
         val timeTilScheduledRun = getTimeTilScheduledRun(connectionUpdaterInput.connectionId)
 
-        val timeToWait: Duration?
-        if (connectionUpdaterInput.fromFailure) {
-          // note this can fail the job if the backoff is longer than scheduled time to wait
-          timeToWait = resolveBackoff()
-        } else {
-          timeToWait = timeTilScheduledRun
-        }
+        val timeToWait =
+          if (connectionUpdaterInput.fromFailure) {
+            // note this can fail the job if the backoff is longer than the scheduled time to wait
+            resolveBackoff()
+          } else {
+            timeTilScheduledRun
+          }
 
         if (!timeToWait!!.isZero) {
           Workflow.await(timeToWait) { this.shouldInterruptWaiting() }
@@ -317,11 +332,54 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         // re-hydrate retry manager on run-start because FFs may have changed
         retryManager = hydrateRetryManager()
 
-        // This var is unused since not feature flags are currently required in this workflow
-        // We keep the activity around to get any feature flags that might be needed in the future
-        val featureFlags = getFeatureFlags(connectionUpdaterInput.connectionId)
+        // This var is unused since no feature flags are currently required in this workflow.
+        // Fetch workflow-scoped feature flags up front so activities do not need to resolve them.
+        val featureFlags = getFeatureFlags(connectionUpdaterInput.connectionId, connectionContext?.organizationId)
 
+        // Create the job first before checking capacity, so we have a job to cancel if needed
         workflowInternalState.jobId = getOrCreateJobId(connectionUpdaterInput)
+
+        // Check Data Worker capacity after job creation but before attempt creation.
+        // If capacity is unavailable, the job transitions from PENDING to QUEUED while the workflow polls.
+        // Once capacity is available, attempt creation moves the job to RUNNING.
+        // If the wait exceeds the next scheduled run, or 8 hours for MANUAL connections,
+        // this throws CapacityWaitExceededException so the queued job can be cancelled and continued as new.
+        try {
+          waitForCapacityIfNeeded(connectionUpdaterInput, featureFlags)
+        } catch (e: CapacityWaitInterruptedException) {
+          log.info(
+            "Capacity wait interrupted for connection {} due to {}, cancelling queued job",
+            connectionUpdaterInput.connectionId,
+            e.interruptionReason,
+          )
+          cancelJobBeforeAttempt(
+            connectionUpdaterInput,
+            e.interruptionReason.cancellationReason,
+            e.interruptionReason.queueExitReason,
+          )
+          if (e.interruptionReason == CapacityWaitInterruptionReason.UPDATED) {
+            resetNewConnectionInput(connectionUpdaterInput)
+            prepareForNextRunAndContinueAsNew(connectionUpdaterInput)
+          }
+          return@Runnable
+        } catch (e: CapacityWaitExceededException) {
+          log.info("Capacity wait exceeded for connection {}, cancelling queued job and continuing", connectionUpdaterInput.connectionId)
+          // Cancel the job that was waiting for capacity
+          cancelJobBeforeAttempt(connectionUpdaterInput, e.cancellationReason, e.queueExitReason)
+          // Record metric for queued job being skipped
+          recordMetric(
+            RecordMetricInput(
+              connectionUpdaterInput,
+              Optional.of<FailureCause>(FailureCause.CAPACITY_WAIT_EXCEEDED),
+              OssMetricsRegistry.TEMPORAL_WORKFLOW_FAILURE,
+              null,
+            ),
+          )
+          resetNewConnectionInput(connectionUpdaterInput)
+          prepareForNextRunAndContinueAsNew(connectionUpdaterInput)
+          return@Runnable
+        }
+        // Create the attempt now that we have capacity - this sets the job to RUNNING
         workflowInternalState.attemptNumber = createAttempt(workflowInternalState.jobId!!)
 
         reportJobStarting(connectionUpdaterInput.connectionId)
@@ -365,34 +423,40 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
           // when we cancel a method, we call the cancel method of the cancellation scope. This will throw an
           // exception since we expect it, we just
           // silently ignore it.
-          if (childWorkflowFailure.cause is CanceledFailure) {
-            log.debug("Ignoring canceled failure as it is handled by the cancellation scope.")
-            // do nothing, cancellation handled by cancellationScope
-          } else if (childWorkflowFailure.cause is ActivityFailure) {
-            val af: ActivityFailure = childWorkflowFailure.cause as ActivityFailure
-            // Allows us to classify unhandled failures from the sync workflow.
-            workflowInternalState.failures.add(
-              failureReasonFromWorkflowAndActivity(
-                childWorkflowFailure.workflowType,
-                af.cause!!,
-                workflowInternalState.jobId,
-                workflowInternalState.attemptNumber,
-              ),
-            )
-            addExceptionToTrace(af.cause!!)
-            reportFailure(connectionUpdaterInput, standardSyncOutput, FailureCause.ACTIVITY)
-            prepareForNextRunAndContinueAsNew(connectionUpdaterInput)
-          } else {
-            workflowInternalState.failures.add(
-              FailureHelper.unknownOriginFailure(
-                childWorkflowFailure.cause!!,
-                workflowInternalState.jobId,
-                workflowInternalState.attemptNumber,
-              ),
-            )
-            addExceptionToTrace(childWorkflowFailure.cause!!)
-            reportFailure(connectionUpdaterInput, standardSyncOutput, FailureCause.WORKFLOW)
-            prepareForNextRunAndContinueAsNew(connectionUpdaterInput)
+          when (childWorkflowFailure.cause) {
+            is CanceledFailure -> {
+              log.debug("Ignoring canceled failure as it is handled by the cancellation scope.")
+              // do nothing, cancellation handled by cancellationScope
+            }
+
+            is ActivityFailure -> {
+              val af: ActivityFailure = childWorkflowFailure.cause as ActivityFailure
+              // Allows us to classify unhandled failures from the sync workflow.
+              workflowInternalState.failures.add(
+                failureReasonFromWorkflowAndActivity(
+                  childWorkflowFailure.workflowType,
+                  af.cause!!,
+                  workflowInternalState.jobId,
+                  workflowInternalState.attemptNumber,
+                ),
+              )
+              addExceptionToTrace(af.cause!!)
+              reportFailure(connectionUpdaterInput, standardSyncOutput, FailureCause.ACTIVITY)
+              prepareForNextRunAndContinueAsNew(connectionUpdaterInput)
+            }
+
+            else -> {
+              workflowInternalState.failures.add(
+                FailureHelper.unknownOriginFailure(
+                  childWorkflowFailure.cause!!,
+                  workflowInternalState.jobId,
+                  workflowInternalState.attemptNumber,
+                ),
+              )
+              addExceptionToTrace(childWorkflowFailure.cause!!)
+              reportFailure(connectionUpdaterInput, standardSyncOutput, FailureCause.WORKFLOW)
+              prepareForNextRunAndContinueAsNew(connectionUpdaterInput)
+            }
           }
         }
       },
@@ -429,7 +493,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     connectionUpdaterInput: ConnectionUpdaterInput,
     standardSyncOutput: StandardSyncOutput?,
     failureCause: FailureCause,
-    failureReasonsOverride: MutableSet<FailureReason> = HashSet<FailureReason>(),
+    failureReasonsOverride: MutableSet<FailureReason> = HashSet(),
   ) {
     val failureReasons: MutableSet<FailureReason> =
       if (failureReasonsOverride.isEmpty()) workflowInternalState.failures else failureReasonsOverride
@@ -445,11 +509,11 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
       ),
     )
 
-    // ATTENTION: connectionUpdaterInput.getAttemptNumber() is 1-based (usually)
-    // this differs from workflowInternalState.getAttemptNumber() being 0-based.
+    // ATTENTION: connectionUpdaterInput.attemptNumber is 1-based (usually)
+    // this differs from workflowInternalState.attemptNumber being 0-based.
     // TODO: Don't mix these bases. Bug filed https://github.com/airbytehq/airbyte/issues/27808
     val attemptNumber: Int = connectionUpdaterInput.attemptNumber!!
-    ApmTraceUtils.addTagsToTrace(Map.of<String?, Int?>(ATTEMPT_NUMBER_KEY, attemptNumber))
+    ApmTraceUtils.addTagsToTrace(mapOf(ATTEMPT_NUMBER_KEY to attemptNumber))
 
     // This is outside the retry if/else block because we will pass it to our retry manager regardless
     // of retry state.
@@ -486,7 +550,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         if (failureType == FailureReason.FailureType.CONFIG_ERROR) {
           internalFailureMessage
         } else {
-          "Job failed after too many retries for connection " + connectionId
+          "Job failed after too many retries for connection $connectionId"
         }
       failJob(connectionUpdaterInput, failureReason)
 
@@ -537,7 +601,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     autoDisableConnectionActivityInput.connectionId = connectionId
     val output =
       runMandatoryActivityWithOutput(
-        Function { input: AutoDisableConnectionActivityInput? ->
+        { input: AutoDisableConnectionActivityInput? ->
           autoDisableConnectionActivity?.autoDisableFailingConnection(input!!)
         },
         autoDisableConnectionActivityInput,
@@ -570,7 +634,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
   }
 
   /**
-   * Intended to host all activities that need to run as an end of sync (not attempt) hook.
+   * Intended to host all activities that need to run as an end-of-sync (not attempt) hook.
    */
   private fun runEndOfSyncHooks(status: JobStatus) {
     // TODO we should account for stats delays in case of cancel/failures
@@ -587,7 +651,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
             .build(),
         )
 
-      // Starting the post process workflow asynchronously to avoid blocking the ConnectionManager on post-processing.
+      // Starting the post-process workflow asynchronously to avoid blocking the ConnectionManager on post-processing.
       Async.procedure(postProcessingWorkflow::run, JobPostProcessingInput(jobId = jobId, connectionId = connectionId!!, jobStatus = status))
       // This ensures the child workflow starts, if the parent exits too early, the child workflow may never start
       Workflow.getWorkflowExecution(postProcessingWorkflow).get()
@@ -637,27 +701,18 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
     val jobStateInput =
       JobCheckFailureInput(jobId, attemptId.toInt(), connectionId)
-    val isLastJobOrAttemptFailure =
+
+    // Use separate methods for source and destination checks
+    val shouldRunSourceCheck =
       runMandatoryActivityWithOutput(
-        Function { input: JobCheckFailureInput? ->
-          jobCreationAndStatusUpdateActivity?.isLastJobOrAttemptFailure(input!!)
+        { input: JobCheckFailureInput? ->
+          jobCreationAndStatusUpdateActivity?.shouldRunSourceCheck(input!!)
         },
         jobStateInput,
       )!!
-
-    if (!isLastJobOrAttemptFailure) {
-      log.info("SOURCE CHECK: Skipped, last attempt was not a failure")
-      log.info("DESTINATION CHECK: Skipped, last attempt was not a failure")
-      return checkConnectionResult
-    }
-
-    if (isReset) {
-      // reset jobs don't need to connect to any external source, so check connection is unnecessary
-      log.info("SOURCE CHECK: Skipped, reset job")
-    } else {
+    if (shouldRunSourceCheck) {
       log.info("SOURCE CHECK: Starting")
-      val sourceCheckResponse: ConnectorJobOutput
-      sourceCheckResponse = runCheckWithCommandApiInChildWorkflow(sourceActorId, jobId.toString(), attemptId, ActorType.SOURCE.value())
+      val sourceCheckResponse = runCheckWithCommandApiInChildWorkflow(sourceActorId, jobId.toString(), attemptId, ActorType.SOURCE.value())
 
       if (isOutputFailed(sourceCheckResponse)) {
         checkConnectionResult.setFailureOrigin(FailureReason.FailureOrigin.SOURCE)
@@ -666,24 +721,39 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
       } else {
         log.info("SOURCE CHECK: Successful")
       }
+    } else {
+      log.info("SOURCE CHECK: Skipped")
     }
 
     if (checkConnectionResult.isFailed) {
       log.info("DESTINATION CHECK: Skipped, source check failed")
     } else {
-      val destinationCheckResponse =
-        runCheckWithCommandApiInChildWorkflow(
-          destinationActorId,
-          jobId.toString(),
-          attemptId,
-          ActorType.DESTINATION.value(),
-        )
-      if (isOutputFailed(destinationCheckResponse)) {
-        checkConnectionResult.setFailureOrigin(FailureReason.FailureOrigin.DESTINATION)
-        checkConnectionResult.setFailureOutput(destinationCheckResponse)
-        log.info("DESTINATION CHECK: Failed")
+      val shouldRunDestinationCheck =
+        runMandatoryActivityWithOutput(
+          { input: JobCheckFailureInput? ->
+            jobCreationAndStatusUpdateActivity?.shouldRunDestinationCheck(input!!)
+          },
+          jobStateInput,
+        )!!
+
+      if (shouldRunDestinationCheck) {
+        log.info("DESTINATION CHECK: Starting")
+        val destinationCheckResponse =
+          runCheckWithCommandApiInChildWorkflow(
+            destinationActorId,
+            jobId.toString(),
+            attemptId,
+            ActorType.DESTINATION.value(),
+          )
+        if (isOutputFailed(destinationCheckResponse)) {
+          checkConnectionResult.setFailureOrigin(FailureReason.FailureOrigin.DESTINATION)
+          checkConnectionResult.setFailureOutput(destinationCheckResponse)
+          log.info("DESTINATION CHECK: Failed")
+        } else {
+          log.info("DESTINATION CHECK: Successful")
+        }
       } else {
-        log.info("DESTINATION CHECK: Successful")
+        log.info("DESTINATION CHECK: Skipped")
       }
     }
 
@@ -707,10 +777,15 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     workflowState.isSkipScheduling = true
   }
 
-  @Trace(operationName = WORKFLOW_TRACE_OPERATION_NAME)
+  @WithSpan
   override fun cancelJob() {
     traceConnectionId()
     if (!workflowState.isRunning) {
+      if (isWaitingForCapacity()) {
+        // A queued job already exists; the capacity-wait loop will observe this and cancel that job.
+        workflowState.isCancelled = true
+        return
+      }
       log.info("Can't cancel a non-running sync for connection {}", connectionId)
       return
     }
@@ -719,7 +794,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
   }
 
   // TODO: Delete when the don't delete in temporal is removed
-  @Trace(operationName = WORKFLOW_TRACE_OPERATION_NAME)
+  @WithSpan
   override fun deleteConnection() {
     traceConnectionId()
     workflowState.isDeleted = true
@@ -731,7 +806,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     workflowState.isUpdated = true
   }
 
-  @Trace(operationName = WORKFLOW_TRACE_OPERATION_NAME)
+  @WithSpan
   override fun resetConnection() {
     traceConnectionId()
 
@@ -739,20 +814,24 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     // connection
     if (workflowState.isDoneWaiting) {
       workflowState.isCancelledForReset = true
-      cancelSyncChildWorkflow()
+      if (workflowState.isRunning) {
+        cancelSyncChildWorkflow()
+      }
     } else {
       workflowState.isSkipScheduling = true
     }
   }
 
-  @Trace(operationName = WORKFLOW_TRACE_OPERATION_NAME)
+  @WithSpan
   override fun resetConnectionAndSkipNextScheduling() {
     traceConnectionId()
 
     if (workflowState.isDoneWaiting) {
       workflowState.isCancelledForReset = true
       workflowState.isSkipSchedulingNextWorkflow = true
-      cancelSyncChildWorkflow()
+      if (workflowState.isRunning) {
+        cancelSyncChildWorkflow()
+      }
     } else {
       workflowState.isSkipScheduling = true
       workflowState.isSkipSchedulingNextWorkflow = true
@@ -763,22 +842,29 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
   override fun getJobInformation(): JobInformation {
     val jobId: Long =
-      (if (workflowInternalState.jobId != null) workflowInternalState.jobId else ConnectionManagerWorkflow.Companion.NON_RUNNING_JOB_ID)!!
+      (if (workflowInternalState.jobId != null) workflowInternalState.jobId else ConnectionManagerWorkflow.NON_RUNNING_JOB_ID)!!
     val attemptNumber = workflowInternalState.attemptNumber
     return JobInformation(
       jobId,
-      if (attemptNumber == null) ConnectionManagerWorkflow.Companion.NON_RUNNING_ATTEMPT_ID else attemptNumber,
+      attemptNumber ?: ConnectionManagerWorkflow.NON_RUNNING_ATTEMPT_ID,
+      workflowInternalState.jobConfigType,
     )
   }
 
   /**
-   * return true if the workflow is in a state that require it to continue. If the state is to process
+   * Return true if the workflow is in a state that requires it to continue. If the state is to process
    * an update or delete the workflow, it won't continue with a run of the [SyncWorkflow] but it
    * will: - restart for an update - Update the connection status and terminate the workflow for a
-   * delete
+   * deleted
    */
   private fun shouldInterruptWaiting(): Boolean =
     workflowState.isSkipScheduling || workflowState.isDeleted || workflowState.isUpdated || workflowState.isCancelled
+
+  private fun isWaitingForCapacity(): Boolean =
+    workflowState.isDoneWaiting &&
+      !workflowState.isRunning &&
+      workflowInternalState.jobId != null &&
+      workflowInternalState.attemptNumber == null
 
   private fun prepareForNextRunAndContinueAsNew(connectionUpdaterInput: ConnectionUpdaterInput) {
     // Continue the workflow as new
@@ -796,7 +882,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
   /**
    * This is running a lambda function that takes {@param input} as an input. If the run of the lambda
-   * throws an exception, the workflow will retried after a short delay.
+   * throws an exception, the workflow will retry after a short delay.
    *
    *
    * Note that if the lambda activity is configured to have retries, the exception will only be caught
@@ -812,32 +898,59 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     try {
       return mapper.apply(input)
     } catch (e: Exception) {
-      val sleepDuration = getWorkflowDelay()
-      log.error(
-        "[ACTIVITY-FAILURE] Connection {} failed to run an activity.({}).  Connection manager workflow will be restarted after a delay of {}.",
-        connectionId,
-        input!!.javaClass.getSimpleName(),
-        sleepDuration,
-        e,
-      )
+      val isAttemptCreationConflict =
+        generateSequence<Throwable>(e) { it.cause }
+          .filterIsInstance<ApplicationFailure>()
+          .any {
+            it.isNonRetryable &&
+              it.type == JobCreationAndStatusUpdateActivity.ATTEMPT_CREATION_CONFLICT_FAILURE_TYPE
+          }
+      val shouldSkipWorkflowRestartDelay =
+        isAttemptCreationConflict &&
+          Workflow.getVersion(
+            ATTEMPT_CREATION_CONFLICT_FAST_FAIL_TAG,
+            Workflow.DEFAULT_VERSION,
+            ATTEMPT_CREATION_CONFLICT_FAST_FAIL_CURRENT_VERSION,
+          ) >= ATTEMPT_CREATION_CONFLICT_FAST_FAIL_CURRENT_VERSION
 
-      // TODO (https://github.com/airbytehq/airbyte/issues/13773) add tracking/notification
+      if (shouldSkipWorkflowRestartDelay) {
+        // This cannot hot-loop: an attempt creation conflict means this run already created a job, and
+        // buildStartWorkflowInput clears skipScheduling so the next run waits from that job's createdAt.
+        log.error(
+          "[ACTIVITY-FAILURE] Connection {} failed to run an activity.({}) due to a non-retryable attempt creation conflict. " +
+            "Connection manager workflow will be restarted without delay.",
+          connectionId,
+          input!!.javaClass.getSimpleName(),
+          e,
+        )
+      } else {
+        val sleepDuration = getWorkflowDelay()
+        log.error(
+          "[ACTIVITY-FAILURE] Connection {} failed to run an activity.({}).  Connection manager workflow will be restarted after a delay of {}.",
+          connectionId,
+          input!!.javaClass.getSimpleName(),
+          sleepDuration,
+          e,
+        )
 
-      // Wait a short delay before restarting workflow. This is important if, for example, the failing
-      // activity was configured to not have retries.
-      // Without this delay, that activity could cause the workflow to loop extremely quickly,
-      // overwhelming temporal.
-      log.info(
-        "Waiting {} before restarting the workflow for connection {}, to prevent spamming temporal with restarts.",
-        sleepDuration,
-        connectionId,
-      )
-      Workflow.sleep(sleepDuration)
+        // TODO (https://github.com/airbytehq/airbyte/issues/13773) add tracking/notification
+
+        // Wait a short delay before restarting the workflow. This is important if, for example, the failing
+        // activity was configured to not have retries.
+        // Without this delay, that activity could cause the workflow to loop extremely quickly,
+        // overwhelming temporal.
+        log.info(
+          "Waiting {} before restarting the workflow for connection {}, to prevent spamming temporal with restarts.",
+          sleepDuration,
+          connectionId,
+        )
+        Workflow.sleep(sleepDuration)
+      }
 
       // Add the exception to the span, as it represents a platform failure
       addExceptionToTrace(e)
 
-      // If a jobId exist set the failure reason
+      // If a jobId exists, set the failure reason
       if (workflowInternalState.jobId != null && workflowInternalState.attemptNumber != null) {
         val connectionUpdaterInput = connectionUpdaterInputFromState()
         val failureReason =
@@ -847,7 +960,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         log.warn("Can't properly fail the job, the next run will clean the state in the EnsureCleanJobStateActivity")
       }
 
-      log.info("Finished wait for connection {}, restarting connection manager workflow", connectionId)
+      log.info("Restarting connection manager workflow for connection {}", connectionId)
 
       val newWorkflowInput = buildStartWorkflowInput(connectionId)
 
@@ -865,15 +978,15 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
   private fun connectionUpdaterInputFromState(): ConnectionUpdaterInput =
     ConnectionUpdaterInput(
-      connectionId,
-      workflowInternalState.jobId,
-      null,
-      false,
-      workflowInternalState.attemptNumber,
-      null,
-      false,
-      false,
-      false,
+      connectionId = connectionId,
+      jobId = workflowInternalState.jobId,
+      attemptId = null,
+      fromFailure = false,
+      attemptNumber = workflowInternalState.attemptNumber,
+      workflowState = null,
+      resetConnection = false,
+      fromJobResetFailure = false,
+      skipScheduling = false,
     )
 
   /**
@@ -900,7 +1013,9 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
    *
    * Wait time is infinite If the workflow is manual or disabled since we never want to schedule this.
    */
-  private fun getTimeTilScheduledRun(connectionId: UUID?): Duration? {
+  private fun getTimeTilScheduledRun(connectionId: UUID?): Duration? = getScheduleInfo(connectionId).timeToWait
+
+  private fun getScheduleInfo(connectionId: UUID?): ScheduleRetrieverOutput {
     // Scheduling
     val scheduleRetrieverInput = ScheduleRetrieverInput(connectionId)
 
@@ -910,7 +1025,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         scheduleRetrieverInput,
       )!!
 
-    return scheduleRetrieverOutput.timeToWait
+    return scheduleRetrieverOutput
   }
 
   private fun ensureCleanJobState(connectionUpdaterInput: ConnectionUpdaterInput) {
@@ -937,6 +1052,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
   /**
    * Unlike `recordMetric` above, we won't fail the attempt if this metric recording fails.
    */
+  @Suppress("UNUSED")
   private fun tryRecordCountMetric(recordMetricInput: RecordMetricInput) {
     try {
       recordMetricActivity!!.recordWorkflowCountMetric(recordMetricInput)
@@ -947,7 +1063,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
   /**
    * Creates a new job if it is not present in the input. If the jobId is specified in the input of
-   * the connectionManagerWorkflow, we will return it. Otherwise we will create a job and return its
+   * the connectionManagerWorkflow, we will return it. Otherwise, we will create a job and return its
    * id.
    */
   private fun getOrCreateJobId(connectionUpdaterInput: ConnectionUpdaterInput): Long? {
@@ -960,25 +1076,290 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
         { input: JobCreationInput? -> jobCreationAndStatusUpdateActivity?.createNewJob(input!!) },
         JobCreationInput(connectionUpdaterInput.connectionId, !workflowState.isSkipScheduling),
       )!!
+    workflowInternalState.jobId = jobCreationOutput.jobId
+    workflowInternalState.jobConfigType = jobCreationOutput.jobConfigType
     connectionUpdaterInput.jobId = jobCreationOutput.jobId
 
     return jobCreationOutput.jobId
   }
 
-  private fun getFeatureFlags(connectionId: UUID?): MutableMap<String?, Boolean?> {
+  private fun getFeatureFlags(
+    connectionId: UUID?,
+    organizationId: UUID?,
+  ): MutableMap<String?, Boolean?> {
     val getFeatureFlagsVersion =
       Workflow.getVersion(GET_FEATURE_FLAGS_TAG, Workflow.DEFAULT_VERSION, GET_FEATURE_FLAGS_CURRENT_VERSION)
 
     if (getFeatureFlagsVersion < GET_FEATURE_FLAGS_CURRENT_VERSION) {
-      return Map.of<String?, Boolean?>()
+      return mutableMapOf()
     }
 
     val getFlagsOutput =
       runMandatoryActivityWithOutput<FeatureFlagFetchInput?, FeatureFlagFetchOutput>({ input: FeatureFlagFetchInput? ->
         featureFlagFetchActivity?.getFeatureFlags(input!!)
-      }, FeatureFlagFetchInput(connectionId))!!
+      }, FeatureFlagFetchInput(connectionId, organizationId))!!
     return getFlagsOutput.featureFlags!!
   }
+
+  /**
+   * Check Data Worker capacity and wait if necessary.
+   *
+   * This method checks if the organization has available committed capacity to run the job.
+   * If capacity is not available and on-demand is not enabled for the connection,
+   * the workflow will poll and wait for capacity to become available.
+   *
+   * Scheduled runs stop waiting when the next scheduled job time arrives. Connections configured
+   * with MANUAL scheduling stop waiting after 8 hours.
+   *
+   * @param connectionUpdaterInput The connection input containing connection and organization IDs
+   * @throws CapacityWaitExceededException if the wait exceeds the next scheduled job time
+   */
+  private fun waitForCapacityIfNeeded(
+    connectionUpdaterInput: ConnectionUpdaterInput,
+    featureFlags: Map<String?, Boolean?>,
+  ) {
+    val capacityCheckVersion =
+      Workflow.getVersion(CAPACITY_CHECK_TAG, Workflow.DEFAULT_VERSION, CAPACITY_CHECK_CURRENT_VERSION)
+
+    if (capacityCheckVersion < CAPACITY_CHECK_CURRENT_VERSION) {
+      return
+    }
+
+    val capacityQueueMetricsVersion =
+      Workflow.getVersion(CAPACITY_QUEUE_METRICS_TAG, Workflow.DEFAULT_VERSION, CAPACITY_QUEUE_METRICS_CURRENT_VERSION)
+
+    capacityQueueMetricAttributes = null
+    capacityQueueStartTimeMillis = null
+    capacityQueueMetricsEnabled = capacityQueueMetricsVersion == CAPACITY_QUEUE_METRICS_CURRENT_VERSION
+
+    val enforcementEnabled = featureFlags[EnforceDataWorkerCapacity.key] ?: false
+    if (!enforcementEnabled) {
+      return
+    }
+
+    val organizationId = connectionContext?.organizationId
+    if (organizationId == null) {
+      log.warn("Organization ID not available for capacity check, skipping")
+      return
+    }
+
+    val metricAttributes =
+      if (capacityQueueMetricsVersion == CAPACITY_QUEUE_METRICS_CURRENT_VERSION) {
+        buildCapacityQueueMetricAttributes(connectionUpdaterInput.connectionId, workflowInternalState.jobId)
+      } else {
+        null
+      }
+
+    val input =
+      if (capacityQueueMetricsVersion == CAPACITY_QUEUE_METRICS_CURRENT_VERSION) {
+        CapacityCheckInput(
+          workflowInternalState.jobId,
+          connectionUpdaterInput.connectionId,
+          organizationId,
+          enforcementEnabled,
+          metricAttributes,
+          null,
+        )
+      } else {
+        CapacityCheckInput(workflowInternalState.jobId, connectionUpdaterInput.connectionId, organizationId, enforcementEnabled)
+      }
+
+    // Initial capacity check
+    var capacityCheckOutput = checkCapacity(input)
+    throwIfCapacityWaitInterrupted()
+
+    // If capacity is already available, there is nothing to wait for.
+    if (capacityCheckOutput.capacityAvailable) {
+      if (capacityCheckOutput.useOnDemandCapacity) {
+        runAppendToAttemptLogActivity(
+          "Using on-demand capacity (committed capacity exhausted)",
+          AppendToAttemptLogActivity.LogLevel.INFO,
+        )
+      }
+      return
+    }
+
+    // No capacity available and on-demand not enabled - wait for capacity
+    runAppendToAttemptLogActivity(
+      "Waiting for Data Worker capacity (committed capacity exhausted, on-demand not enabled)",
+      AppendToAttemptLogActivity.LogLevel.INFO,
+    )
+
+    // Set the job status to QUEUED while waiting for capacity
+    setJobQueued(
+      workflowInternalState.jobId!!,
+      metricAttributes,
+      capacityQueueMetricsEnabled,
+    )
+
+    capacityQueueStartTimeMillis = Workflow.currentTimeMillis()
+    if (capacityQueueMetricsEnabled) {
+      capacityQueueMetricAttributes = metricAttributes
+    }
+
+    // Get the time until the next scheduled run to ensure we don't wait past the next job time.
+    val scheduleInfo = getScheduleInfo(connectionUpdaterInput.connectionId)
+    val nextScheduledRunMs = getNextScheduledCapacityWaitMs(scheduleInfo)
+    val manualCapacityWaitMs = getManualCapacityWaitMs(scheduleInfo.scheduleType)
+
+    while (!capacityCheckOutput.capacityAvailable) {
+      throwIfCapacityWaitInterrupted()
+      val elapsedMs = Workflow.currentTimeMillis() - capacityQueueStartTimeMillis!!
+
+      // Check if we've exceeded the next scheduled job time
+      if (elapsedMs >= nextScheduledRunMs) {
+        log.info(
+          "Next scheduled job time reached while waiting for capacity for connection ${connectionUpdaterInput.connectionId}. " +
+            "Cancelling queued job and proceeding with next scheduled run.",
+        )
+        runAppendToAttemptLogActivity(
+          "Next scheduled sync time reached while waiting for capacity. Cancelling this job to allow next scheduled sync.",
+          AppendToAttemptLogActivity.LogLevel.WARN,
+        )
+        // Throw exception to signal that this job should be cancelled and workflow should continue to next run
+        throw CapacityWaitExceededException(
+          "Capacity wait exceeded next scheduled job time for connection ${connectionUpdaterInput.connectionId}",
+          NEXT_SCHEDULED_CAPACITY_WAIT_CANCELLATION_REASON,
+          "next_scheduled_run",
+        )
+      }
+
+      if (elapsedMs >= manualCapacityWaitMs) {
+        log.info(
+          "Manual capacity wait timeout reached for connection {} after {}. Cancelling queued job.",
+          connectionUpdaterInput.connectionId,
+          MANUAL_CAPACITY_WAIT_TIMEOUT,
+        )
+        runAppendToAttemptLogActivity(
+          "Manual sync waited 8 hours for Data Worker capacity. Cancelling queued job.",
+          AppendToAttemptLogActivity.LogLevel.WARN,
+        )
+        throw CapacityWaitExceededException(
+          "Manual capacity wait exceeded 8 hours for connection ${connectionUpdaterInput.connectionId}",
+          MANUAL_CAPACITY_WAIT_CANCELLATION_REASON,
+          "manual_timeout",
+        )
+      }
+
+      // Wait before next capacity check
+      Workflow.await(CAPACITY_CHECK_POLL_INTERVAL) { getCapacityWaitInterruptionReason() != null }
+      throwIfCapacityWaitInterrupted()
+
+      // Re-check capacity
+      capacityCheckOutput =
+        if (capacityQueueMetricsEnabled) {
+          checkCapacity(
+            CapacityCheckInput(
+              workflowInternalState.jobId,
+              connectionUpdaterInput.connectionId,
+              organizationId,
+              enforcementEnabled,
+              capacityQueueMetricAttributes,
+              queueDurationSeconds(),
+            ),
+          )
+        } else {
+          checkCapacity(input)
+        }
+      throwIfCapacityWaitInterrupted()
+
+      if (capacityCheckOutput.capacityAvailable) {
+        runAppendToAttemptLogActivity(
+          "Capacity now available, proceeding with job",
+          AppendToAttemptLogActivity.LogLevel.INFO,
+        )
+      }
+    }
+  }
+
+  private fun getManualCapacityWaitMs(scheduleType: ConnectionScheduleType?): Long =
+    if (scheduleType == ConnectionScheduleType.MANUAL) {
+      MANUAL_CAPACITY_WAIT_TIMEOUT.toMillis()
+    } else {
+      Long.MAX_VALUE
+    }
+
+  private fun getNextScheduledCapacityWaitMs(scheduleInfo: ScheduleRetrieverOutput): Long =
+    if (scheduleInfo.scheduleType == ConnectionScheduleType.MANUAL) {
+      Long.MAX_VALUE
+    } else {
+      scheduleInfo.timeToWait?.let { wait ->
+        if (wait.isNegative) {
+          0L
+        } else {
+          wait.toMillis()
+        }
+      } ?: 0L
+    }
+
+  private fun buildCapacityQueueMetricAttributes(
+    connectionId: UUID?,
+    jobId: Long?,
+  ): Array<MetricAttribute>? {
+    val workspaceId = connectionContext?.workspaceId
+    val organizationId = connectionContext?.organizationId
+    if (connectionId == null || workspaceId == null || organizationId == null || jobId == null) {
+      return null
+    }
+
+    return arrayOf(
+      MetricAttribute(MetricTags.CONNECTION_ID, connectionId.toString()),
+      MetricAttribute(MetricTags.WORKSPACE_ID, workspaceId.toString()),
+      MetricAttribute(MetricTags.ORGANIZATION_ID, organizationId.toString()),
+      MetricAttribute(MetricTags.JOB_ID, jobId.toString()),
+    )
+  }
+
+  private fun queueDurationSeconds(): Double? =
+    capacityQueueStartTimeMillis?.let { queueStartTimeMillis ->
+      ((Workflow.currentTimeMillis() - queueStartTimeMillis).coerceAtLeast(0) / 1_000).toDouble()
+    }
+
+  private fun getCapacityWaitInterruptionReason(): CapacityWaitInterruptionReason? =
+    when {
+      workflowState.isDeleted -> CapacityWaitInterruptionReason.DELETED
+      workflowState.isCancelledForReset -> CapacityWaitInterruptionReason.RESET
+      workflowState.isCancelled -> CapacityWaitInterruptionReason.CANCELLED
+      workflowState.isUpdated -> CapacityWaitInterruptionReason.UPDATED
+      else -> null
+    }
+
+  private fun throwIfCapacityWaitInterrupted() {
+    val interruptionReason = getCapacityWaitInterruptionReason() ?: return
+    throw CapacityWaitInterruptedException(interruptionReason)
+  }
+
+  /**
+   * Exception thrown when capacity wait exceeds the allowed deadline for the queued job.
+   */
+  class CapacityWaitExceededException(
+    message: String,
+    val cancellationReason: String,
+    val queueExitReason: String,
+  ) : RuntimeException(message)
+
+  private enum class CapacityWaitInterruptionReason(
+    val cancellationReason: String,
+    val queueExitReason: String,
+  ) {
+    DELETED("Job cancelled: connection deleted while waiting for Data Worker capacity", "connection_deleted"),
+    RESET("Job cancelled: reset requested while waiting for Data Worker capacity", "connection_reset"),
+    CANCELLED("Job cancelled: cancellation requested while waiting for Data Worker capacity", "connection_cancelled"),
+    UPDATED("Job cancelled: connection updated while waiting for Data Worker capacity", "connection_updated"),
+  }
+
+  private class CapacityWaitInterruptedException(
+    val interruptionReason: CapacityWaitInterruptionReason,
+  ) : RuntimeException(interruptionReason.cancellationReason)
+
+  /**
+   * Check Data Worker capacity via activity.
+   */
+  private fun checkCapacity(input: CapacityCheckInput): CapacityCheckOutput =
+    runMandatoryActivityWithOutput<CapacityCheckInput?, CapacityCheckOutput>(
+      { i: CapacityCheckInput? -> capacityCheckActivity?.checkCapacity(i!!) },
+      input,
+    )!!
 
   /**
    * Create a new attempt for a given jobId.
@@ -991,7 +1372,11 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     val attemptNumberCreationOutput =
       runMandatoryActivityWithOutput<AttemptCreationInput?, AttemptNumberCreationOutput>(
         { input: AttemptCreationInput? -> jobCreationAndStatusUpdateActivity?.createNewAttemptNumber(input!!) },
-        AttemptCreationInput(jobId),
+        if (capacityQueueMetricsEnabled) {
+          AttemptCreationInput(jobId, capacityQueueMetricAttributes, queueDurationSeconds())
+        } else {
+          AttemptCreationInput(jobId)
+        },
       )!!
     return attemptNumberCreationOutput.attemptNumber
   }
@@ -1012,6 +1397,22 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     )
 
     workflowState.isRunning = true
+  }
+
+  /**
+   * Set the job status to QUEUED when waiting for Data Worker capacity.
+   *
+   * @param jobId The job ID to mark as queued.
+   */
+  private fun setJobQueued(
+    jobId: Long,
+    metricAttributes: Array<MetricAttribute>?,
+    capacityQueueMetricsEnabled: Boolean,
+  ) {
+    runMandatoryActivity<SetJobQueuedInput?>(
+      { input: SetJobQueuedInput? -> jobCreationAndStatusUpdateActivity!!.setJobQueued(input!!) },
+      if (capacityQueueMetricsEnabled) SetJobQueuedInput(jobId, metricAttributes) else SetJobQueuedInput(jobId),
+    )
   }
 
   private fun runChildWorkflowV2(
@@ -1075,7 +1476,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
   }
 
   /**
-   * Set the internal status as failed and save the failures reasons.
+   * Set the internal status as failed and save the failure reasons.
    *
    * @return true if the job failed, false otherwise
    */
@@ -1094,18 +1495,18 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
   }
 
   /**
-   * Extracts whether the job was cancelled from the output.
+   * Extracts whether the job was canceled from the output.
    *
-   * @return true if the job was cancelled, false otherwise
+   * @return true if the job was canceled, false otherwise
    */
   private fun getCancelledStatus(standardSyncOutput: StandardSyncOutput): Boolean {
     val summary = standardSyncOutput.standardSyncSummary
     return summary != null && summary.status == StandardSyncSummary.ReplicationStatus.CANCELLED
   }
 
-    /*
-     * Set a job as cancel and continue to the next job if and continue as a reset if needed
-     */
+  /*
+   * Set a job as cancel and continue to the next job if and continue as a reset if needed
+   */
   private fun reportCancelledAndContinueWith(
     skipSchedulingNextRun: Boolean,
     connectionUpdaterInput: ConnectionUpdaterInput,
@@ -1137,6 +1538,44 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     runEndOfSyncHooks(JobStatus.CANCELLED)
   }
 
+  /**
+   * Cancel a job before any attempt has been created.
+   */
+  private fun cancelJobBeforeAttempt(
+    connectionUpdaterInput: ConnectionUpdaterInput,
+    reason: String,
+    queueExitReason: String,
+  ) {
+    val jobId = workflowInternalState.jobId
+
+    if (jobId == null) {
+      log.warn("Cannot cancel pre-attempt job - jobId is null")
+      return
+    }
+
+    val input =
+      if (capacityQueueMetricsEnabled && capacityQueueStartTimeMillis != null) {
+        CancelJobInput(
+          jobId,
+          connectionUpdaterInput.connectionId,
+          reason,
+          capacityQueueMetricAttributes,
+          queueDurationSeconds(),
+          queueExitReason,
+        )
+      } else {
+        CancelJobInput(jobId, connectionUpdaterInput.connectionId, reason)
+      }
+
+    runMandatoryActivity<CancelJobInput?>(
+      { input: CancelJobInput? -> jobCreationAndStatusUpdateActivity!!.cancelJob(input!!) },
+      input,
+    )
+
+    // Note: We don't run end-of-sync hooks here because the job never actually started running.
+    log.info("Cancelled pre-attempt job {} with reason '{}'", jobId, reason)
+  }
+
   private fun deleteResetJobStreams() {
     runMandatoryActivity<DeleteStreamResetRecordsForJobInput?>(
       { input: DeleteStreamResetRecordsForJobInput? -> streamResetActivity!!.deleteStreamResetRecordsForJob(input!!) },
@@ -1149,13 +1588,13 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
   private fun traceConnectionId() {
     if (connectionId != null) {
-      ApmTraceUtils.addTagsToTrace(Map.of<String?, UUID?>(CONNECTION_ID_KEY, connectionId))
+      ApmTraceUtils.addTagsToTrace(mapOf(CONNECTION_ID_KEY to connectionId))
     }
   }
 
   private fun setConnectionId(connectionUpdaterInput: ConnectionUpdaterInput) {
     connectionId = Objects.requireNonNull<UUID?>(connectionUpdaterInput.connectionId)
-    ApmTraceUtils.addTagsToTrace(Map.of<String?, UUID?>(CONNECTION_ID_KEY, connectionId))
+    ApmTraceUtils.addTagsToTrace(mapOf(CONNECTION_ID_KEY to connectionId))
   }
 
   private fun setConnectionContext(ctx: ConnectionContext?) {
@@ -1164,7 +1603,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
   private fun useAttemptCountRetries(): Boolean {
     // the manager can be null if
-    // - the activity failed unexpectedly
+    //  the activity failed unexpectedly,
     // in which case we fall back to simple attempt count retries (attempt count < 3)
     return retryManager == null
   }
@@ -1271,7 +1710,7 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     if (input.fromFailure) {
       workflowState.isRunning = true
     }
-    // workflow state is only ever set in test cases. for production cases, it will always be null.
+    // a workflow state is only ever set in test cases. for production cases, it will always be null.
     if (input.workflowState != null) {
       // only copy over state change listener and ID to avoid trampling functionality
       workflowState.id = input.workflowState!!.id
@@ -1325,13 +1764,12 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
     }
   }
 
-  private fun getWorkflowDelay(): Duration? {
+  private fun getWorkflowDelay(): Duration? =
     if (workflowDelay != null) {
-      return workflowDelay
+      workflowDelay
     } else {
-      return Duration.ofSeconds(600L)
+      Duration.ofSeconds(600L)
     }
-  }
 
   companion object {
     private val log: Logger = LoggerFactory.getLogger(MethodHandles.lookup().lookupClass())
@@ -1343,5 +1781,18 @@ open class ConnectionManagerWorkflowImpl : ConnectionManagerWorkflow {
 
     private const val GET_FEATURE_FLAGS_TAG = "get_feature_flags"
     private const val GET_FEATURE_FLAGS_CURRENT_VERSION = 1
+
+    private const val CAPACITY_CHECK_TAG = "capacity_check"
+    private const val CAPACITY_CHECK_CURRENT_VERSION = 1
+    private const val CAPACITY_QUEUE_METRICS_TAG = "capacity_queue_metrics"
+    private const val CAPACITY_QUEUE_METRICS_CURRENT_VERSION = 1
+    private const val ATTEMPT_CREATION_CONFLICT_FAST_FAIL_TAG = "attempt_creation_conflict_fast_fail"
+    private const val ATTEMPT_CREATION_CONFLICT_FAST_FAIL_CURRENT_VERSION = 1
+    private val CAPACITY_CHECK_POLL_INTERVAL: Duration = Duration.ofMinutes(1)
+    private val MANUAL_CAPACITY_WAIT_TIMEOUT: Duration = Duration.ofHours(8)
+    private const val NEXT_SCHEDULED_CAPACITY_WAIT_CANCELLATION_REASON =
+      "Job cancelled: next scheduled sync time reached while waiting for Data Worker capacity"
+    private const val MANUAL_CAPACITY_WAIT_CANCELLATION_REASON =
+      "Job cancelled: manual sync waited 8 hours for Data Worker capacity"
   }
 }

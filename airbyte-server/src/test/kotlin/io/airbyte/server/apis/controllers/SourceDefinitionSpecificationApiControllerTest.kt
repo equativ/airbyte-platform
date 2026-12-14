@@ -1,17 +1,20 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.controllers
 
-import io.airbyte.api.model.generated.SourceDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.SourceDefinitionSpecificationRead
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.SourceDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.SourceDefinitionSpecificationRead
+import io.airbyte.api.server.generated.models.SynchronousJobRead
 import io.airbyte.commons.server.handlers.ConnectorDefinitionSpecificationHandler
 import io.airbyte.config.persistence.ConfigNotFoundException
 import io.airbyte.server.assertStatus
 import io.airbyte.server.status
 import io.airbyte.server.statusException
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Property
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.HttpStatus
 import io.micronaut.http.client.HttpClient
@@ -23,9 +26,11 @@ import jakarta.inject.Inject
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import java.util.UUID
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @MicronautTest
+@Property(name = "controller.response.authorization.fixture", value = "true")
 internal class SourceDefinitionSpecificationApiControllerTest {
   @Inject
   lateinit var context: ApplicationContext
@@ -48,11 +53,34 @@ internal class SourceDefinitionSpecificationApiControllerTest {
       connectorDefinitionSpecificationHandler.getSourceDefinitionSpecification(
         any(),
       )
-    } returns SourceDefinitionSpecificationRead() andThenThrows
+    } returns sourceDefinitionSpecificationRead() andThenThrows
       ConfigNotFoundException("", "")
 
     val path = "/api/v1/source_definition_specifications/get"
-    assertStatus(HttpStatus.OK, client.status(HttpRequest.POST(path, SourceDefinitionIdWithWorkspaceId())))
-    assertStatus(HttpStatus.NOT_FOUND, client.statusException(HttpRequest.POST(path, SourceDefinitionIdWithWorkspaceId())))
+    assertStatus(
+      HttpStatus.OK,
+      client.status(
+        HttpRequest.POST(path, SourceDefinitionIdWithWorkspaceId(sourceDefinitionId = UUID.randomUUID(), workspaceId = UUID.randomUUID())),
+      ),
+    )
+    assertStatus(
+      HttpStatus.NOT_FOUND,
+      client.statusException(
+        HttpRequest.POST(path, SourceDefinitionIdWithWorkspaceId(sourceDefinitionId = UUID.randomUUID(), workspaceId = UUID.randomUUID())),
+      ),
+    )
   }
 }
+
+private fun sourceDefinitionSpecificationRead() =
+  SourceDefinitionSpecificationRead(
+    sourceDefinitionId = UUID.randomUUID(),
+    jobInfo =
+      SynchronousJobRead(
+        id = UUID.randomUUID(),
+        configType = JobConfigType.GET_SPEC,
+        createdAt = 0,
+        endedAt = 0,
+        succeeded = true,
+      ),
+  )

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods.factories
@@ -8,8 +8,9 @@ import io.airbyte.featureflag.ANONYMOUS
 import io.airbyte.featureflag.Connection
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.UseCustomK8sScheduler
-import io.airbyte.workers.pod.FileConstants
+import io.airbyte.micronaut.runtime.AirbyteConnectorConfig
 import io.airbyte.workload.launcher.constants.ContainerConstants
+import io.airbyte.workload.launcher.constants.EnvVarConstants
 import io.airbyte.workload.launcher.context.WorkloadSecurityContextProvider
 import io.airbyte.workload.launcher.pods.KubeContainerInfo
 import io.airbyte.workload.launcher.pods.KubePodInfo
@@ -40,6 +41,7 @@ data class ConnectorPodFactory(
   private val workloadSecurityContextProvider: WorkloadSecurityContextProvider,
   private val resourceRequirementsFactory: ResourceRequirementsFactory,
   private val nodeSelectionFactory: NodeSelectionFactory,
+  private val airbyteConnectorConfig: AirbyteConnectorConfig,
 ) {
   internal fun create(
     allLabels: Map<String, String>,
@@ -84,13 +86,13 @@ data class ConnectorPodFactory(
       .withNewSpec()
       .withSchedulerName(schedulerName)
       .withServiceAccount(serviceAccount)
-      .withAutomountServiceAccountToken(true)
+      .withAutomountServiceAccountToken(false)
       .withRestartPolicy("Never")
       .withContainers(sidecar, main)
       .withInitContainers(init)
       .withVolumes(volumeMountPairs.volumes)
       .withNodeSelector<String, String>(nodeSelection.nodeSelectors)
-      .withTolerations(tolerations + nodeSelection.tolerations)
+      .withTolerations(nodeSelection.tolerations)
       .withAffinity(nodeSelection.podAffinity)
       .withImagePullSecrets(imagePullSecrets) // An empty list or an empty LocalObjectReference turns this into a no-op setting.
       .withSecurityContext(workloadSecurityContextProvider.defaultPodSecurityContext())
@@ -110,7 +112,7 @@ data class ConnectorPodFactory(
           "--$k $v"
         }.joinToString(prefix = " ", separator = " ")
 
-    val mainCommand = ContainerCommandFactory.connectorOperation(operationCommand, configArgs)
+    val mainCommand = ContainerCommandFactory.connectorOperation(operationCommand, configArgs, airbyteConnectorConfig.configDir)
 
     return ContainerBuilder()
       .withName(ContainerConstants.MAIN_CONTAINER_NAME)
@@ -118,7 +120,7 @@ data class ConnectorPodFactory(
       .withImagePullPolicy(containerInfo.pullPolicy)
       .withCommand("sh", "-c", mainCommand)
       .withEnv(connectorEnvVars + runtimeEnvVars)
-      .withWorkingDir(FileConstants.CONFIG_DIR)
+      .withWorkingDir(airbyteConnectorConfig.configDir)
       .withVolumeMounts(volumeMounts)
       .withResources(resourceReqs)
       .withSecurityContext(workloadSecurityContextProvider.rootlessContainerSecurityContext())
@@ -137,8 +139,8 @@ data class ConnectorPodFactory(
       .withImage(sidecarContainerInfo.image)
       .withImagePullPolicy(sidecarContainerInfo.pullPolicy)
       .withCommand("sh", "-c", mainCommand)
-      .withWorkingDir(FileConstants.CONFIG_DIR)
-      .withEnv(sideCarEnvVars + runtimeEnvVars)
+      .withWorkingDir(airbyteConnectorConfig.configDir)
+      .withEnv(sideCarEnvVars + runtimeEnvVars.filterNot { it.name == EnvVarConstants.JAVA_OPTS_ENV_VAR })
       .withVolumeMounts(volumeMounts)
       .withResources(ResourceConversionUtils.domainToApi(sidecarReqs))
       .withSecurityContext(workloadSecurityContextProvider.rootlessContainerSecurityContext())

@@ -31,13 +31,25 @@ micronaut:
       type: cached
       n-threads: ${KUBERNETES_CLIENT_MAX_IDLE_CONNECTIONS:10}
       core-pool-size: 0
+    secret-storage-probe:
+      type: scheduled
+      core-pool-size: 1
+    secret-storage-check:
+      type: cached
+    storage-reachability-probe:
+      type: scheduled
+      core-pool-size: 1
+    storage-reachability-check:
+      type: cached
+    workload-scheduling-probe:
+      type: scheduled
+      core-pool-size: 1
 airbyte:
   airbyte-url: ${AIRBYTE_URL:}
-  license-key: ${AIRBYTE_LICENSE_KEY:empty}
   pod-sweeper:
     # Time-to-live (in minutes) for running pods. Empty string (mapped to null) by default,
     # meaning running pods are preserved indefinitely.
-    runningTtl: ${RUNNING_TTL_MINUTES:""}
+    runningTtl: ${RUNNING_TTL_MINUTES:-1}
     succeededTtl: ${SUCCEEDED_TTL_MINUTES:10}
     unsuccessfulTtl: ${UNSUCCESSFUL_TTL_MINUTES:120}
     rate: PT2M
@@ -53,15 +65,24 @@ airbyte:
             secret-name: ${AWS_ASSUME_ROLE_SECRET_NAME:}
   container:
     rootless-workload: ${ROOTLESS_WORKLOAD:false}
-  control-plane-auth-endpoint: ${CONTROL_PLANE_AUTH_ENDPOINT:}
-  data-plane-credentials:
-    client-id-secret-key: ${DATAPLANE_CLIENT_ID_SECRET_KEY}
-    client-id-secret-name: ${DATAPLANE_CLIENT_ID_SECRET_NAME}
-    client-secret-secret-key: ${DATAPLANE_CLIENT_SECRET_SECRET_KEY}
-    client-secret-secret-name: ${DATAPLANE_CLIENT_SECRET_SECRET_NAME}
+  control-plane:
+    auth-endpoint: ${CONTROL_PLANE_AUTH_ENDPOINT:}
+  datadog:
+    agent:
+      host: ${DD_AGENT_HOST:}
+      port: ${DD_DOGSTATSD_PORT:}
+    orchestrator-disabled-integrations: ${DD_ORCHESTRATOR_DISABLED_INTEGRATIONS:GRPC,GRPC_CLIENT,GRPC_SERVER,NETTY,NETTY_4_1,GOOGLE_HTTP_CLIENT,HTTPURLCONNECTION,URLCONNECTION}
+    env: ${DD_ENV:}
+    version: ${DD_VERSION:}
+  data-plane:
+    credentials:
+      client-id-secret-key: ${DATAPLANE_CLIENT_ID_SECRET_KEY}
+      client-id-secret-name: ${DATAPLANE_CLIENT_ID_SECRET_NAME}
+      client-secret-secret-key: ${DATAPLANE_CLIENT_SECRET_SECRET_KEY}
+      client-secret-secret-name: ${DATAPLANE_CLIENT_SECRET_SECRET_NAME}
   edition: ${AIRBYTE_EDITION:COMMUNITY}
   feature-flag:
-    client: ${FEATURE_FLAG_CLIENT:}
+    client: ${FEATURE_FLAG_CLIENT:CONFIGFILE}
     path: ${FEATURE_FLAG_PATH:/flags}
     api-key: ${LAUNCHDARKLY_KEY:}
     base-url: ${FEATURE_FLAG_BASEURL:}
@@ -77,6 +98,7 @@ airbyte:
       token-endpoint: ${CONTROL_PLANE_TOKEN_ENDPOINT}
       client-id: ${DATAPLANE_CLIENT_ID}
       client-secret: ${DATAPLANE_CLIENT_SECRET}
+      diagnostic-dataplane-id: ${DATAPLANE_DIAGNOSTIC_ID:}
   kubernetes:
     client:
       call-timeout-sec: ${KUBERNETES_CLIENT_CALL_TIMEOUT_SECONDS:30}
@@ -92,6 +114,7 @@ airbyte:
     resource-check-rate: ${WORKLOAD_LAUNCHER_POD_PENDING_RESOURCE_CHECK_RATE:PT30S}
   logging:
     log-level: ${LOG_LEVEL:}
+    platform-log-format: ${PLATFORM_LOG_FORMAT:}
     s3-path-style-access: ${S3_PATH_STYLE_ACCESS:}
   workload-api:
     base-path: ${WORKLOAD_API_HOST:}
@@ -102,12 +125,22 @@ airbyte:
       max: ${WORKLOAD_API_MAX_RETRIES:5}
   workload-launcher:
     heartbeat-rate: PT30S
+    secret-storage-probe:
+      rate: PT30M
+      check-timeout: PT30S
+    storage-reachability-probe:
+      rate: PT30M
+      check-timeout: PT30S
+    workload-scheduling-probe:
+      rate: PT1M
     workload-start-timeout: ${WORKLOAD_LAUNCHER_WORKLOAD_START_TIMEOUT:PT5H}
     parallelism:
       default-queue: ${WORKLOAD_LAUNCHER_PARALLELISM:10}
       high-priority-queue: ${WORKLOAD_LAUNCHER_PARALLELISM:10}
       max-surge: ${WORKLOAD_PARALLELISM_MAX_SURGE:10}
     network-policy-introspection: false
+    direct-job-runner:
+      url: ${DIRECT_JOB_RUNNER_URL:}
     consumer:
       queue-task-cap: ${WORKLOAD_CONSUMER_QUEUE_TASK_CAP:5}
       default-queue:
@@ -166,12 +199,11 @@ airbyte:
   container.orchestrator:
     enable-unsafe-code: ${AIRBYTE_ENABLE_UNSAFE_CODE:false}
     java-opts: ${CONTAINER_ORCHESTRATOR_JAVA_OPTS:}
-  role: ${AIRBYTE_ROLE:}
   worker:
     job:
       error-reporting:
         sentry:
-          dsn: ${JOB_ERROR_REPORTING_SENTRY_DSN}
+          dsn: ${JOB_ERROR_REPORTING_SENTRY_DSN:}
         strategy: ${JOB_ERROR_REPORTING_STRATEGY:LOGGING}
       kube:
         connector-image-registry: ${JOB_KUBE_CONNECTOR_IMAGE_REGISTRY:}
@@ -203,6 +235,9 @@ airbyte:
           data-plane-creds:
             mount-path: ${CONTAINER_ORCHESTRATOR_DATA_PLANE_CREDS_SECRET_MOUNT_PATH:}
             secret-name: ${CONTAINER_ORCHESTRATOR_DATA_PLANE_CREDS_SECRET_NAME:}
+          gcs-creds:
+            mount-path: ${CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH:}
+            secret-name: ${GCS_CREDENTIALS_SECRET_NAME:}
           secret:
             mount-path: ${CONTAINER_ORCHESTRATOR_SECRET_MOUNT_PATH:}
             secret-name: ${CONTAINER_ORCHESTRATOR_SECRET_NAME:}
@@ -257,11 +292,13 @@ airbyte:
       kube:
         use-custom-node-selector: ${USE_CUSTOM_NODE_SELECTOR:false}
         node-selectors: ${JOB_ISOLATED_KUBE_NODE_SELECTORS:}
-  data.plane.service-account:
-    credentials-path: ${DATA_PLANE_SERVICE_ACCOUNT_CREDENTIALS_PATH:}
-    email: ${DATA_PLANE_SERVICE_ACCOUNT_EMAIL:}
-  control.plane.auth-endpoint: ${CONTROL_PLANE_AUTH_ENDPOINT:}
-  acceptance.test.enabled: ${ACCEPTANCE_TEST_ENABLED:false}
+  data.plane:
+    service-account:
+      credentials-path: ${DATA_PLANE_SERVICE_ACCOUNT_CREDENTIALS_PATH:}
+      email: ${DATA_PLANE_SERVICE_ACCOUNT_EMAIL:}
+  control.plane:
+    auth-endpoint: ${CONTROL_PLANE_AUTH_ENDPOINT:}
+  acceptance-test-enabled: ${ACCEPTANCE_TEST_ENABLED:false}
   cloud:
     storage:
       type: ${STORAGE_TYPE}
@@ -272,7 +309,7 @@ airbyte:
         activity-payload: ${STORAGE_BUCKET_ACTIVITY_PAYLOAD}
         audit-logging: ${STORAGE_BUCKET_AUDIT_LOGGING}
       azure:
-        connection-string: ${AZURE_STORAGE_CONNECTION_STRING}
+        connection-string: ${AZURE_STORAGE_CONNECTION_STRING:}
       gcs:
         application-credentials: ${GOOGLE_APPLICATION_CREDENTIALS:}
       minio:
@@ -283,19 +320,13 @@ airbyte:
         access-key: ${AWS_ACCESS_KEY_ID:}
         region: ${AWS_DEFAULT_REGION:}
         secret-access-key: ${AWS_SECRET_ACCESS_KEY:}
-  workspace:
-    root: ${WORKSPACE_ROOT}
+  workspace-root: ${WORKSPACE_ROOT}
 
-datadog:
-  agent:
-    host: ${DD_AGENT_HOST:}
-    port: ${DD_DOGSTATSD_PORT:}
-  orchestrator.disabled.integrations: ${DD_ORCHESTRATOR_DISABLED_INTEGRATIONS:GRPC,GRPC_CLIENT,GRPC_SERVER,NETTY,NETTY_4_1,GOOGLE_HTTP_CLIENT,HTTPURLCONNECTION,URLCONNECTION}
-  env: ${DD_ENV:}
-  version: ${DD_VERSION:}
 google.application.credentials: ${GOOGLE_APPLICATION_CREDENTIALS:}
 
 endpoints:
+  all:
+    port: 8085
   beans:
     enabled: true
     sensitive: false
@@ -335,4 +366,3 @@ logger:
     io.netty: INFO
 #   Uncomment to help resolve issues with conditional beans
 #      io.micronaut.context.condition: DEBUG
-

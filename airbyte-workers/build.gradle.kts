@@ -34,13 +34,10 @@ configurations.all {
 }
 
 dependencies {
-  annotationProcessor(platform(libs.micronaut.platform))
-  annotationProcessor(libs.bundles.micronaut.annotation.processor)
-
   ksp(platform(libs.micronaut.platform))
   ksp(libs.bundles.micronaut.annotation.processor)
+  ksp(project(":oss:airbyte-configuration-processor"))
 
-  implementation(libs.spotbugs.annotations)
   implementation(platform(libs.micronaut.platform))
   implementation(libs.google.cloud.storage)
   implementation(libs.bundles.micronaut)
@@ -56,19 +53,18 @@ dependencies {
   implementation(libs.java.jwt)
   implementation(libs.kotlin.logging)
   implementation(libs.kubernetes.client)
-  implementation(libs.guava)
   implementation(libs.retrofit)
   implementation(libs.temporal.sdk) {
     exclude(module = "guava")
   }
   implementation(libs.quartz.scheduler)
   implementation(libs.micrometer.statsd)
-  implementation(libs.bundles.datadog)
   implementation(libs.sentry.java)
   implementation(libs.failsafe)
+  implementation("com.datadoghq:dd-trace-api:1.55.0")
 
   implementation(project(":oss:airbyte-analytics"))
-  implementation(project(":oss:airbyte-api:server-api"))
+  implementation(project(":oss:airbyte-api:server-api-client"))
   implementation(project(":oss:airbyte-api:workload-api"))
   implementation(project(":oss:airbyte-commons"))
   implementation(project(":oss:airbyte-commons-converters"))
@@ -81,13 +77,10 @@ dependencies {
   implementation(project(":oss:airbyte-commons-worker"))
   implementation(project(":oss:airbyte-commons-with-dependencies"))
   implementation(project(":oss:airbyte-config:config-models"))
-  implementation(project(":oss:airbyte-config:config-persistence"))
   implementation(project(":oss:airbyte-config:config-secrets"))
   implementation(project(":oss:airbyte-config:specs"))
   implementation(project(":oss:airbyte-config:init"))
   implementation(project(":oss:airbyte-data"))
-  implementation(project(":oss:airbyte-db:jooq"))
-  implementation(project(":oss:airbyte-db:db-lib"))
   implementation(project(":oss:airbyte-featureflag"))
   implementation(project(":oss:airbyte-metrics:metrics-lib"))
   implementation(project(":oss:airbyte-micronaut-temporal"))
@@ -100,10 +93,6 @@ dependencies {
   runtimeOnly(libs.javax.databind)
   runtimeOnly(libs.bundles.logback)
 
-  testAnnotationProcessor(platform(libs.micronaut.platform))
-  testAnnotationProcessor(libs.bundles.micronaut.annotation.processor)
-  testAnnotationProcessor(libs.bundles.micronaut.test.annotation.processor)
-
   kspTest(platform(libs.micronaut.platform))
   kspTest(libs.bundles.micronaut.annotation.processor)
   kspTest(libs.bundles.micronaut.test.annotation.processor)
@@ -112,8 +101,6 @@ dependencies {
   testImplementation(libs.temporal.testing)
   testImplementation(libs.json.path)
   testImplementation(libs.json.smart)
-  testImplementation(libs.mockito.inline)
-  testImplementation(libs.mockito.kotlin)
   testImplementation(libs.mockk)
   testImplementation(libs.postgresql)
   testImplementation(libs.platform.testcontainers)
@@ -122,19 +109,14 @@ dependencies {
   testImplementation(libs.bundles.bouncycastle)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
   testImplementation(libs.retrofit.mock)
-  testImplementation(variantOf(libs.opentracing.util) { classifier("tests") })
 
   testRuntimeOnly(libs.junit.jupiter.engine)
 
   kspIntegrationTest(platform(libs.micronaut.platform))
   kspIntegrationTest(libs.bundles.micronaut.test.annotation.processor)
 
-  integrationTestAnnotationProcessor(platform(libs.micronaut.platform))
-  integrationTestAnnotationProcessor(libs.bundles.micronaut.test.annotation.processor)
   integrationTestImplementation(libs.bundles.junit)
-  integrationTestImplementation(libs.junit.pioneer)
   integrationTestImplementation(libs.bundles.micronaut.test)
 
   airbyteProtocol(libs.airbyte.protocol) {
@@ -145,10 +127,9 @@ dependencies {
 airbyte {
   application {
     mainClass = "io.airbyte.workers.ApplicationKt"
-    defaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=75.0")
+
     localEnvVars.putAll(
       mapOf(
-        "AIRBYTE_ROLE" to "undefined",
         "AIRBYTE_VERSION" to "dev",
         "MICRONAUT_ENVIRONMENTS" to "control-plane",
       ),

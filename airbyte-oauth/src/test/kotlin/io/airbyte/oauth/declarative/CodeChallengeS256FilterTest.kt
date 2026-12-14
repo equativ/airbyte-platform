@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.declarative
@@ -24,10 +24,10 @@ internal class CodeChallengeS256FilterTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testFilterWithValidString() {
     val input = "testValue"
-    val expectedHash = "gv4Mg0y+oGkBPF63go5Zmmk+DSQRiH4qsnMnFmKXMII="
+    // Standard Base64 would be "gv4Mg0y+oGkBPF63go5Zmmk+DSQRiH4qsnMnFmKXMII="; PKCE requires base64url without padding.
+    val expectedHash = "gv4Mg0y-oGkBPF63go5Zmmk-DSQRiH4qsnMnFmKXMII"
     val result = filter!!.filter(input, interpreter!!)
     Assertions.assertEquals(expectedHash, result)
   }

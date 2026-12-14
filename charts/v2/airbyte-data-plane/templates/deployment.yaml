@@ -1,6 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: {{ include "airbyte-data-plane.namespace" . }}
   name: {{ include "airbyte-data-plane.fullname" . }}
   labels:
     {{- include "airbyte-data-plane.labels" . | nindent 4 }}
@@ -36,12 +37,8 @@ spec:
             {{- toYaml .Values.workloadLauncher.securityContext | nindent 12 }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          env: 
-            {{- if .Values.workloadLauncher.debug.enabled }}
-            - name: JAVA_TOOL_OPTIONS
-              value: "-Xdebug -agentlib:jdwp=transport=dt_socket,address=0.0.0.0:{{ .Values.workloadLauncher.debug.remoteDebugPort }},server=y,suspend=n"
-            {{- end}}
-
+          env:
+            {{- include "airbyte-data-plane.java_opts.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.common.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.dataPlane.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.jobs.envs" . | nindent 12 }}
@@ -50,7 +47,15 @@ spec:
             {{- include "airbyte-data-plane.metrics.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.micronaut.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.storage.envs" . | nindent 12 }}
-            {{- include "airbyte-data-plane.secretsManager.envs" . | nindent 12 }}
+            {{- $extraEnvNames := list }}
+            {{- range .Values.workloadLauncher.extraEnv }}
+            {{- $extraEnvNames = append $extraEnvNames .name }}
+            {{- end }}
+            {{- range (include "airbyte-data-plane.secretsManager.envs" . | fromYamlArray) }}
+            {{- if not (has .name $extraEnvNames) }}
+            {{- toYaml (list .) | nindent 12 }}
+            {{- end }}
+            {{- end }}
             {{- include "airbyte-data-plane.tracking.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.worker.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.workloadApiServer.envs" . | nindent 12 }}
@@ -60,16 +65,21 @@ spec:
             {{- include "airbyte-data-plane.workloadLauncher.envs" . | nindent 12 }}
             {{- include "airbyte-data-plane.workloadLauncher.images.envs" . | nindent 12 }}
 
-            {{- if (eq .Values.edition "enterprise") }}
-            {{- include "airbyte-data-plane.enterprise.envs" . | nindent 12 }}
-            {{- end }}
-
             {{- if .Values.workloadLauncher.extraEnv }}
             {{- toYaml .Values.workloadLauncher.extraEnv | nindent 12 }}
             {{- end }}
           ports:
             - name: heartbeat
               containerPort: {{ .Values.workloadLauncher.heartbeatPort }}
+              protocol: TCP
+            - name: management
+              containerPort: {{ .Values.workloadLauncher.management.port }}
+              protocol: TCP
+            {{- if .Values.workloadLauncher.debug.enabled }}
+            - name: debug
+              containerPort: 5005
+              protocol: TCP
+            {{- end }}
           livenessProbe:
             {{- toYaml .Values.workloadLauncher.livenessProbe | nindent 12 }}
           readinessProbe:

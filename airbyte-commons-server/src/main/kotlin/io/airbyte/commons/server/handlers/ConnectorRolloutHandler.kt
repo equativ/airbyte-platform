@@ -1,20 +1,20 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import io.airbyte.api.model.generated.ConnectorRolloutFinalizeRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutRead
-import io.airbyte.api.model.generated.ConnectorRolloutRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutStartRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutStateTerminal
-import io.airbyte.api.model.generated.ConnectorRolloutStrategy
-import io.airbyte.api.model.generated.ConnectorRolloutUpdateStateRequestBody
 import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.throwable.generated.ConnectorRolloutInvalidRequestProblem
 import io.airbyte.api.problems.throwable.generated.ConnectorRolloutNotEnoughActorsProblem
+import io.airbyte.api.server.generated.models.ConnectorRolloutFinalizeRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutRead
+import io.airbyte.api.server.generated.models.ConnectorRolloutRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutStartRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutStateTerminal
+import io.airbyte.api.server.generated.models.ConnectorRolloutStrategy
+import io.airbyte.api.server.generated.models.ConnectorRolloutUpdateStateRequestBody
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.server.handlers.helpers.ConnectorRolloutHelper
 import io.airbyte.config.ConnectorEnumRolloutState
 import io.airbyte.config.ConnectorEnumRolloutStrategy
@@ -27,6 +27,7 @@ import io.airbyte.data.exceptions.InvalidRequestException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectorRolloutService
+import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.transaction.annotation.Transactional
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
@@ -35,6 +36,8 @@ import java.time.ZoneOffset
 import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.min
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * OperationsHandler. Javadocs suppressed because api docs should be used as source of truth.
@@ -49,7 +52,7 @@ open class ConnectorRolloutHandler
     private val rolloutActorFinder: RolloutActorFinder,
     private val connectorRolloutHelper: ConnectorRolloutHelper,
   ) {
-    @VisibleForTesting
+    @InternalForTesting
     open fun validateRolloutActorDefinitionId(
       dockerRepository: String,
       dockerImageTag: String,
@@ -75,7 +78,7 @@ open class ConnectorRolloutHandler
       }
     }
 
-    @VisibleForTesting
+    @InternalForTesting
     open fun getAndValidateStartRequest(connectorRolloutStart: ConnectorRolloutStartRequestBody): ConnectorRollout {
       // We expect to hit this code path under 2 different circumstances:
       // 1. When a rollout is being started for the first time
@@ -95,7 +98,7 @@ open class ConnectorRolloutHandler
       return connectorRollout
     }
 
-    @VisibleForTesting
+    @InternalForTesting
     open fun getAndRollOutConnectorRollout(connectorRolloutRequest: ConnectorRolloutRequestBody): ConnectorRollout {
       val connectorRollout = connectorRolloutService.getConnectorRollout(connectorRolloutRequest.id)
 
@@ -114,7 +117,7 @@ open class ConnectorRolloutHandler
       }
 
       connectorRolloutRequest.targetPercentage?.let { targetPercentage ->
-        pinByPercentage(connectorRollout, targetPercentage, connectorRolloutRequest.rolloutStrategy!!)
+        pinByPercentage(connectorRollout, targetPercentage, connectorRolloutRequest.rolloutStrategy)
       }
 
       connectorRollout.apply {
@@ -154,8 +157,9 @@ open class ConnectorRolloutHandler
           connectorRollout.id,
         )
       } catch (e: InvalidRequestException) {
+        logger.error(e) { "Failed to create release candidate pins" }
         throw ConnectorRolloutInvalidRequestProblem(
-          ProblemMessageData().message("Failed to create release candidate pins: ${e.message}"),
+          ProblemMessageData().message("The release candidate pins could not be created."),
         )
       }
     }
@@ -216,7 +220,7 @@ open class ConnectorRolloutHandler
       ).toInt()
     }
 
-    @VisibleForTesting
+    @InternalForTesting
     open fun getAndValidateFinalizeRequest(connectorRolloutFinalize: ConnectorRolloutFinalizeRequestBody): ConnectorRollout {
       val connectorRollout = connectorRolloutService.getConnectorRollout(connectorRolloutFinalize.id)
       val invalidFinalizeStates = ConnectorRolloutFinalState.entries.map { ConnectorEnumRolloutState.fromValue(it.toString()) }
@@ -230,9 +234,20 @@ open class ConnectorRolloutHandler
 
       // Unpin all actors that are pinned to the release candidate, unless the state is CANCELED and the user opted to retain pins on cancellation
       // so that the same actors will be pinned to the next release candidate.
-      if (!(connectorRolloutFinalize.state == ConnectorRolloutStateTerminal.CANCELED && connectorRolloutFinalize.retainPinsOnCancellation)) {
+      if (!(connectorRolloutFinalize.state == ConnectorRolloutStateTerminal.CANCELED && connectorRolloutFinalize.retainPinsOnCancellation == true)) {
         actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(
           connectorRollout.actorDefinitionId,
+          connectorRollout.releaseCandidateVersionId,
+        )
+      }
+      if (connectorRolloutFinalize.state == ConnectorRolloutStateTerminal.SUCCEEDED) {
+        val rolloutOrigins =
+          connectorRolloutService
+            .listConnectorRollouts(connectorRollout.actorDefinitionId)
+            .map { it.id.toString() }
+        actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+          connectorRollout.actorDefinitionId,
+          rolloutOrigins,
           connectorRollout.releaseCandidateVersionId,
         )
       }
@@ -249,7 +264,7 @@ open class ConnectorRolloutHandler
       return connectorRollout
     }
 
-    @VisibleForTesting
+    @InternalForTesting
     open fun getAndValidateUpdateStateRequest(
       id: UUID,
       state: ConnectorEnumRolloutState,
@@ -279,48 +294,72 @@ open class ConnectorRolloutHandler
       val connectorRollout = getAndValidateStartRequest(connectorRolloutStart)
 
       // If actors are still pinned to a previous rollout's release candidate, we migrate them to the new release candidate
-      if (connectorRolloutStart.migratePins) {
-        actorDefinitionVersionUpdater.migrateReleaseCandidatePins(
+      if (connectorRolloutStart.migratePins == true) {
+        logger.info { "Migrating pins for connector rollout ID: ${connectorRollout.id}" }
+        val rolloutOrigins = connectorRolloutService.listConnectorRollouts(connectorRollout.actorDefinitionId).map { it.id.toString() }
+        val pinnedActorIds = actorDefinitionVersionUpdater.getActorsPinnedByRollouts(connectorRollout.actorDefinitionId, rolloutOrigins)
+        val failingActorIds = rolloutActorFinder.getActorIdsWithFailingLatestJob(connectorRollout, pinnedActorIds.toList())
+        if (failingActorIds.isNotEmpty()) {
+          logger.info {
+            "Excluding ${failingActorIds.size} actors with failing latest syncs from pin migration for rollout ${connectorRollout.id}: $failingActorIds"
+          }
+        }
+        actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(
           connectorRollout.actorDefinitionId,
-          connectorRolloutService.listConnectorRollouts(connectorRollout.actorDefinitionId).map { it.id.toString() },
+          rolloutOrigins,
+          pinnedActorIds - failingActorIds,
           connectorRollout.id.toString(),
           connectorRollout.releaseCandidateVersionId,
         )
+        logger.info { "Migrated pins for connector rollout ID: ${connectorRollout.id}" }
         connectorRollout.currentTargetRolloutPct = getPercentagePinned(connectorRollout)
       }
-
+      logger.info { "Updating connector rollout ID: ${connectorRollout.id}" }
       val updatedConnectorRollout = connectorRolloutService.writeConnectorRollout(connectorRollout)
-      return connectorRolloutHelper.buildConnectorRolloutRead(updatedConnectorRollout, true)
+      return connectorRolloutHelper.buildConnectorRolloutRead(
+        updatedConnectorRollout,
+        connectorRolloutStart.rolloutStrategy == ConnectorRolloutStrategy.AUTOMATED,
+      )
     }
 
     @Transactional("config")
     open fun doConnectorRollout(connectorRolloutUpdate: ConnectorRolloutRequestBody): ConnectorRolloutRead {
       val connectorRollout = getAndRollOutConnectorRollout(connectorRolloutUpdate)
       val updatedConnectorRollout = connectorRolloutService.writeConnectorRollout(connectorRollout)
-      return connectorRolloutHelper.buildConnectorRolloutRead(updatedConnectorRollout, true)
+      return connectorRolloutHelper.buildConnectorRolloutRead(
+        updatedConnectorRollout,
+        connectorRolloutUpdate.rolloutStrategy == ConnectorRolloutStrategy.AUTOMATED,
+      )
     }
 
     @Transactional("config")
     open fun finalizeConnectorRollout(connectorRolloutFinalize: ConnectorRolloutFinalizeRequestBody): ConnectorRolloutRead {
       val connectorRollout = getAndValidateFinalizeRequest(connectorRolloutFinalize)
       val updatedConnectorRollout = connectorRolloutService.writeConnectorRollout(connectorRollout)
-      return connectorRolloutHelper.buildConnectorRolloutRead(updatedConnectorRollout, true)
+      return connectorRolloutHelper.buildConnectorRolloutRead(
+        updatedConnectorRollout,
+        connectorRolloutFinalize.rolloutStrategy == ConnectorRolloutStrategy.AUTOMATED,
+      )
     }
 
     open fun getConnectorRollout(id: UUID): ConnectorRolloutRead {
       val connectorRollout = connectorRolloutService.getConnectorRollout(id)
-      return connectorRolloutHelper.buildConnectorRolloutRead(connectorRollout, true)
+      return connectorRolloutHelper.buildConnectorRolloutRead(
+        connectorRollout,
+        connectorRollout.rolloutStrategy == ConnectorEnumRolloutStrategy.AUTOMATED,
+      )
     }
 
     open fun updateState(connectorRolloutUpdateStateRequestBody: ConnectorRolloutUpdateStateRequestBody): ConnectorRolloutRead {
+      val rolloutId = connectorRolloutUpdateStateRequestBody.id
       val rollout: ConnectorRollout =
-        if (connectorRolloutUpdateStateRequestBody.id == null) {
+        if (rolloutId == null) {
           getRolloutByActorDefinitionIdAndDockerImageTag(
-            connectorRolloutUpdateStateRequestBody.actorDefinitionId,
-            connectorRolloutUpdateStateRequestBody.dockerImageTag,
+            connectorRolloutUpdateStateRequestBody.actorDefinitionId!!,
+            connectorRolloutUpdateStateRequestBody.dockerImageTag!!,
           )
         } else {
-          connectorRolloutService.getConnectorRollout(connectorRolloutUpdateStateRequestBody.id)
+          connectorRolloutService.getConnectorRollout(rolloutId)
         }
       val connectorRollout =
         getAndValidateUpdateStateRequest(
@@ -331,7 +370,10 @@ open class ConnectorRolloutHandler
           connectorRolloutUpdateStateRequestBody.pausedReason,
         )
       val updatedConnectorRollout = connectorRolloutService.writeConnectorRollout(connectorRollout)
-      return connectorRolloutHelper.buildConnectorRolloutRead(updatedConnectorRollout, true)
+      return connectorRolloutHelper.buildConnectorRolloutRead(
+        updatedConnectorRollout,
+        rollout.rolloutStrategy == ConnectorEnumRolloutStrategy.AUTOMATED,
+      )
     }
 
     @Transactional("config")

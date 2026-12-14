@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
@@ -13,7 +13,7 @@ import java.util.UUID
  * @param workspaceId - workspace ID
  * @param organizationId - organization ID
  */
-@JvmRecord
+
 data class ActorWorkspaceOrganizationIds(
   val actorId: UUID,
   val workspaceId: UUID,

@@ -1,18 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.notification
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.google.common.annotations.VisibleForTesting
 import io.airbyte.api.common.StreamDescriptorUtils.buildFieldName
 import io.airbyte.api.common.StreamDescriptorUtils.buildFullyQualifiedName
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.FieldTransform
-import io.airbyte.api.model.generated.StreamAttributeTransform
-import io.airbyte.api.model.generated.StreamTransform
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.FieldTransform
+import io.airbyte.api.server.generated.models.StreamAttributeTransform
+import io.airbyte.api.server.generated.models.StreamTransform
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.resources.Resources
 import io.airbyte.config.ActorDefinitionBreakingChange
 import io.airbyte.config.ActorType
@@ -33,6 +33,9 @@ import java.util.UUID
 private val log = KotlinLogging.logger { }
 
 /**
+ * ATTENTION: Despite the name, this client handles ALL webhook notifications -- Slack, Google Chat,
+ * and custom URLs (e.g., Airbyte Embedded). The name is a legacy artifact.
+ *
  * Notification client that uses Slack API for Incoming Webhook to send messages. This class also
  * reads a resource YAML file that defines the template message to send. It is stored as a YAML so
  * that we can easily change the structure of the JSON data expected by the API that we are posting
@@ -58,7 +61,7 @@ class SlackNotificationClient : NotificationClient {
 
   override fun notifyJobFailure(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
     val legacyMessage: String
     try {
@@ -97,7 +100,7 @@ class SlackNotificationClient : NotificationClient {
 
   override fun notifyJobSuccess(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
     val legacyMessage: String
     try {
@@ -134,9 +137,56 @@ class SlackNotificationClient : NotificationClient {
     }
   }
 
+  override fun notifyJobQueued(
+    summary: SyncSummary,
+    receiverEmail: String?,
+  ): Boolean {
+    val legacyMessage: String
+    try {
+      legacyMessage =
+        renderTemplate(
+          "slack/queued_sync_slack_notification_template.txt",
+          summary.connection.name,
+          summary.source.name,
+          summary.destination.name,
+          summary.connection.url,
+          summary.jobId.toString(),
+        )
+    } catch (e: IOException) {
+      log.error(e) {
+        "Error rendering slack notification template, queued sync notification not sent for workspaceId ${summary.workspace.id} jobId ${summary.jobId}"
+      }
+      return false
+    }
+    val message =
+      """
+      This sync is queued because your organization is currently using all committed Data Worker capacity.
+      Airbyte will start it automatically when capacity becomes available.
+
+      """.trimIndent()
+    val notification =
+      buildJobQueuedNotification(
+        summary,
+        "Sync queued",
+        legacyMessage,
+        Optional.of(message),
+        tag,
+      )
+    notification.setData(summary)
+    return try {
+      notifyJson(
+        notification.toJsonNode(),
+        summary.workspace.id,
+      )
+    } catch (e: IOException) {
+      log.error(e) { "Error sending queued sync Slack notification for workspaceId ${summary.workspace.id} jobId ${summary.jobId}" }
+      false
+    }
+  }
+
   override fun notifyConnectionDisabled(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
     val legacyMessage: String
     try {
@@ -179,7 +229,7 @@ class SlackNotificationClient : NotificationClient {
 
   override fun notifyConnectionDisableWarning(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
     val legacyMessage: String
     try {
@@ -271,7 +321,7 @@ class SlackNotificationClient : NotificationClient {
     val slackNotification =
       buildSchemaPropagationNotification(
         notification.workspace.name!!,
-        notification.sourceInfo.name!!,
+        notification.sourceInfo.name,
         summary,
         header,
         notification.workspace.url,
@@ -312,7 +362,7 @@ class SlackNotificationClient : NotificationClient {
     val slackNotification =
       buildSchemaDiffToApplyNotification(
         notification.workspace.name!!,
-        notification.sourceInfo.name!!,
+        notification.sourceInfo.name,
         summary,
         header,
         message,
@@ -356,7 +406,7 @@ class SlackNotificationClient : NotificationClient {
     val slackNotification =
       buildSchemaDiffToApplyNotification(
         notification.workspace.name!!,
-        notification.sourceInfo.name!!,
+        notification.sourceInfo.name,
         summary,
         header,
         message,
@@ -377,15 +427,12 @@ class SlackNotificationClient : NotificationClient {
     return false
   }
 
-  @Throws(IOException::class, InterruptedException::class)
   private fun notify(message: String): Boolean {
-    val mapper = ObjectMapper()
-    val node = mapper.createObjectNode()
+    val node = MAPPER.createObjectNode()
     node.put("text", message)
     return notifyJson(node, null)
   }
 
-  @Throws(IOException::class)
   private fun notifyJson(
     node: JsonNode,
     workspaceId: UUID?,
@@ -393,7 +440,7 @@ class SlackNotificationClient : NotificationClient {
     if (StringUtils.isEmpty(config.webhook)) {
       return false
     }
-    val mapper = ObjectMapper()
+    val outboundNode = sanitizePayloadForWebhook(node, config.webhook)
     val httpClient =
       HttpClient
         .newBuilder()
@@ -402,7 +449,7 @@ class SlackNotificationClient : NotificationClient {
     val request =
       HttpRequest
         .newBuilder()
-        .POST(HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(node)))
+        .POST(HttpRequest.BodyPublishers.ofByteArray(MAPPER.writeValueAsBytes(outboundNode)))
         .uri(URI.create(config.webhook))
         .header("Content-Type", "application/json")
         .build()
@@ -423,7 +470,7 @@ class SlackNotificationClient : NotificationClient {
           workspaceId,
           response.statusCode(),
           response.body(),
-          node.toString(),
+          outboundNode.toString(),
         )
       throw IOException(errorMessage)
     }
@@ -434,7 +481,6 @@ class SlackNotificationClient : NotificationClient {
   /**
    * Used when user tries to test the notification webhook settings on UI.
    */
-  @Throws(IOException::class, InterruptedException::class)
   fun notifyTest(message: String): Boolean {
     val webhookUrl = config.webhook
     if (!StringUtils.isEmpty(webhookUrl)) {
@@ -443,7 +489,6 @@ class SlackNotificationClient : NotificationClient {
     return false
   }
 
-  @Throws(IOException::class)
   fun renderTemplate(
     templateFile: String,
     vararg data: String?,
@@ -455,13 +500,57 @@ class SlackNotificationClient : NotificationClient {
   companion object {
     private const val SLACK_CLIENT = "slack"
     private const val MRKDOWN_TYPE_LABEL = "mrkdwn"
+    private const val GOOGLE_CHAT_WEBHOOK_HOST = "chat.googleapis.com"
+    private val MAPPER = ObjectMapper()
 
-    fun buildJobCompletedNotification(
+    @InternalForTesting
+    const val SLACK_SECTION_TEXT_MAX_LENGTH = 3000
+
+    private const val SUMMARY_TRUNCATION_NOTICE = "\n… (summary truncated — open the connection in Airbyte to see all changes)"
+
+    @InternalForTesting
+    fun truncateSummary(summary: String?): String? {
+      if (summary == null || summary.length <= SLACK_SECTION_TEXT_MAX_LENGTH) return summary
+      val maxContentLength = SLACK_SECTION_TEXT_MAX_LENGTH - SUMMARY_TRUNCATION_NOTICE.length
+      val cutoff = summary.lastIndexOf('\n', maxContentLength).takeIf { it > 0 } ?: maxContentLength
+      return summary.substring(0, cutoff) + SUMMARY_TRUNCATION_NOTICE
+    }
+
+    @InternalForTesting
+    fun sanitizePayloadForWebhook(
+      node: JsonNode,
+      webhookUrl: String?,
+    ): JsonNode {
+      if (!isGoogleChatWebhook(webhookUrl) || !node.has("text")) {
+        return node
+      }
+
+      // Google Chat incoming webhooks reject Slack-specific fields like `blocks` and `data`.
+      val sanitizedNode = MAPPER.createObjectNode()
+      sanitizedNode.set<JsonNode>("text", node["text"])
+      return sanitizedNode
+    }
+
+    @InternalForTesting
+    fun isGoogleChatWebhook(webhookUrl: String?): Boolean {
+      if (webhookUrl.isNullOrBlank()) {
+        return false
+      }
+
+      return try {
+        URI.create(webhookUrl).host?.lowercase() == GOOGLE_CHAT_WEBHOOK_HOST
+      } catch (_: IllegalArgumentException) {
+        false
+      }
+    }
+
+    private fun buildBaseJobNotification(
       summary: SyncSummary,
       titleText: String?,
       legacyText: String?,
       topContent: Optional<String>,
       tag: String?,
+      includeDuration: Boolean,
     ): Notification {
       val notification = Notification()
       notification.setText(legacyText)
@@ -491,7 +580,7 @@ class SlackNotificationClient : NotificationClient {
       destinationValue.setType(MRKDOWN_TYPE_LABEL)
       destinationValue.setText(Notification.createLink(summary.destination.name, summary.destination.url))
 
-      if (summary.startedAt != null && summary.finishedAt != null) {
+      if (includeDuration && summary.startedAt != null && summary.finishedAt != null) {
         val durationLabel = description.addField()
         durationLabel.setType(MRKDOWN_TYPE_LABEL)
         durationLabel.setText("*Duration:*")
@@ -499,6 +588,26 @@ class SlackNotificationClient : NotificationClient {
         durationValue.setType(MRKDOWN_TYPE_LABEL)
         durationValue.setText(summary.getDurationFormatted())
       }
+
+      return notification
+    }
+
+    fun buildJobCompletedNotification(
+      summary: SyncSummary,
+      titleText: String?,
+      legacyText: String?,
+      topContent: Optional<String>,
+      tag: String?,
+    ): Notification {
+      val notification =
+        buildBaseJobNotification(
+          summary,
+          titleText,
+          legacyText,
+          topContent,
+          tag,
+          includeDuration = true,
+        )
 
       if (!summary.isSuccess && summary.errorMessage != null) {
         val failureSection = notification.addSection()
@@ -536,27 +645,48 @@ class SlackNotificationClient : NotificationClient {
       return notification
     }
 
+    private fun buildJobQueuedNotification(
+      summary: SyncSummary,
+      titleText: String?,
+      legacyText: String?,
+      topContent: Optional<String>,
+      tag: String?,
+    ): Notification {
+      val notification =
+        buildBaseJobNotification(
+          summary,
+          titleText,
+          legacyText,
+          topContent,
+          tag,
+          includeDuration = false,
+        )
+      val jobIdSection = notification.addSection()
+      jobIdSection.setText("*Job ID:* ${summary.jobId}")
+      return notification
+    }
+
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun buildSummary(diff: CatalogDiff): String {
       val summaryBuilder = StringBuilder()
 
       val newStreams =
         diff.transforms
-          .filter { it.transformType == StreamTransform.TransformTypeEnum.ADD_STREAM }
+          .filter { it.transformType == StreamTransform.TransformType.ADD_STREAM }
           .sortedBy { buildFullyQualifiedName(it.streamDescriptor) }
 
       val deletedStreams =
         diff.transforms
-          .filter { it.transformType == StreamTransform.TransformTypeEnum.REMOVE_STREAM }
+          .filter { it.transformType == StreamTransform.TransformType.REMOVE_STREAM }
           .sortedBy { buildFullyQualifiedName(it.streamDescriptor) }
 
       val streamsWithPkChanges =
         diff.transforms
-          .filter { it.transformType == StreamTransform.TransformTypeEnum.UPDATE_STREAM }
+          .filter { it.transformType == StreamTransform.TransformType.UPDATE_STREAM }
           .filter { t ->
-            t.updateStream.streamAttributeTransforms.any { a ->
-              a.transformType == StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY
+            t.updateStream!!.streamAttributeTransforms.any { a ->
+              a.transformType == StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY
             }
           }.sortedBy { buildFullyQualifiedName(it.streamDescriptor) }
 
@@ -576,13 +706,28 @@ class SlackNotificationClient : NotificationClient {
           val descriptor = stream.streamDescriptor
           val fullyQualifiedStreamName = buildFullyQualifiedName(descriptor)
           val primaryKeyChange =
-            stream.updateStream.streamAttributeTransforms
+            stream.updateStream!!
+              .streamAttributeTransforms
               .stream()
-              .filter { t: StreamAttributeTransform -> t.transformType == StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY }
+              .filter { t: StreamAttributeTransform -> t.transformType == StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY }
               .findFirst()
           if (primaryKeyChange.isPresent) {
-            val oldPrimaryKeyString = formatPrimaryKeyString(primaryKeyChange.get().updatePrimaryKey.oldPrimaryKey)
-            val newPrimaryKeyString = formatPrimaryKeyString(primaryKeyChange.get().updatePrimaryKey.newPrimaryKey)
+            val oldPrimaryKeyString =
+              formatPrimaryKeyString(
+                primaryKeyChange
+                  .get()
+                  .updatePrimaryKey!!
+                  .oldPrimaryKey
+                  .orEmpty(),
+              )
+            val newPrimaryKeyString =
+              formatPrimaryKeyString(
+                primaryKeyChange
+                  .get()
+                  .updatePrimaryKey!!
+                  .newPrimaryKey
+                  .orEmpty(),
+              )
 
             summaryBuilder.append(String.format("   ~ %s\n", fullyQualifiedStreamName))
 
@@ -600,27 +745,27 @@ class SlackNotificationClient : NotificationClient {
       val streamsWithFieldChanges =
         diff.transforms
           .filter { t ->
-            t.transformType == StreamTransform.TransformTypeEnum.UPDATE_STREAM &&
-              t.updateStream.streamAttributeTransforms.none { a ->
-                a.transformType == StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY
+            t.transformType == StreamTransform.TransformType.UPDATE_STREAM &&
+              t.updateStream!!.streamAttributeTransforms.none { a ->
+                a.transformType == StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY
               }
           }.sortedBy { buildFullyQualifiedName(it.streamDescriptor) }
 
       if (streamsWithFieldChanges.isNotEmpty()) {
         val newFieldCount =
           streamsWithFieldChanges
-            .flatMap { it.updateStream.fieldTransforms }
-            .count { it.transformType == FieldTransform.TransformTypeEnum.ADD_FIELD }
+            .flatMap { it.updateStream!!.fieldTransforms }
+            .count { it.transformType == FieldTransform.TransformType.ADD_FIELD }
 
         val deletedFieldsCount =
           streamsWithFieldChanges
-            .flatMap { it.updateStream.fieldTransforms }
-            .count { it.transformType == FieldTransform.TransformTypeEnum.REMOVE_FIELD }
+            .flatMap { it.updateStream!!.fieldTransforms }
+            .count { it.transformType == FieldTransform.TransformType.REMOVE_FIELD }
 
         val alteredFieldsCount =
           streamsWithFieldChanges
-            .flatMap { it.updateStream.fieldTransforms }
-            .count { it.transformType == FieldTransform.TransformTypeEnum.UPDATE_FIELD_SCHEMA }
+            .flatMap { it.updateStream!!.fieldTransforms }
+            .count { it.transformType == FieldTransform.TransformType.UPDATE_FIELD_SCHEMA }
 
         summaryBuilder.append(String.format(" • Fields (+%d/~%d/-%d)\n", newFieldCount, alteredFieldsCount, deletedFieldsCount))
 
@@ -629,17 +774,18 @@ class SlackNotificationClient : NotificationClient {
           val fullyQualifiedStreamName = buildFullyQualifiedName(descriptor)
           summaryBuilder.append(String.format("   • %s\n", fullyQualifiedStreamName))
 
-          for (fieldChange in stream.updateStream.fieldTransforms
+          for (fieldChange in stream.updateStream!!
+            .fieldTransforms
             .stream()
             .sorted { o1: FieldTransform, o2: FieldTransform ->
               if (o1.transformType == o2.transformType) {
                 return@sorted buildFieldName(o1.fieldName)
                   .compareTo(buildFieldName(o2.fieldName))
               }
-              if (o1.transformType == FieldTransform.TransformTypeEnum.ADD_FIELD ||
+              if (o1.transformType == FieldTransform.TransformType.ADD_FIELD ||
                 (
-                  o1.transformType == FieldTransform.TransformTypeEnum.REMOVE_FIELD &&
-                    o2.transformType != FieldTransform.TransformTypeEnum.ADD_FIELD
+                  o1.transformType == FieldTransform.TransformType.REMOVE_FIELD &&
+                    o2.transformType != FieldTransform.TransformType.ADD_FIELD
                 )
               ) {
                 return@sorted -1
@@ -649,9 +795,9 @@ class SlackNotificationClient : NotificationClient {
             val fieldName = buildFieldName(fieldChange.fieldName)
             val operation =
               when (fieldChange.transformType) {
-                FieldTransform.TransformTypeEnum.ADD_FIELD -> "＋"
-                FieldTransform.TransformTypeEnum.REMOVE_FIELD -> "－"
-                FieldTransform.TransformTypeEnum.UPDATE_FIELD_SCHEMA -> "～"
+                FieldTransform.TransformType.ADD_FIELD -> "＋"
+                FieldTransform.TransformType.REMOVE_FIELD -> "－"
+                FieldTransform.TransformType.UPDATE_FIELD_SCHEMA -> "～"
                 else -> "?"
               }
             summaryBuilder.append(String.format("     %s %s\n", operation, fieldName))
@@ -688,7 +834,7 @@ class SlackNotificationClient : NotificationClient {
       field.setText(Notification.createLink(sourceName, sourceUrl))
       slackNotification.addDivider()
       val changeSection = slackNotification.addSection()
-      changeSection.setText(summary)
+      changeSection.setText(truncateSummary(summary))
       return slackNotification
     }
 
@@ -722,7 +868,7 @@ class SlackNotificationClient : NotificationClient {
       field.setText(Notification.createLink(sourceName, sourceUrl))
       slackNotification.addDivider()
       val changeSection = slackNotification.addSection()
-      changeSection.setText(summary)
+      changeSection.setText(truncateSummary(summary))
       return slackNotification
     }
 

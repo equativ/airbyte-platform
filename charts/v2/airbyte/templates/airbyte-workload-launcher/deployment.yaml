@@ -2,6 +2,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-workload-launcher
   labels:
     {{- include "airbyte.labels" . | nindent 4 }}
@@ -30,9 +31,14 @@ spec:
         {{- if .Values.workloadLauncher.podLabels}}
           {{- include "airbyte.tplvalues.render" (dict "value" .Values.workloadLauncher.podLabels "context" $) | nindent 8 }}
         {{- end }}
-      {{- if .Values.workloadLauncher.podAnnotations }}
+      {{- if or (eq .Values.global.edition "community") .Values.workloadLauncher.podAnnotations }}
       annotations:
+        {{- if eq .Values.global.edition "community" }}
+        airbyte.io/default-dataplane-group-name: {{ include "airbyte.dataplaneGroups.defaultDataplaneGroupName" . | quote }}
+        {{- end }}
+        {{- if .Values.workloadLauncher.podAnnotations }}
         {{- include "airbyte.tplvalues.render" (dict "value" .Values.workloadLauncher.podAnnotations "context" $) | nindent 8 }}
+        {{- end }}
       {{- end }}
     spec:
       serviceAccountName: {{ default .Values.global.serviceAccountName .Values.workloadLauncher.serviceAccountName }}
@@ -60,12 +66,11 @@ spec:
       - name: airbyte-workload-launcher-container
         image: {{ include "imageUrl" (list .Values.workloadLauncher.image $) }}
         imagePullPolicy: "{{ .Values.workloadLauncher.image.pullPolicy }}"
+        envFrom:
+          - configMapRef:
+              name: {{ .Release.Name }}-airbyte-telemetry-env
         env:
-        {{- if .Values.workloadLauncher.debug.enabled }}
-        - name: JAVA_TOOL_OPTIONS
-          value: "-Xdebug -agentlib:jdwp=transport=dt_socket,address=0.0.0.0:{{ .Values.workloadLauncher.debug.remoteDebugPort }},server=y,suspend=n"
-        {{- end}}
-
+        {{- include "airbyte.java_opts.envs" (list .Values.workloadLauncher $) | nindent 8 }}
         {{- include "airbyte.cluster.envs" . | nindent 8 }}
         {{- include "airbyte.common.envs" . | nindent 8 }}
         {{- include "airbyte.database.envs" . | nindent 8 }}
@@ -77,7 +82,15 @@ spec:
         {{- include "airbyte.metrics.envs" . | nindent 8 }}
         {{- include "airbyte.micronaut.envs" . | nindent 8 }}
         {{- include "airbyte.storage.envs" . | nindent 8 }}
-        {{- include "airbyte.secretsManager.envs" . | nindent 8 }}
+        {{- $extraEnvNames := list }}
+        {{- range .Values.workloadLauncher.extraEnv }}
+        {{- $extraEnvNames = append $extraEnvNames .name }}
+        {{- end }}
+        {{- range (include "airbyte.secretsManager.envs" . | fromYamlArray) }}
+        {{- if not (has .name $extraEnvNames) }}
+        {{- toYaml (list .) | nindent 8 }}
+        {{- end }}
+        {{- end }}
         {{- include "airbyte.temporal.envs" . | nindent 8 }}
         {{- include "airbyte.temporal.worker.envs" . | nindent 8 }}
         {{- include "airbyte.tracking.envs" . | nindent 8 }}
@@ -89,17 +102,7 @@ spec:
         {{- include "airbyte.workloadLauncher.envs" . | nindent 8 }}
         {{- include "airbyte.workloadLauncher.dataPlane.envs" . | nindent 8 }}
         {{- include "airbyte.workloadLauncher.images.envs" . | nindent 8 }}
-
-        {{- if .Values.global.datadog.enabled }}
-        - name: DD_SERVICE 
-          value: {{ include "airbyte.componentNameWithAirbytePrefix" . }}
-        {{- include "airbyte.datadog.envs" . | nindent 8 }}
-        {{- include "airbyte.otel.envs" . | nindent 8 }}
-        {{- end}}
-
-        {{- if (eq .Values.global.edition "enterprise") }}
-        {{- include "airbyte.enterprise.envs" . | nindent 8 }}
-        {{- end }}
+        {{- include "airbyte.datadog.envs" .Values.workloadLauncher.datadog | nindent 8 }}
 
         {{- if (eq .Values.global.edition "cloud") }}
         {{- include "airbyte.featureFlags.envs" . | nindent 8 }}
@@ -135,7 +138,7 @@ spec:
         livenessProbe:
           httpGet:
             path: /health/liveness
-            port: heartbeat
+            port: management
           initialDelaySeconds: {{ .Values.workloadLauncher.livenessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.workloadLauncher.livenessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.workloadLauncher.livenessProbe.timeoutSeconds }}
@@ -146,7 +149,7 @@ spec:
         readinessProbe:
           httpGet:
             path: /health/readiness
-            port: heartbeat
+            port: management
           initialDelaySeconds: {{ .Values.workloadLauncher.readinessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.workloadLauncher.readinessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.workloadLauncher.readinessProbe.timeoutSeconds }}
@@ -154,13 +157,17 @@ spec:
           failureThreshold: {{ .Values.workloadLauncher.readinessProbe.failureThreshold }}
         {{- end }}
         ports:
-        {{- if .Values.workloadLauncher.debug.enabled }}
-        - name: debug
-          containerPort: {{ .Values.workloadLauncher.debug.remoteDebugPort }}
-          protocol: TCP
-        {{- end}}
         - name: heartbeat
           containerPort: 8016 # for heartbeat server
+          protocol: TCP
+        - name: management
+          containerPort: {{ .Values.workloadLauncher.management.port }}
+          protocol: TCP
+        {{- if .Values.workloadLauncher.debug.enabled }}
+        - name: debug
+          containerPort: 5005
+          protocol: TCP
+        {{- end }}
         {{- if .Values.workloadLauncher.resources }}
         resources: {{- toYaml .Values.workloadLauncher.resources | nindent 10 }}
         {{- end }}
@@ -176,7 +183,7 @@ spec:
         - name: airbyte-storage
           mountPath: /storage
         {{- end }}
-        {{- if eq (include "airbyte.cluster.type" .) "data-plane" }}
+        {{- if and (eq (include "airbyte.cluster.type" .) "data-plane") (include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" .) }}
         - name: dataplane-creds-volume
           mountPath: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretMountPath" . | dir }}
           readOnly: true
@@ -207,7 +214,7 @@ spec:
         persistentVolumeClaim:
           claimName: airbyte-storage-pvc
       {{- end }}
-      {{- if eq (include "airbyte.cluster.type" .) "data-plane" }}
+      {{- if and (eq (include "airbyte.cluster.type" .) "data-plane") (include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" .) }}
       - name: dataplane-creds-volume
         secret:
           secretName: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" . }}

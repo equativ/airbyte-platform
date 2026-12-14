@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.validation
@@ -19,6 +19,5 @@ interface ActorDefinitionAccessValidator {
    * @throws ApplicationErrorKnownException if the user does not have write access to the actor
    * definition
    */
-  @Throws(ApplicationErrorKnownException::class)
   fun validateWriteAccess(actorDefinitionId: UUID)
 }

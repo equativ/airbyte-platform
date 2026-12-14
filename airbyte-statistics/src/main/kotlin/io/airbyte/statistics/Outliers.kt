@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.statistics
@@ -9,38 +9,41 @@ import org.jetbrains.kotlinx.dataframe.api.mean
 import org.jetbrains.kotlinx.dataframe.api.std
 import org.jetbrains.kotlinx.dataframe.api.toDataFrame
 
-/** Output of the outlier detection.
- *
- * isOutlier is the decision, other fields are for debugging purpose.
+/**
+ * Output of the outlier scoring.
  */
 data class Scores(
-  val mean: MutableMap<String, Double> = mutableMapOf(),
-  val std: MutableMap<String, Double> = mutableMapOf(),
-  val scores: MutableMap<String, Double> = mutableMapOf(),
+  val current: Double,
+  val mean: Double,
+  val std: Double,
+  val zScore: Double,
 )
 
 class Outliers {
   /**
-   * Outlier detection using z-scores.
+   * Scoring phase for outlier detection.
    *
-   * Evaluate will take an object of type [T], convert it to a dataframe and evaluate z-scores on any numerical fields of [T]
+   * getScores will take an object of type [T], convert it to a dataframe and evaluate z-scores on any numerical fields of [T]
    */
-  inline fun <reified T> evaluate(
+  inline fun <reified T> getScores(
     historicalData: List<T>,
     current: T,
-  ): Scores {
+  ): Map<String, Scores> {
     val df = (historicalData + current).toDataFrame()
     val mean = df.mean()
     val std = df.std()
     val c = df.last()
 
-    val scores = Scores()
-    mean.df().columns().forEach {
-      scores.mean[it.name()] = mean[it.name()].toDouble()
-      scores.std[it.name()] = std[it.name()].toDouble()
-      scores.scores[it.name()] = zScore(c[it.name()].toDouble(), mean[it.name()].toDouble(), std[it.name()].toDouble())
+    return mean.df().columns().associate {
+      val name = it.name()
+      name to
+        Scores(
+          current = c[name].toDouble(),
+          mean = mean[name].toDouble(),
+          std = std[name].toDouble(),
+          zScore = zScore(c[name].toDouble(), mean[name].toDouble(), std[name].toDouble()),
+        )
     }
-    return scores
   }
 
   /**

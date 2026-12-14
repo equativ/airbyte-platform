@@ -1,13 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.collect.Sets
-import datadog.trace.api.Trace
-import io.airbyte.api.model.generated.ActorStatus
+import io.airbyte.api.server.generated.models.ActorStatus
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.enums.toEnum
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.ConfigNotFoundType
@@ -16,6 +14,7 @@ import io.airbyte.config.ConfiguredAirbyteStream
 import io.airbyte.config.ConnectionSummary
 import io.airbyte.config.JobSyncConfig
 import io.airbyte.config.Schedule
+import io.airbyte.config.ScheduleData
 import io.airbyte.config.StandardSync
 import io.airbyte.config.StreamDescriptor
 import io.airbyte.config.StreamDescriptorForDestination
@@ -23,8 +22,10 @@ import io.airbyte.config.Tag
 import io.airbyte.config.helpers.CatalogHelpers
 import io.airbyte.config.helpers.ScheduleHelpers
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.repositories.WorkspaceWebhookConfigRepository
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.impls.jooq.DbConverter.buildStandardSync
+import io.airbyte.data.services.shared.ConnectionCronSchedule
 import io.airbyte.data.services.shared.ConnectionJobStatus
 import io.airbyte.data.services.shared.ConnectionWithJobInfo
 import io.airbyte.data.services.shared.Cursor
@@ -52,6 +53,8 @@ import io.airbyte.db.instance.jobs.jooq.generated.enums.JobConfigType
 import io.airbyte.db.instance.jobs.jooq.generated.enums.JobStatus
 import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.micronaut.transaction.TransactionOperations
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.jooq.Condition
@@ -59,7 +62,6 @@ import org.jooq.DSLContext
 import org.jooq.Field
 import org.jooq.JSONB
 import org.jooq.Record
-import org.jooq.Record3
 import org.jooq.Record5
 import org.jooq.Result
 import org.jooq.SelectJoinStep
@@ -68,20 +70,20 @@ import org.jooq.TableField
 import org.jooq.impl.DSL
 import org.jooq.impl.TableImpl
 import java.io.IOException
+import java.sql.Connection
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
-import java.util.Arrays
-import java.util.Collections
 import java.util.Optional
 import java.util.UUID
 import java.util.stream.Collectors
 
 @Singleton
 class ConnectionServiceJooqImpl
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     @Named("configDatabase") database: Database?,
+    @Named("config") private val transactions: TransactionOperations<Connection>,
   ) : ConnectionService {
     private val database = ExceptionWrappingDatabase(database)
 
@@ -91,7 +93,6 @@ class ConnectionServiceJooqImpl
      * @param syncId - id of the sync (a.k.a. connection_id)
      * @throws IOException - error while accessing db.
      */
-    @Throws(IOException::class)
     override fun deleteStandardSync(syncId: UUID) {
       database.transaction<Any?> { ctx: DSLContext ->
         deleteConfig(
@@ -131,8 +132,7 @@ class ConnectionServiceJooqImpl
      * @throws ConfigNotFoundException if the config does not exist
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Trace
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+    @WithSpan
     override fun getStandardSync(connectionId: UUID): StandardSync {
       val result = listStandardSyncWithMetadata(Optional.of(connectionId))
 
@@ -158,11 +158,9 @@ class ConnectionServiceJooqImpl
      * @param standardSync connection
      * @throws IOException - exception while interacting with the db
      */
-    @Throws(IOException::class)
     override fun writeStandardSync(standardSync: StandardSync) {
-      database.transaction<Any?> { ctx: DSLContext ->
-        writeStandardSync(standardSync, ctx)
-        null
+      transactions.executeWrite { status ->
+        writeStandardSync(standardSync, DSL.using(status.connection, org.jooq.SQLDialect.POSTGRES))
       }
     }
 
@@ -172,7 +170,6 @@ class ConnectionServiceJooqImpl
      * @return connections
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listStandardSyncs(): List<StandardSync> = listStandardSyncWithMetadata(Optional.empty())
 
     /**
@@ -182,7 +179,6 @@ class ConnectionServiceJooqImpl
      * @return Connections that use the operation.
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listStandardSyncsUsingOperation(operationId: UUID): List<StandardSync> {
       val connectionAndOperationIdsResult =
         database
@@ -233,6 +229,26 @@ class ConnectionServiceJooqImpl
       )
     }
 
+    override fun updateConnectionStatus(
+      connectionId: UUID,
+      status: StandardSync.Status,
+      statusReason: String?,
+    ) {
+      database.transaction { ctx: DSLContext ->
+        val rowsUpdated =
+          ctx.execute(
+            "UPDATE connection SET status = CAST(? AS status_type), status_reason = ? WHERE id = ?",
+            status.value(),
+            statusReason,
+            connectionId,
+          )
+
+        if (rowsUpdated == 0) {
+          throw ConfigNotFoundException(ConfigNotFoundType.STANDARD_SYNC, connectionId.toString())
+        }
+      }
+    }
+
     /**
      * List connections for workspace.
      *
@@ -241,7 +257,6 @@ class ConnectionServiceJooqImpl
      * @return list of connections
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listWorkspaceStandardSyncs(
       workspaceId: UUID,
       includeDeleted: Boolean,
@@ -254,8 +269,7 @@ class ConnectionServiceJooqImpl
      * @return list of connections
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Trace
-    @Throws(IOException::class)
+    @WithSpan
     override fun listWorkspaceStandardSyncs(standardSyncQuery: StandardSyncQuery): List<StandardSync> {
       val connectionAndOperationIdsResult =
         database
@@ -321,11 +335,10 @@ class ConnectionServiceJooqImpl
       )
     }
 
-    @Trace
-    @Throws(IOException::class, ConfigNotFoundException::class)
+    @WithSpan
     fun getWorkspaceStandardSyncWithJobInfo(connectionId: UUID): ConnectionWithJobInfo {
       val connectionAndOperationIdsResult =
-        database.query({ ctx: DSLContext ->
+        database.query { ctx: DSLContext ->
           ctx
             .select(
               Tables.CONNECTION.asterisk(),
@@ -359,7 +372,7 @@ class ConnectionServiceJooqImpl
             .on(Tables.CONNECTION_TAG.CONNECTION_ID.eq(Tables.CONNECTION.ID))
             .leftJoin(
               DSL
-                .lateral<Record3<String, JobStatus, OffsetDateTime>>(
+                .lateral(
                   ctx
                     .select(
                       JOBS.SCOPE,
@@ -384,7 +397,7 @@ class ConnectionServiceJooqImpl
             .where(Tables.CONNECTION.ID.eq(connectionId))
             .groupBy(buildGroupByFields())
             .fetch()
-        })
+        }
 
       val connectionIds =
         connectionAndOperationIdsResult.stream().map { record: Record -> record.get(Tables.CONNECTION.ID) }.collect(Collectors.toList())
@@ -401,8 +414,7 @@ class ConnectionServiceJooqImpl
       return result.first()
     }
 
-    @Trace
-    @Throws(IOException::class)
+    @WithSpan
     override fun listWorkspaceStandardSyncsCursorPaginated(
       standardSyncQuery: StandardSyncQuery,
       workspaceResourceCursorPagination: WorkspaceResourceCursorPagination,
@@ -418,7 +430,7 @@ class ConnectionServiceJooqImpl
       val whereCondition = cursorCondition.and(filterCondition)
 
       val connectionAndOperationIdsResult =
-        database.query({ ctx: DSLContext ->
+        database.query { ctx: DSLContext ->
           ctx
             .select(
               Tables.CONNECTION.asterisk(),
@@ -457,7 +469,7 @@ class ConnectionServiceJooqImpl
             .on(Tables.CONNECTION_TAG.CONNECTION_ID.eq(Tables.CONNECTION.ID))
             .leftJoin(
               DSL
-                .lateral<Record3<String, JobStatus, OffsetDateTime>>(
+                .lateral(
                   ctx
                     .select(
                       JOBS.SCOPE,
@@ -484,7 +496,7 @@ class ConnectionServiceJooqImpl
             .orderBy(orderByFields)
             .limit(workspaceResourceCursorPagination.pageSize)
             .fetch()
-        })
+        }
 
       val connectionIds =
         connectionAndOperationIdsResult.stream().map { record: Record -> record.get(Tables.CONNECTION.ID) }.collect(Collectors.toList())
@@ -510,7 +522,7 @@ class ConnectionServiceJooqImpl
       val ascending = cursor.ascending
 
       when (sortKey) {
-        SortKey.CONNECTION_NAME ->
+        SortKey.CONNECTION_NAME -> {
           orderByFields.add(
             if (ascending) {
               DSL.lower(Tables.CONNECTION.NAME).cast(String::class.java).asc()
@@ -518,7 +530,9 @@ class ConnectionServiceJooqImpl
               DSL.lower(Tables.CONNECTION.NAME).cast(String::class.java).desc()
             },
           )
-        SortKey.SOURCE_NAME ->
+        }
+
+        SortKey.SOURCE_NAME -> {
           orderByFields.add(
             if (ascending) {
               DSL.lower(Tables.ACTOR.NAME).cast(String::class.java).asc()
@@ -526,8 +540,9 @@ class ConnectionServiceJooqImpl
               DSL.lower(Tables.ACTOR.NAME).cast(String::class.java).desc()
             },
           )
+        }
 
-        SortKey.DESTINATION_NAME ->
+        SortKey.DESTINATION_NAME -> {
           orderByFields.add(
             if (ascending) {
               DSL.lower(Tables.ACTOR.`as`(DEST_ACTOR_ALIAS).NAME).cast(String::class.java).asc()
@@ -535,6 +550,7 @@ class ConnectionServiceJooqImpl
               DSL.lower(Tables.ACTOR.`as`(DEST_ACTOR_ALIAS).NAME).cast(String::class.java).desc()
             },
           )
+        }
 
         SortKey.LAST_SYNC -> {
           if (ascending) {
@@ -544,7 +560,9 @@ class ConnectionServiceJooqImpl
           }
         }
 
-        else -> throw IllegalArgumentException("Invalid sort key for connection cursor = ${cursor.cursorId}: $sortKey")
+        else -> {
+          throw IllegalArgumentException("Invalid sort key for connection cursor = ${cursor.cursorId}: $sortKey")
+        }
       }
 
       // Always add connection ID as the final sort field for consistent pagination
@@ -616,7 +634,9 @@ class ConnectionServiceJooqImpl
           }
         }
 
-        else -> throw IllegalArgumentException("Invalid sort key for source cursor = ${cursor.cursorId}: $sortKey")
+        else -> {
+          throw IllegalArgumentException("Invalid sort key for source cursor = ${cursor.cursorId}: $sortKey")
+        }
       }
 
       // Always add connection ID for consistent pagination
@@ -643,7 +663,7 @@ class ConnectionServiceJooqImpl
      */
     fun buildCursorConditionLastSyncDesc(cursor: Cursor?): Condition {
       if (cursor == null || cursor.cursorId == null) {
-        log.info("First page; cursor == null || cursor.connectionId == null")
+        log.info { "First page; cursor == null || cursor.connectionId == null" }
         return DSL.noCondition()
       }
 
@@ -692,9 +712,7 @@ class ConnectionServiceJooqImpl
       }
 
       // Cursor provided - find the connection and extract the sort key value
-      val cursorConnection =
-        getWorkspaceStandardSyncWithJobInfo(cursor)
-          ?: throw ConfigNotFoundException("Connection", cursor.toString())
+      val cursorConnection = getWorkspaceStandardSyncWithJobInfo(cursor)
 
       // Extract cursor values based on sort key
       val connectionName = cursorConnection.connection().name
@@ -742,23 +760,25 @@ class ConnectionServiceJooqImpl
       var condition: Condition = DSL.falseCondition()
       for (statusFilter in statusFilters) {
         val statusField: Field<JobStatus> =
-          DSL.field<JobStatus>(
+          DSL.field(
             DSL.name(LATEST_JOBS, STATUS),
             JobStatus::class.java,
           )
         condition =
           when (statusFilter) {
-            ConnectionJobStatus.FAILED ->
+            ConnectionJobStatus.FAILED -> {
               condition.or(
                 statusField.`in`(JobStatus.failed, JobStatus.cancelled, JobStatus.incomplete),
               )
+            }
 
-            ConnectionJobStatus.RUNNING ->
+            ConnectionJobStatus.RUNNING -> {
               condition.or(
-                statusField.eq(JobStatus.running),
+                statusField.`in`(JobStatus.running, JobStatus.queued),
               )
+            }
 
-            ConnectionJobStatus.HEALTHY ->
+            ConnectionJobStatus.HEALTHY -> {
               condition.or(
                 Tables.CONNECTION.STATUS
                   .eq(StatusType.active)
@@ -768,6 +788,7 @@ class ConnectionServiceJooqImpl
                       .or(statusField.`in`(JobStatus.succeeded, JobStatus.pending)),
                   ),
               )
+            }
           }
       }
       return condition
@@ -856,6 +877,12 @@ class ConnectionServiceJooqImpl
               } else {
                 Tables.CONNECTION_TAG.TAG_ID.`in`(filters.tagIds)
               },
+            ).and(
+              if (filters.onDemandEnabled == null) {
+                DSL.noCondition()
+              } else {
+                Tables.CONNECTION.ON_DEMAND_ENABLED.eq(filters.onDemandEnabled)
+              },
             )
       }
 
@@ -871,12 +898,11 @@ class ConnectionServiceJooqImpl
      * @return count of connections matching the query
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun countWorkspaceStandardSyncs(
       standardSyncQuery: StandardSyncQuery,
       filters: Filters?,
     ): Int =
-      database.query({ ctx: DSLContext ->
+      database.query { ctx: DSLContext ->
         ctx
           .selectCount()
           .from(
@@ -907,12 +933,11 @@ class ConnectionServiceJooqImpl
               .asTable("filtered_connections"),
           ).fetchSingle()
           .value1()
-      })
+      }
 
     /**
      * List connections. Paginated.
      */
-    @Throws(IOException::class)
     override fun listWorkspaceStandardSyncsLimitOffsetPaginated(
       workspaceIds: List<UUID>,
       tagIds: List<UUID>,
@@ -939,7 +964,6 @@ class ConnectionServiceJooqImpl
      * @return Map of workspace ID -> list of connections
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listWorkspaceStandardSyncsLimitOffsetPaginated(
       standardSyncsQueryPaginated: StandardSyncsQueryPaginated,
     ): Map<UUID, MutableList<StandardSync>> {
@@ -994,7 +1018,7 @@ class ConnectionServiceJooqImpl
                       )
                     },
                   ).and(
-                    if (standardSyncsQueryPaginated.tagIds == null || standardSyncsQueryPaginated.tagIds.isEmpty()) {
+                    if (standardSyncsQueryPaginated.tagIds.isEmpty()) {
                       DSL.noCondition()
                     } else {
                       Tables.CONNECTION_TAG.TAG_ID.`in`(standardSyncsQueryPaginated.tagIds)
@@ -1028,7 +1052,6 @@ class ConnectionServiceJooqImpl
      * @return connections that use the provided source
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listConnectionsBySource(
       sourceId: UUID,
       includeDeleted: Boolean,
@@ -1086,7 +1109,6 @@ class ConnectionServiceJooqImpl
      * @return connections that use the provided destination
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listConnectionsByDestination(
       destinationId: UUID,
       includeDeleted: Boolean,
@@ -1145,7 +1167,6 @@ class ConnectionServiceJooqImpl
      * @return connections that use the provided source
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listConnectionsBySources(
       sourceIds: List<UUID>,
       includeDeleted: Boolean,
@@ -1213,7 +1234,6 @@ class ConnectionServiceJooqImpl
      * @return connections that use the provided destination
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listConnectionsByDestinations(
       destinationIds: List<UUID>,
       includeDeleted: Boolean,
@@ -1281,7 +1301,6 @@ class ConnectionServiceJooqImpl
      * @return List of connections that use the actor definition.
      * @throws IOException you never know when you IO
      */
-    @Throws(IOException::class)
     override fun listConnectionsByActorDefinitionIdAndType(
       actorDefinitionId: UUID,
       actorTypeValue: String,
@@ -1290,14 +1309,17 @@ class ConnectionServiceJooqImpl
     ): List<StandardSync> {
       val actorDefinitionJoinCondition =
         when (ActorType.valueOf(actorTypeValue)) {
-          ActorType.source ->
+          ActorType.source -> {
             Tables.ACTOR.ACTOR_TYPE
               .eq(ActorType.source)
               .and(Tables.ACTOR.ID.eq(Tables.CONNECTION.SOURCE_ID))
-          ActorType.destination ->
+          }
+
+          ActorType.destination -> {
             Tables.ACTOR.ACTOR_TYPE
               .eq(ActorType.destination)
               .and(Tables.ACTOR.ID.eq(Tables.CONNECTION.DESTINATION_ID))
+          }
         }
 
       val connectionAndOperationIdsResult =
@@ -1365,7 +1387,6 @@ class ConnectionServiceJooqImpl
      * @return List of connections matching the given definition and actor IDs.
      * @throws IOException in case of database access issues
      */
-    @Throws(IOException::class)
     override fun listConnectionSummaryByActorDefinitionIdAndActorIds(
       actorDefinitionId: UUID,
       actorTypeValue: String,
@@ -1373,14 +1394,17 @@ class ConnectionServiceJooqImpl
     ): List<ConnectionSummary> {
       val actorJoinCondition =
         when (ActorType.valueOf(actorTypeValue)) {
-          ActorType.source ->
+          ActorType.source -> {
             Tables.ACTOR.ACTOR_TYPE
               .eq(ActorType.source)
               .and(Tables.ACTOR.ID.eq(Tables.CONNECTION.SOURCE_ID))
-          ActorType.destination ->
+          }
+
+          ActorType.destination -> {
             Tables.ACTOR.ACTOR_TYPE
               .eq(ActorType.destination)
               .and(Tables.ACTOR.ID.eq(Tables.CONNECTION.DESTINATION_ID))
+          }
         }
 
       val actorIdFilter = Tables.ACTOR.ID.`in`(actorIds)
@@ -1427,7 +1451,6 @@ class ConnectionServiceJooqImpl
      * @throws ConfigNotFoundException if the config does not exist
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(ConfigNotFoundException::class, IOException::class)
     override fun getAllStreamsForConnection(connectionId: UUID): List<StreamDescriptor> {
       try {
         val standardSync = getStandardSync(connectionId)
@@ -1449,7 +1472,6 @@ class ConnectionServiceJooqImpl
      * @throws ConfigNotFoundException if the config does not exist
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     override fun getConfiguredCatalogForConnection(connectionId: UUID): ConfiguredAirbyteCatalog {
       val standardSync = getStandardSync(connectionId)
       return standardSync.catalog
@@ -1462,7 +1484,6 @@ class ConnectionServiceJooqImpl
      * @return dataplane group name
      * @throws IOException exception while interacting with the db
      */
-    @Throws(IOException::class)
     override fun getDataplaneGroupNameForConnection(connectionId: UUID): String {
       val nameString =
         database
@@ -1507,7 +1528,6 @@ class ConnectionServiceJooqImpl
      * @param connectionId ID of the connection to check connectors for
      * @return boolean indicating if an alpha or beta connector is used by the connection
      */
-    @Throws(IOException::class)
     override fun getConnectionHasAlphaOrBetaConnector(connectionId: UUID): Boolean {
       val releaseStageAlphaOrBeta =
         Tables.ACTOR_DEFINITION_VERSION.RELEASE_STAGE
@@ -1536,7 +1556,6 @@ class ConnectionServiceJooqImpl
       return countResult!! > 0
     }
 
-    @Throws(IOException::class)
     override fun listEarlySyncJobs(
       freeUsageInterval: Int,
       jobsFetchRange: Int,
@@ -1558,7 +1577,6 @@ class ConnectionServiceJooqImpl
      * @return set of connection ids that were updated
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun disableConnectionsById(connectionIds: List<UUID>): Set<UUID> =
       database.transaction { ctx: DSLContext ->
         ctx
@@ -1577,19 +1595,44 @@ class ConnectionServiceJooqImpl
           .fetchSet(Tables.CONNECTION.ID)
       }
 
-    @Throws(IOException::class)
+    override fun lockConnectionsById(
+      connectionIds: Collection<UUID>,
+      statusReason: String,
+    ): Set<UUID> =
+      database.transaction { ctx: DSLContext ->
+        ctx
+          .update(Tables.CONNECTION)
+          .set(
+            Tables.CONNECTION.UPDATED_AT,
+            OffsetDateTime.now(),
+          ).set(
+            Tables.CONNECTION.STATUS,
+            StatusType.locked,
+          ).set(
+            Tables.CONNECTION.STATUS_REASON,
+            statusReason,
+          ).where(
+            Tables.CONNECTION.ID
+              .`in`(connectionIds),
+          ).returning(Tables.CONNECTION.ID)
+          .fetchSet(Tables.CONNECTION.ID)
+      }
+
     override fun listConnectionIdsForWorkspace(workspaceId: UUID): List<UUID> =
       database.query { ctx: DSLContext ->
+        val sourceActor = Tables.ACTOR.`as`("source_actor")
+        val destinationActor = Tables.ACTOR.`as`("destination_actor")
         ctx
-          .select(Tables.CONNECTION.ID)
+          .selectDistinct(Tables.CONNECTION.ID)
           .from(Tables.CONNECTION)
-          .join(Tables.ACTOR)
-          .on(Tables.ACTOR.ID.eq(Tables.CONNECTION.SOURCE_ID))
-          .where(Tables.ACTOR.WORKSPACE_ID.eq(workspaceId))
+          .leftJoin(sourceActor)
+          .on(sourceActor.ID.eq(Tables.CONNECTION.SOURCE_ID))
+          .leftJoin(destinationActor)
+          .on(destinationActor.ID.eq(Tables.CONNECTION.DESTINATION_ID))
+          .where(sourceActor.WORKSPACE_ID.eq(workspaceId).or(destinationActor.WORKSPACE_ID.eq(workspaceId)))
           .fetchInto(UUID::class.java)
       }
 
-    @Throws(IOException::class)
     override fun listConnectionIdsForOrganization(organizationId: UUID): List<UUID> =
       database.query { ctx: DSLContext ->
         ctx
@@ -1604,6 +1647,113 @@ class ConnectionServiceJooqImpl
           .fetchInto(UUID::class.java)
       }
 
+    override fun listConnectionIdsForOrganizationAndActorDefinitions(
+      organizationId: UUID,
+      actorDefinitionIds: Collection<UUID>,
+      actorType: io.airbyte.config.ActorType,
+    ): List<UUID> {
+      val actorIdField =
+        when (actorType) {
+          io.airbyte.config.ActorType.SOURCE -> Tables.CONNECTION.SOURCE_ID
+          io.airbyte.config.ActorType.DESTINATION -> Tables.CONNECTION.DESTINATION_ID
+        }
+      val actorDefinitionIdsCondition =
+        when {
+          actorDefinitionIds.isNotEmpty() -> Tables.ACTOR.ACTOR_DEFINITION_ID.`in`(actorDefinitionIds)
+          else -> DSL.noCondition()
+        }
+
+      return database.query { ctx: DSLContext ->
+        ctx
+          .select(Tables.CONNECTION.ID)
+          .from(Tables.CONNECTION)
+          .join(Tables.ACTOR)
+          .on(Tables.ACTOR.ID.eq(actorIdField))
+          .and(actorDefinitionIdsCondition)
+          .join(Tables.WORKSPACE)
+          .on(Tables.WORKSPACE.ID.eq(Tables.ACTOR.WORKSPACE_ID))
+          .where(Tables.WORKSPACE.ORGANIZATION_ID.eq(organizationId))
+          .and(Tables.CONNECTION.STATUS.ne(StatusType.deprecated))
+          .fetchInto(UUID::class.java)
+      }
+    }
+
+    override fun listConnectionIdsForOrganizationWithMappers(organizationId: UUID): List<UUID> =
+      database.query { ctx: DSLContext ->
+        ctx
+          .select(Tables.CONNECTION.ID)
+          .from(Tables.CONNECTION)
+          .join(Tables.ACTOR)
+          .on(Tables.ACTOR.ID.eq(Tables.CONNECTION.SOURCE_ID))
+          .join(Tables.WORKSPACE)
+          .on(Tables.WORKSPACE.ID.eq(Tables.ACTOR.WORKSPACE_ID))
+          .where(Tables.WORKSPACE.ORGANIZATION_ID.eq(organizationId))
+          .and(Tables.CONNECTION.STATUS.ne(StatusType.deprecated))
+          .and(
+            DSL.field(
+              "jsonb_path_exists({0}, {1})",
+              Boolean::class.java,
+              Tables.CONNECTION.CATALOG,
+              DSL.inline("$.streams[*].mappers ? (@.size() > 0)"),
+            ),
+          ).fetchInto(UUID::class.java)
+      }
+
+    override fun listSubHourConnectionIdsForOrganization(organizationId: UUID): List<UUID> =
+      database.query { ctx: DSLContext ->
+        ctx
+          .select(Tables.CONNECTION.ID)
+          .from(Tables.CONNECTION)
+          .join(Tables.ACTOR)
+          .on(Tables.ACTOR.ID.eq(Tables.CONNECTION.SOURCE_ID))
+          .join(Tables.WORKSPACE)
+          .on(Tables.WORKSPACE.ID.eq(Tables.ACTOR.WORKSPACE_ID))
+          .where(Tables.WORKSPACE.ORGANIZATION_ID.eq(organizationId))
+          .and(Tables.CONNECTION.STATUS.ne(StatusType.deprecated))
+          .and(Tables.CONNECTION.SCHEDULE_TYPE.eq(ScheduleType.basic_schedule))
+          .and(
+            DSL.condition(
+              "jsonb_path_exists(({0}), '$.basicSchedule')",
+              Tables.CONNECTION.SCHEDULE_DATA,
+            ),
+          ).and(
+            DSL
+              .field(
+                "jsonb_extract_path_text(({0}), 'basicSchedule', 'timeUnit')",
+                String::class.java,
+                Tables.CONNECTION.SCHEDULE_DATA,
+              ).eq("minutes"),
+          ).and(
+            DSL
+              .field(
+                "(jsonb_extract_path_text(({0}), 'basicSchedule', 'units')::int)",
+                Int::class.java,
+                Tables.CONNECTION.SCHEDULE_DATA,
+              ).lt(60),
+          ).fetchInto(UUID::class.java)
+      }
+
+    override fun listConnectionCronSchedulesForOrganization(organizationId: UUID): List<ConnectionCronSchedule> =
+      database.query { ctx: DSLContext ->
+        ctx
+          .select(Tables.CONNECTION.ID, Tables.CONNECTION.SCHEDULE_DATA)
+          .from(Tables.CONNECTION)
+          .join(Tables.ACTOR)
+          .on(Tables.ACTOR.ID.eq(Tables.CONNECTION.SOURCE_ID))
+          .join(Tables.WORKSPACE)
+          .on(Tables.WORKSPACE.ID.eq(Tables.ACTOR.WORKSPACE_ID))
+          .where(Tables.WORKSPACE.ORGANIZATION_ID.eq(organizationId))
+          .and(Tables.CONNECTION.STATUS.ne(StatusType.deprecated))
+          .and(Tables.CONNECTION.SCHEDULE_TYPE.eq(ScheduleType.cron))
+          .fetch()
+          .map { record ->
+            ConnectionCronSchedule(
+              record.get(Tables.CONNECTION.ID),
+              Jsons.deserialize(record.get(Tables.CONNECTION.SCHEDULE_DATA).data(), ScheduleData::class.java),
+            )
+          }
+      }
+
     private fun getEarlySyncJobsFromResult(result: Result<Record>): Set<Long> {
       // Transform the result to a list of early sync job ids
       // the rest of the fields are not used, we aim to keep the set small
@@ -1614,7 +1764,6 @@ class ConnectionServiceJooqImpl
       return earlySyncJobs.filterNotNull().toSet()
     }
 
-    @Throws(IOException::class)
     private fun listStandardSyncWithMetadata(configId: Optional<UUID>): List<StandardSync> {
       val result =
         database.query { ctx: DSLContext ->
@@ -1635,29 +1784,17 @@ class ConnectionServiceJooqImpl
 
       val connectionIds = result.map { record: Record -> record.get(Tables.CONNECTION.ID) }
       val tagsByConnection = getTagsByConnectionIds(connectionIds)
+      val notificationConfigurationRecords = getNotificationConfigurations(configId)
 
       val standardSyncs: MutableList<StandardSync> = ArrayList()
       for (record in result) {
-        val notificationConfigurationRecords: List<NotificationConfigurationRecord> =
-          database.query { ctx: DSLContext ->
-            if (configId.isPresent) {
-              return@query ctx
-                .selectFrom<NotificationConfigurationRecord>(Tables.NOTIFICATION_CONFIGURATION)
-                .where(Tables.NOTIFICATION_CONFIGURATION.CONNECTION_ID.eq(configId.get()))
-                .fetch()
-            } else {
-              return@query ctx
-                .selectFrom<NotificationConfigurationRecord>(Tables.NOTIFICATION_CONFIGURATION)
-                .fetch()
-            }
-          }
-
+        val connectionId = record.get(Tables.CONNECTION.ID)
         val standardSync =
-          DbConverter.buildStandardSync(
+          buildStandardSync(
             record,
-            connectionOperationIds(record.get(Tables.CONNECTION.ID)),
+            connectionOperationIds(connectionId),
             notificationConfigurationRecords,
-            tagsByConnection[record.get(Tables.CONNECTION.ID)]!!,
+            tagsByConnection[connectionId]!!,
           )
         if (ScheduleHelpers.isScheduleTypeMismatch(standardSync)) {
           throw RuntimeException("unexpected schedule type mismatch")
@@ -1667,7 +1804,21 @@ class ConnectionServiceJooqImpl
       return standardSyncs
     }
 
-    @Throws(IOException::class)
+    private fun getNotificationConfigurations(configId: Optional<UUID>): List<NotificationConfigurationRecord> {
+      return database.query { ctx: DSLContext ->
+        if (configId.isPresent) {
+          return@query ctx
+            .selectFrom(Tables.NOTIFICATION_CONFIGURATION)
+            .where(Tables.NOTIFICATION_CONFIGURATION.CONNECTION_ID.eq(configId.get()))
+            .fetch()
+        } else {
+          return@query ctx
+            .selectFrom(Tables.NOTIFICATION_CONFIGURATION)
+            .fetch()
+        }
+      }
+    }
+
     private fun connectionOperationIds(connectionId: UUID): List<UUID> {
       val result =
         database.query { ctx: DSLContext ->
@@ -1690,6 +1841,12 @@ class ConnectionServiceJooqImpl
       standardSync: StandardSync,
       ctx: DSLContext,
     ) {
+      WorkspaceWebhookConfigRepository.validateConnectionOperations(
+        ctx,
+        standardSync.sourceId,
+        standardSync.connectionId,
+        standardSync.operationIds.toSet(),
+      )
       val timestamp = OffsetDateTime.now()
       val isExistingConfig =
         ctx.fetchExists(
@@ -1725,6 +1882,7 @@ class ConnectionServiceJooqImpl
               standardSync.status.value().toEnum<StatusType>()!!
             },
           ).set(Tables.CONNECTION.SCHEDULE, JSONB.valueOf(Jsons.serialize(standardSync.schedule)))
+          .set(Tables.CONNECTION.STATUS_REASON, standardSync.statusReason)
           .set(Tables.CONNECTION.MANUAL, standardSync.manual)
           .set(
             Tables.CONNECTION.SCHEDULE_TYPE,
@@ -1741,6 +1899,7 @@ class ConnectionServiceJooqImpl
           .set(Tables.CONNECTION.SOURCE_CATALOG_ID, standardSync.sourceCatalogId)
           .set(Tables.CONNECTION.DESTINATION_CATALOG_ID, standardSync.destinationCatalogId)
           .set(Tables.CONNECTION.BREAKING_CHANGE, standardSync.breakingChange)
+          .set(Tables.CONNECTION.ON_DEMAND_ENABLED, standardSync.onDemandEnabled ?: false)
           .where(Tables.CONNECTION.ID.eq(standardSync.connectionId))
           .execute()
 
@@ -1791,6 +1950,7 @@ class ConnectionServiceJooqImpl
               standardSync.status.value().toEnum<StatusType>()!!
             },
           ).set(Tables.CONNECTION.SCHEDULE, JSONB.valueOf(Jsons.serialize(standardSync.schedule)))
+          .set(Tables.CONNECTION.STATUS_REASON, standardSync.statusReason)
           .set(Tables.CONNECTION.MANUAL, standardSync.manual)
           .set(
             Tables.CONNECTION.SCHEDULE_TYPE,
@@ -1806,6 +1966,7 @@ class ConnectionServiceJooqImpl
           ).set(Tables.CONNECTION.SOURCE_CATALOG_ID, standardSync.sourceCatalogId)
           .set(Tables.CONNECTION.DESTINATION_CATALOG_ID, standardSync.destinationCatalogId)
           .set(Tables.CONNECTION.BREAKING_CHANGE, standardSync.breakingChange)
+          .set(Tables.CONNECTION.ON_DEMAND_ENABLED, standardSync.onDemandEnabled ?: false)
           .set(Tables.CONNECTION.CREATED_AT, timestamp)
           .set(Tables.CONNECTION.UPDATED_AT, timestamp)
           .execute()
@@ -1856,8 +2017,8 @@ class ConnectionServiceJooqImpl
             .fetchSet(Tables.CONNECTION_TAG.TAG_ID),
         )
 
-      val tagsToDelete: Set<UUID?> = Sets.difference(existingTagIds, newTagIds)
-      val tagsToInsert: Set<UUID?> = Sets.difference(newTagIds, existingTagIds)
+      val tagsToDelete: Set<UUID?> = existingTagIds - newTagIds
+      val tagsToInsert: Set<UUID?> = newTagIds - existingTagIds
 
       // Bulk delete any removed tags
       if (!tagsToDelete.isEmpty()) {
@@ -2012,7 +2173,6 @@ class ConnectionServiceJooqImpl
       }
     }
 
-    @Throws(IOException::class)
     override fun actorSyncsAnyListedStream(
       actorId: UUID,
       streamNames: List<String>,
@@ -2037,14 +2197,10 @@ class ConnectionServiceJooqImpl
 
         // can be null when connection has no connectionOperations
         val operationIds =
-          if (operationIdsFromRecord == null) {
-            Collections.emptyList()
-          } else {
-            Arrays
-              .stream(operationIdsFromRecord.split(OPERATION_IDS_AGG_DELIMITER.toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray())
-              .map { name: String? -> UUID.fromString(name) }
-              .toList()
+          operationIdsFromRecord?.split(OPERATION_IDS_AGG_DELIMITER.toRegex())?.dropLastWhile { it.isEmpty() }?.map { name: String? ->
+            UUID.fromString(name)
           }
+            ?: emptyList()
 
         val connectionId = record.get(Tables.CONNECTION.ID)
         val notificationConfigurationsForConnection =
@@ -2082,14 +2238,10 @@ class ConnectionServiceJooqImpl
 
         // can be null when connection has no connectionOperations
         val operationIds =
-          if (operationIdsFromRecord == null) {
-            emptyList()
-          } else {
-            Arrays
-              .stream(operationIdsFromRecord.split(OPERATION_IDS_AGG_DELIMITER.toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray())
-              .map { name: String? -> UUID.fromString(name) }
-              .toList()
+          operationIdsFromRecord?.split(OPERATION_IDS_AGG_DELIMITER.toRegex())?.dropLastWhile { it.isEmpty() }?.map { name: String? ->
+            UUID.fromString(name)
           }
+            ?: emptyList()
 
         val connectionId = record.get(Tables.CONNECTION.ID)
         val notificationConfigurationsForConnection =
@@ -2098,13 +2250,12 @@ class ConnectionServiceJooqImpl
             .filter { notificationConfiguration: NotificationConfigurationRecord -> notificationConfiguration.connectionId == connectionId }
             .toList()
         standardSyncs
-          .add(DbConverter.buildStandardSync(record, operationIds, notificationConfigurationsForConnection, tagsByConnectionId[connectionId]!!))
+          .add(buildStandardSync(record, operationIds, notificationConfigurationsForConnection, tagsByConnectionId[connectionId]!!))
       }
 
       return standardSyncs
     }
 
-    @Throws(IOException::class)
     private fun getNotificationConfigurationByConnectionIds(connectionIds: List<UUID?>): List<NotificationConfigurationRecord> =
       database.query { ctx: DSLContext ->
         ctx
@@ -2113,7 +2264,6 @@ class ConnectionServiceJooqImpl
           .fetch()
       }
 
-    @Throws(IOException::class)
     private fun getTagsByConnectionIds(connectionIds: List<UUID>): Map<UUID, List<TagRecord>> {
       val records: List<Record> =
         database.query { ctx: DSLContext ->
@@ -2162,26 +2312,20 @@ class ConnectionServiceJooqImpl
 
         // can be null when connection has no connectionOperations
         val operationIds =
-          if (operationIdsFromRecord == null) {
-            emptyList()
-          } else {
-            Arrays
-              .stream(operationIdsFromRecord.split(OPERATION_IDS_AGG_DELIMITER.toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray())
-              .map { name: String? -> UUID.fromString(name) }
-              .toList()
+          operationIdsFromRecord?.split(OPERATION_IDS_AGG_DELIMITER.toRegex())?.dropLastWhile { it.isEmpty() }?.map { name: String? ->
+            UUID.fromString(name)
           }
+            ?: emptyList()
 
         val connectionId = record.get(Tables.CONNECTION.ID)
         val notificationConfigurationsForConnection =
           allNeededNotificationConfigurations
-            .stream()
             .filter { notificationConfiguration: NotificationConfigurationRecord -> notificationConfiguration.connectionId == connectionId }
-            .toList()
         workspaceIdToStandardSync
           .computeIfAbsent(
             record.get(Tables.ACTOR.WORKSPACE_ID),
-          ) { v: UUID? -> ArrayList() }
-          .add(DbConverter.buildStandardSync(record, operationIds, notificationConfigurationsForConnection, tagsByConnectionId[connectionId]!!))
+          ) { _: UUID? -> mutableListOf() }
+          .add(buildStandardSync(record, operationIds, notificationConfigurationsForConnection, tagsByConnectionId[connectionId]!!))
       }
 
       return workspaceIdToStandardSync
@@ -2194,7 +2338,6 @@ class ConnectionServiceJooqImpl
      * @return List of stream configurations containing namespace settings and stream details
      * @throws IOException if there is an issue while interacting with db
      */
-    @Throws(IOException::class)
     override fun listStreamsForDestination(
       destinationId: UUID,
       connectionId: UUID?,
@@ -2258,7 +2401,7 @@ class ConnectionServiceJooqImpl
               .withStreamName(record.get("stream_name", String::class.java))
               .withStreamNamespace(record.get("stream_namespace", String::class.java))
               .withConnectionIds(
-                Arrays.asList(
+                listOf(
                   *record.get(
                     "connection_ids",
                     Array<UUID>::class.java,
@@ -2350,7 +2493,7 @@ class ConnectionServiceJooqImpl
       /**
        * Fetch if a notification is enabled in a standard sync based on the notification type.
        */
-      @VisibleForTesting
+      @InternalForTesting
       fun getNotificationEnabled(
         standardSync: StandardSync,
         notificationType: NotificationType,
@@ -2405,12 +2548,12 @@ class ConnectionServiceJooqImpl
           }.collect(Collectors.toList())
     }
 
-    @Throws(IOException::class)
     override fun getConnectionStatusCounts(workspaceId: UUID): ConnectionService.ConnectionStatusCounts {
       val sql =
         """
         SELECT
           COALESCE(SUM(CASE WHEN c.status != 'inactive' AND lj.latest_status = 'running' THEN 1 ELSE 0 END), 0) AS running,
+          COALESCE(SUM(CASE WHEN c.status != 'inactive' AND lj.latest_status = 'queued' THEN 1 ELSE 0 END), 0) AS queued,
           COALESCE(SUM(CASE WHEN c.status != 'inactive' AND lj.latest_status = 'succeeded' THEN 1 ELSE 0 END), 0) AS healthy,
           COALESCE(SUM(CASE WHEN c.status != 'inactive' AND lj.latest_status IN ('failed', 'cancelled', 'incomplete') THEN 1 ELSE 0 END), 0) AS failed,
           COALESCE(SUM(CASE WHEN c.status = 'inactive' THEN 1 ELSE 0 END), 0) AS paused,
@@ -2434,6 +2577,7 @@ class ConnectionServiceJooqImpl
         val result = ctx.fetch(sql, workspaceId)[0]
         ConnectionService.ConnectionStatusCounts(
           result.get("running", Int::class.java),
+          result.get("queued", Int::class.java),
           result.get("healthy", Int::class.java),
           result.get("failed", Int::class.java),
           result.get("paused", Int::class.java),

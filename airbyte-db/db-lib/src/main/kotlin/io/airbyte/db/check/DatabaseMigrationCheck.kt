@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.check
@@ -66,7 +66,6 @@ interface DatabaseMigrationCheck {
    *
    * @throws DatabaseCheckException if unable to perform the check.
    */
-  @Throws(DatabaseCheckException::class)
   fun check() {
     val startTime = System.currentTimeMillis()
     val sleepTime: Long = timeoutMs / NUM_POLL_TIMES

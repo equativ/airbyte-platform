@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -40,7 +40,6 @@ internal class V0_50_23_004__NaivelyBackfillSupportLevelForActorDefitionVersionT
   }
 
   @Test
-  @Throws(Exception::class)
   fun testBackfillSupportLevel() {
     val ctx = dslContext!!
 

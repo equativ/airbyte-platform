@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.init
@@ -9,6 +9,7 @@ import io.airbyte.commons.version.AirbyteProtocolVersionRange
 import io.airbyte.commons.version.Version
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.BreakingChanges
+import io.airbyte.config.Configs
 import io.airbyte.config.Configs.SeedDefinitionsProviderType
 import io.airbyte.config.ConnectorEnumRolloutState
 import io.airbyte.config.ConnectorRegistryDestinationDefinition
@@ -24,7 +25,6 @@ import io.airbyte.config.helpers.ConnectorRegistryConverters
 import io.airbyte.config.init.ApplyDefinitionMetricsHelper.DefinitionProcessingFailureReason
 import io.airbyte.config.init.ApplyDefinitionMetricsHelper.DefinitionProcessingSuccessOutcome
 import io.airbyte.config.persistence.ActorDefinitionVersionResolver
-import io.airbyte.config.persistence.ConfigNotFoundException
 import io.airbyte.config.specs.DefinitionsProvider
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectorRolloutService
@@ -35,7 +35,6 @@ import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.persistence.job.JobPersistence
 import io.airbyte.protocol.models.v0.ConnectorSpecification
-import io.airbyte.validation.json.JsonValidationException
 import io.micrometer.core.instrument.Counter
 import io.mockk.confirmVerified
 import io.mockk.every
@@ -50,12 +49,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
-import java.io.IOException
 import java.time.Instant
 import java.util.Optional
 import java.util.UUID
-import java.util.stream.Stream
 
 /**
  * Test suite for the [ApplyDefinitionsHelper] class.
@@ -89,6 +87,7 @@ internal class ApplyDefinitionsHelperTest {
         actorDefinitionVersionResolver,
         airbyteCompatibleConnectorsValidator,
         connectorRolloutService,
+        Configs.AirbyteEdition.CLOUD,
       )
 
     every { actorDefinitionService.getActorDefinitionIdsInUse() } returns emptySet()
@@ -111,7 +110,6 @@ internal class ApplyDefinitionsHelperTest {
     justRun { supportStateUpdater.updateSupportStates() }
   }
 
-  @Throws(IOException::class)
   private fun mockSeedInitialDefinitions() {
     val seededDefinitionsAndDefaultVersions: MutableMap<UUID, ActorDefinitionVersion> = HashMap()
     seededDefinitionsAndDefaultVersions[POSTGRES_ID] =
@@ -121,7 +119,6 @@ internal class ApplyDefinitionsHelperTest {
     every { actorDefinitionService.getActorDefinitionIdsToDefaultVersionsMap() } returns seededDefinitionsAndDefaultVersions
   }
 
-  @Throws(IOException::class)
   private fun verifyActorDefinitionServiceInteractions() {
     verify { actorDefinitionService.getActorDefinitionIdsToDefaultVersionsMap() }
     verify { actorDefinitionService.getActorDefinitionIdsInUse() }
@@ -129,12 +126,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `a new connector should always be written`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -178,12 +169,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `a connector with release candidate should write RC ADVS and ConnectorRollout`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -289,12 +274,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("invalidInsertStates")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `applyReleaseCandidates should not write ConnectorRollout if a rollout exists in a non-canceled state`(state: ConnectorEnumRolloutState) {
     mockSeedInitialDefinitions()
     every { definitionsProvider.getSourceDefinitions() } returns listOf(SOURCE_POSTGRES_WITH_RC)
@@ -357,12 +336,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("validInsertStates")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `applyReleaseCandidates should write ConnectorRollout if a rollout exists in canceled state`(state: ConnectorEnumRolloutState) {
     mockSeedInitialDefinitions()
 
@@ -474,13 +447,56 @@ internal class ApplyDefinitionsHelperTest {
   }
 
   @ParameterizedTest
+  @EnumSource(Configs.AirbyteEdition::class, names = ["COMMUNITY"])
+  fun `applyReleaseCandidates should not write ConnectorRollout if not on Cloud`(airbyteEdition: Configs.AirbyteEdition) {
+    val helper =
+      ApplyDefinitionsHelper(
+        definitionsProvider,
+        seedDefinitionsProviderType,
+        jobPersistence,
+        actorDefinitionService,
+        sourceService,
+        destinationService,
+        metricClient,
+        supportStateUpdater,
+        actorDefinitionVersionResolver,
+        airbyteCompatibleConnectorsValidator,
+        connectorRolloutService,
+        airbyteEdition,
+      )
+    mockSeedInitialDefinitions()
+
+    val fakeAdvId = UUID.randomUUID()
+    val fakeInitialAdvId = UUID.randomUUID()
+    val insertedAdvSource = ConnectorRegistryConverters.toActorDefinitionVersion(SOURCE_POSTGRES_RC).withVersionId(fakeAdvId)
+    val insertedInitialAdvSource = ConnectorRegistryConverters.toActorDefinitionVersion(SOURCE_POSTGRES_RC).withVersionId(fakeInitialAdvId)
+    val insertedAdvDestination = ConnectorRegistryConverters.toActorDefinitionVersion(DESTINATION_S3_RC).withVersionId(fakeAdvId)
+    val insertedInitialAdvDestination = ConnectorRegistryConverters.toActorDefinitionVersion(DESTINATION_S3_RC).withVersionId(fakeInitialAdvId)
+
+    every {
+      actorDefinitionService.writeActorDefinitionVersion(any())
+    } returns
+      insertedAdvSource andThen insertedAdvDestination
+    every {
+      actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(any())
+    } returns Optional.of(insertedInitialAdvSource) andThen Optional.of(insertedInitialAdvDestination)
+
+    val rcSourceDefinitions = listOf(SOURCE_POSTGRES_RC)
+    val rcDestinationDefinitions = listOf(DESTINATION_S3_RC)
+
+    helper.applyReleaseCandidates(rcSourceDefinitions)
+    helper.applyReleaseCandidates(rcDestinationDefinitions)
+
+    verify(exactly = 0) {
+      actorDefinitionService.writeActorDefinitionVersion(any())
+    }
+    verify(exactly = 0) {
+      connectorRolloutService.insertConnectorRollout(any())
+    }
+  }
+
+  @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `a connector with malformed release candidate should not raise an error`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -505,12 +521,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `a connector with release candidate with no initial version does not write connector rollout`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -557,12 +567,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `an existing connector that is not in use should always be updated`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -632,12 +636,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `updateAll should affect whether existing connectors in use have their versions updated`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -701,12 +699,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    JsonValidationException::class,
-    IOException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `new definitions that are incompatible with the protocol version range should not be written`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -780,12 +772,6 @@ internal class ApplyDefinitionsHelperTest {
 
   @ParameterizedTest
   @MethodSource("updateScenario")
-  @Throws(
-    JsonValidationException::class,
-    IOException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.data.ConfigNotFoundException::class,
-  )
   fun `new definitions that are incompatible with the airbyte version range should not be written`(
     updateAll: Boolean,
     reImport: Boolean,
@@ -1171,8 +1157,8 @@ internal class ApplyDefinitionsHelperTest {
         .withReleases(ConnectorReleasesDestination().withBreakingChanges(destinationRegistryBreakingChanges))
 
     @JvmStatic
-    fun updateScenario(): Stream<Arguments> =
-      Stream.of(
+    fun updateScenario() =
+      listOf(
         Arguments.of(true, true),
         Arguments.of(true, false),
         Arguments.of(false, false),
@@ -1180,8 +1166,8 @@ internal class ApplyDefinitionsHelperTest {
       )
 
     @JvmStatic
-    fun updateScenarioWithSeedType(): Stream<Arguments> =
-      Stream.of(
+    fun updateScenarioWithSeedType() =
+      listOf(
         Arguments.of(true, true, SeedDefinitionsProviderType.REMOTE),
         Arguments.of(true, false, SeedDefinitionsProviderType.REMOTE),
         Arguments.of(false, false, SeedDefinitionsProviderType.REMOTE),

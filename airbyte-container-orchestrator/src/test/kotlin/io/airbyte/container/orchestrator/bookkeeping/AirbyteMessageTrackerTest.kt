@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
@@ -9,6 +9,7 @@ import io.airbyte.container.orchestrator.persistence.SyncPersistence
 import io.airbyte.container.orchestrator.worker.context.ReplicationInputFeatureFlagReader
 import io.airbyte.featureflag.LogConnectorMessages
 import io.airbyte.featureflag.LogStateMsgs
+import io.airbyte.micronaut.runtime.AirbyteContainerOrchestratorConfig
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.protocol.models.v0.AirbyteMessage
@@ -17,6 +18,7 @@ import io.airbyte.protocol.models.v0.Config
 import io.airbyte.protocol.models.v0.StreamDescriptor
 import io.airbyte.workers.helper.FailureHelper.destinationFailure
 import io.airbyte.workers.helper.FailureHelper.sourceFailure
+import io.airbyte.workers.helper.MAX_FAILURES_TO_KEEP
 import io.airbyte.workers.models.ArchitectureConstants
 import io.airbyte.workers.testutils.AirbyteMessageUtils
 import io.mockk.Called
@@ -54,7 +56,7 @@ internal class AirbyteMessageTrackerTest {
         replicationInputFeatureFlagReader = replicationInputFeatureFlagReader,
         replicationInput = replicationInput,
         syncPersistence = syncPersistence,
-        platformMode = ArchitectureConstants.ORCHESTRATOR,
+        airbyteContainerOrchestratorConfig = AirbyteContainerOrchestratorConfig(platformMode = ArchitectureConstants.ORCHESTRATOR),
       )
   }
 
@@ -122,7 +124,7 @@ internal class AirbyteMessageTrackerTest {
     val config = mockk<Config>(relaxed = true)
     val control = AirbyteMessageUtils.createConfigControlMessage(config, 0.0)
 
-    messageTracker.acceptFromSource(control!!)
+    messageTracker.acceptFromSource(control)
 
     verify { syncPersistence wasNot Called }
   }
@@ -142,7 +144,7 @@ internal class AirbyteMessageTrackerTest {
   fun testAcceptFromDestinationTraceAnalytics() {
     val trace = AirbyteMessageUtils.createAnalyticsTraceMessage("abc", "def")
 
-    messageTracker.acceptFromDestination(trace!!)
+    messageTracker.acceptFromDestination(trace)
 
     verify { syncPersistence wasNot Called }
   }
@@ -151,7 +153,7 @@ internal class AirbyteMessageTrackerTest {
   fun testAcceptFromSourceTraceAnalytics() {
     val trace = AirbyteMessageUtils.createAnalyticsTraceMessage("abc", "def")
 
-    messageTracker.acceptFromSource(trace!!)
+    messageTracker.acceptFromSource(trace)
 
     verify { syncPersistence wasNot Called }
   }
@@ -211,9 +213,69 @@ internal class AirbyteMessageTrackerTest {
     val config = mockk<Config>(relaxed = true)
     val control = AirbyteMessageUtils.createConfigControlMessage(config, 0.0)
 
-    messageTracker.acceptFromDestination(control!!)
+    messageTracker.acceptFromDestination(control)
 
     verify { syncPersistence wasNot Called }
+  }
+
+  @Test
+  fun testErrorTraceMessageFailureCapsSourceErrors() {
+    val messages = (300 downTo 1).map { AirbyteMessageUtils.createErrorMessage("source trace $it", it.toDouble()) }
+    messages.forEach(messageTracker::acceptFromSource)
+
+    val before = System.currentTimeMillis()
+    val failures = messageTracker.errorTraceMessageFailure(123, 2)
+    val after = System.currentTimeMillis()
+
+    assertEquals(MAX_FAILURES_TO_KEEP + 1, failures.size)
+    assertEquals(messages.reversed().take(MAX_FAILURES_TO_KEEP).map { sourceFailure(it.trace, 123, 2) }, failures.take(MAX_FAILURES_TO_KEEP))
+    assertEquals(FailureReason.FailureType.SYSTEM_ERROR, failures.last().failureType)
+    assertEquals(FailureReason.FailureOrigin.AIRBYTE_PLATFORM, failures.last().failureOrigin)
+    assertTrue(failures.last().timestamp in before..after, "${failures.last()}")
+    assertEquals(
+      "Additional failures were truncated for performance reasons. Check logs for complete failure details.",
+      failures.last().externalMessage,
+    )
+    assertEquals(
+      "Truncated ${300 - MAX_FAILURES_TO_KEEP} additional connector error trace messages to prevent serialization issues",
+      failures.last().internalMessage,
+    )
+  }
+
+  @Test
+  fun testErrorTraceMessageFailureAtLimit() {
+    val messages = (MAX_FAILURES_TO_KEEP downTo 1).map { AirbyteMessageUtils.createErrorMessage("source trace $it", it.toDouble()) }
+    messages.forEach(messageTracker::acceptFromSource)
+
+    assertEquals(messages.reversed().map { sourceFailure(it.trace, 123, 2) }, messageTracker.errorTraceMessageFailure(123, 2))
+  }
+
+  @Test
+  fun testErrorTraceMessageFailureCapsMixedErrorsInTimestampOrder() {
+    val messages = (30 downTo 1).map { AirbyteMessageUtils.createErrorMessage("trace $it", it.toDouble()) }
+    messages.forEachIndexed { index, message ->
+      if (index % 2 == 0) {
+        messageTracker.acceptFromSource(message)
+      } else {
+        messageTracker.acceptFromDestination(message)
+      }
+    }
+    val expected =
+      messages
+        .mapIndexed { index, message ->
+          if (index % 2 == 0) sourceFailure(message.trace, 123, 2) else destinationFailure(message.trace, 123, 2)
+        }.sortedBy { it.timestamp }
+        .take(MAX_FAILURES_TO_KEEP)
+
+    val failures = messageTracker.errorTraceMessageFailure(123, 2)
+
+    assertEquals(MAX_FAILURES_TO_KEEP + 1, failures.size)
+    assertEquals(expected, failures.take(MAX_FAILURES_TO_KEEP))
+    assertEquals(
+      "Truncated ${30 - MAX_FAILURES_TO_KEEP} additional connector error trace messages to prevent serialization issues",
+      failures.last().internalMessage,
+    )
+    assertEquals(FailureReason.FailureOrigin.AIRBYTE_PLATFORM, failures.last().failureOrigin)
   }
 
   @Test
@@ -249,6 +311,6 @@ internal class AirbyteMessageTrackerTest {
 
   @Test
   fun testErrorTraceMessageFailureWithNoTraceErrors() {
-    assertTrue(messageTracker.errorTraceMessageFailure(123L, 1).isEmpty())
+    assertEquals(emptyList<FailureReason>(), messageTracker.errorTraceMessageFailure(123L, 1))
   }
 }

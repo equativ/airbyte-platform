@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.micronaut
@@ -15,6 +15,7 @@ import io.micronaut.http.annotation.Filter
 import io.micronaut.http.annotation.Filter.MATCH_ALL_PATTERN
 import io.micronaut.http.filter.HttpServerFilter
 import io.micronaut.http.filter.ServerFilterChain
+import io.micronaut.http.simple.SimpleHttpRequestFactory
 import org.reactivestreams.Publisher
 import java.time.Clock
 import java.time.ZoneOffset
@@ -86,6 +87,7 @@ class WebappFilter : HttpServerFilter {
   private fun MutableHttpResponse<*>.setLastModifiedHeader() =
     apply {
       header(HttpHeaders.LAST_MODIFIED, clock.instant().atZone(ZoneOffset.UTC).format(lastModifiedFormatter))
+      header(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate, max-age=0")
     }
 }
 
@@ -123,6 +125,8 @@ internal val pathPrefixes =
     "/fonts",
     // routes is a special endpoint
     "/routes",
+    // SCIM endpoints are handled by backend controllers
+    "/scim",
   )
 
 @InternalForTesting
@@ -146,7 +150,7 @@ private fun ServerFilterChain.modifyResponse(
  */
 @InternalForTesting
 internal fun HttpRequest<*>.copy(uri: String): HttpRequest<*> =
-  HttpRequest
+  SimpleHttpRequestFactory()
     .create<Any>(this.method, uri)
     .apply {
       // copy the headers

@@ -31,10 +31,62 @@ Renders the auth.instanceAdmin.password environment variable
 {{- end }}
 
 {{/*
+Renders the global.auth.instanceAdmin.clientId value
+*/}}
+{{- define "airbyte.auth.instanceAdmin.clientId" }}
+    {{- .Values.global.auth.instanceAdmin.clientId }}
+{{- end }}
+
+{{/*
+Renders the auth.instanceAdmin.clientId secret key
+*/}}
+{{- define "airbyte.auth.instanceAdmin.clientId.secretKey" }}
+	{{- .Values.global.auth.instanceAdmin.clientIdSecretKey | default "instance-admin-client-id" }}
+{{- end }}
+
+{{/*
+Renders the auth.instanceAdmin.clientId environment variable
+*/}}
+{{- define "airbyte.auth.instanceAdmin.clientId.env" }}
+- name: AB_INSTANCE_ADMIN_CLIENT_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "airbyte.auth.bootstrap.managedSecretName" . }}
+      key: {{ include "airbyte.auth.instanceAdmin.clientId.secretKey" . }}
+{{- end }}
+
+{{/*
+Renders the global.auth.instanceAdmin.clientSecret value
+*/}}
+{{- define "airbyte.auth.instanceAdmin.clientSecret" }}
+    {{- .Values.global.auth.instanceAdmin.clientSecret }}
+{{- end }}
+
+{{/*
+Renders the auth.instanceAdmin.clientSecret secret key
+*/}}
+{{- define "airbyte.auth.instanceAdmin.clientSecret.secretKey" }}
+	{{- .Values.global.auth.instanceAdmin.clientSecretSecretKey | default "instance-admin-client-secret" }}
+{{- end }}
+
+{{/*
+Renders the auth.instanceAdmin.clientSecret environment variable
+*/}}
+{{- define "airbyte.auth.instanceAdmin.clientSecret.env" }}
+- name: AB_INSTANCE_ADMIN_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "airbyte.auth.bootstrap.managedSecretName" . }}
+      key: {{ include "airbyte.auth.instanceAdmin.clientSecret.secretKey" . }}
+{{- end }}
+
+{{/*
 Renders the set of all auth environment variables
 */}}
 {{- define "airbyte.auth.envs" }}
 {{- include "airbyte.auth.instanceAdmin.password.env" . }}
+{{- include "airbyte.auth.instanceAdmin.clientId.env" . }}
+{{- include "airbyte.auth.instanceAdmin.clientSecret.env" . }}
 {{- end }}
 
 {{/*
@@ -264,7 +316,7 @@ Renders the auth.bootstrap.security.jwtSignatureSecretKey environment variable
 Renders the global.auth.dataPlane.clientIdSecretKey value
 */}}
 {{- define "airbyte.auth.bootstrap.dataPlane.clientIdSecretKey" }}
-    {{- .Values.global.auth.dataPlane.clientIdSecretKey | default "dataplane-client-id" }}
+    {{- (default (default "dataplane-client-id" .Values.global.auth.dataPlane.clientIdSecretKey) .Values.workloadLauncher.dataPlane.clientIdSecretKey) }}
 {{- end }}
 
 {{/*
@@ -282,7 +334,7 @@ Renders the auth.bootstrap.dataPlane.clientIdSecretKey environment variable
 Renders the global.auth.dataPlane.clientSecretSecretKey value
 */}}
 {{- define "airbyte.auth.bootstrap.dataPlane.clientSecretSecretKey" }}
-    {{- .Values.global.auth.dataPlane.clientSecretSecretKey | default "dataplane-client-secret" }}
+    {{- (default (default "dataplane-client-secret" .Values.global.auth.dataPlane.clientSecretSecretKey) .Values.workloadLauncher.dataPlane.clientSecretSecretKey) }}
 {{- end }}
 
 {{/*
@@ -498,6 +550,24 @@ Renders the auth.identityProvider.oidc.clientSecret environment variable
 {{- end }}
 
 {{/*
+Renders the global.auth.identityProvider.oidc.displayName value
+*/}}
+{{- define "airbyte.auth.identityProvider.oidc.displayName" }}
+    {{- .Values.global.auth.identityProvider.oidc.displayName | default (include "airbyte.auth.identityProvider.oidc.appName" .) }}
+{{- end }}
+
+{{/*
+Renders the auth.identityProvider.oidc.displayName environment variable
+*/}}
+{{- define "airbyte.auth.identityProvider.oidc.displayName.env" }}
+- name: OIDC_DISPLAY_NAME
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: OIDC_DISPLAY_NAME
+{{- end }}
+
+{{/*
 Renders the global.auth.identityProvider.genericOidc.clientId value
 */}}
 {{- define "airbyte.auth.identityProvider.genericOidc.clientId" }}
@@ -549,6 +619,24 @@ Renders the auth.identityProvider.genericOidc.issuer environment variable
     configMapKeyRef:
       name: {{ .Release.Name }}-airbyte-env
       key: DEFAULT_REALM
+{{- end }}
+
+{{/*
+Renders the global.auth.identityProvider.genericOidc.extraScopes value
+*/}}
+{{- define "airbyte.auth.identityProvider.genericOidc.extraScopes" }}
+    {{- .Values.global.auth.identityProvider.genericOidc.extraScopes }}
+{{- end }}
+
+{{/*
+Renders the auth.identityProvider.genericOidc.extraScopes environment variable
+*/}}
+{{- define "airbyte.auth.identityProvider.genericOidc.extraScopes.env" }}
+- name: AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_OIDC_EXTRA_SCOPES
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_OIDC_EXTRA_SCOPES
 {{- end }}
 
 {{/*
@@ -673,12 +761,14 @@ Renders the set of all auth.identityProvider environment variables
 {{- include "airbyte.auth.identityProvider.oidc.appName.env" . }}
 {{- include "airbyte.auth.identityProvider.oidc.clientId.env" . }}
 {{- include "airbyte.auth.identityProvider.oidc.clientSecret.env" . }}
+{{- include "airbyte.auth.identityProvider.oidc.displayName.env" . }}
 {{- end }}
 
 {{- if eq $opt "generic-oidc" }}
 {{- include "airbyte.auth.identityProvider.genericOidc.clientId.env" . }}
 {{- include "airbyte.auth.identityProvider.genericOidc.audience.env" . }}
 {{- include "airbyte.auth.identityProvider.genericOidc.issuer.env" . }}
+{{- include "airbyte.auth.identityProvider.genericOidc.extraScopes.env" . }}
 {{- include "airbyte.auth.identityProvider.genericOidc.endpoints.authorizationServerEndpoint.env" . }}
 {{- include "airbyte.auth.identityProvider.genericOidc.endpoints.jwksEndpoint.env" . }}
 {{- include "airbyte.auth.identityProvider.genericOidc.fields.subject.env" . }}
@@ -701,12 +791,14 @@ AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_VERIFY_AUDIENCE: {{ include "airbyte.auth.iden
 {{- if eq $opt "oidc" }}
 OIDC_DOMAIN: {{ include "airbyte.auth.identityProvider.oidc.domain" . | quote }}
 OIDC_APP_NAME: {{ include "airbyte.auth.identityProvider.oidc.appName" . | quote }}
+OIDC_DISPLAY_NAME: {{ include "airbyte.auth.identityProvider.oidc.displayName" . | quote }}
 {{- end }}
 
 {{- if eq $opt "generic-oidc" }}
 AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_OIDC_CLIENT_ID: {{ include "airbyte.auth.identityProvider.genericOidc.clientId" . | quote }}
 AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_OIDC_AUDIENCE: {{ include "airbyte.auth.identityProvider.genericOidc.audience" . | quote }}
 DEFAULT_REALM: {{ include "airbyte.auth.identityProvider.genericOidc.issuer" . | quote }}
+AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_OIDC_EXTRA_SCOPES: {{ include "airbyte.auth.identityProvider.genericOidc.extraScopes" . | quote }}
 AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_OIDC_ENDPOINTS_AUTHORIZATION_SERVER_ENDPOINT: {{ include "airbyte.auth.identityProvider.genericOidc.endpoints.authorizationServerEndpoint" . | quote }}
 AB_AIRBYTE_AUTH_JWKS_ENDPOINT: {{ include "airbyte.auth.identityProvider.genericOidc.endpoints.jwksEndpoint" . | quote }}
 AB_AIRBYTE_AUTH_IDENTITY_PROVIDER_OIDC_FIELDS_SUB: {{ include "airbyte.auth.identityProvider.genericOidc.fields.subject" . | quote }}
@@ -731,102 +823,6 @@ OIDC_CLIENT_SECRET: {{ include "airbyte.auth.identityProvider.oidc.clientSecret"
 {{- if eq $opt "generic-oidc" }}
 {{- end }}
 
-{{- end }}
-
-{{/*
-Renders the auth.instanceAdmin.enterprise secret name
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.secretName" }}
-{{- if .Values.global.auth.instanceAdmin.secretName }}
-    {{- .Values.global.auth.instanceAdmin.secretName }}
-{{- else }}
-    {{- .Values.global.secretName | default (printf "%s-airbyte-secrets" .Release.Name) }}
-{{- end }}
-{{- end }}
-
-{{/*
-Renders the global.auth.instanceAdmin.firstName value
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.firstName" }}
-    {{- .Values.global.auth.instanceAdmin.firstName }}
-{{- end }}
-
-{{/*
-Renders the auth.instanceAdmin.enterprise.firstName environment variable
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.firstName.env" }}
-- name: INITIAL_USER_FIRST_NAME
-  valueFrom:
-    configMapKeyRef:
-      name: {{ .Release.Name }}-airbyte-env
-      key: INITIAL_USER_FIRST_NAME
-{{- end }}
-
-{{/*
-Renders the global.auth.instanceAdmin.lastName value
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.lastName" }}
-    {{- .Values.global.auth.instanceAdmin.lastName }}
-{{- end }}
-
-{{/*
-Renders the auth.instanceAdmin.enterprise.lastName environment variable
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.lastName.env" }}
-- name: INITIAL_USER_LAST_NAME
-  valueFrom:
-    configMapKeyRef:
-      name: {{ .Release.Name }}-airbyte-env
-      key: INITIAL_USER_LAST_NAME
-{{- end }}
-
-{{/*
-Renders the global.auth.instanceAdmin.password value
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.password" }}
-    {{- .Values.global.auth.instanceAdmin.password }}
-{{- end }}
-
-{{/*
-Renders the auth.instanceAdmin.enterprise.password secret key
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.password.secretKey" }}
-	{{- .Values.global.auth.instanceAdmin.passwordSecretKey | default "INITIAL_USER_PASSWORD" }}
-{{- end }}
-
-{{/*
-Renders the auth.instanceAdmin.enterprise.password environment variable
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.password.env" }}
-- name: INITIAL_USER_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ include "airbyte.auth.instanceAdmin.enterprise.secretName" . }}
-      key: {{ include "airbyte.auth.instanceAdmin.enterprise.password.secretKey" . }}
-{{- end }}
-
-{{/*
-Renders the set of all auth.instanceAdmin.enterprise environment variables
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.envs" }}
-{{- include "airbyte.auth.instanceAdmin.enterprise.firstName.env" . }}
-{{- include "airbyte.auth.instanceAdmin.enterprise.lastName.env" . }}
-{{- include "airbyte.auth.instanceAdmin.enterprise.password.env" . }}
-{{- end }}
-
-{{/*
-Renders the set of all auth.instanceAdmin.enterprise config map variables
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.configVars" }}
-INITIAL_USER_FIRST_NAME: {{ include "airbyte.auth.instanceAdmin.enterprise.firstName" . | quote }}
-INITIAL_USER_LAST_NAME: {{ include "airbyte.auth.instanceAdmin.enterprise.lastName" . | quote }}
-{{- end }}
-
-{{/*
-Renders the set of all auth.instanceAdmin.enterprise secret variables
-*/}}
-{{- define "airbyte.auth.instanceAdmin.enterprise.secrets" }}
-INITIAL_USER_PASSWORD: {{ include "airbyte.auth.instanceAdmin.enterprise.password" . | quote }}
 {{- end }}
 
 {{/*
@@ -898,7 +894,7 @@ Renders the auth.security.cookieSecureSetting environment variable
 Renders the global.auth.security.cookieSameSiteSetting value
 */}}
 {{- define "airbyte.auth.security.cookieSameSiteSetting" }}
-    {{- .Values.global.auth.security.cookieSameSiteSetting | default "strict" }}
+    {{- .Values.global.auth.security.cookieSameSiteSetting | default "Strict" }}
 {{- end }}
 
 {{/*
@@ -916,14 +912,22 @@ Renders the auth.security.cookieSameSiteSetting environment variable
 Renders the set of all auth.security environment variables
 */}}
 {{- define "airbyte.auth.security.envs" }}
+{{- if (eq (include "airbyte.common.auth.enabled" .) "true") }}
 {{- include "airbyte.auth.security.cookieSecureSetting.env" . }}
+{{- end }}
+{{- if (eq (include "airbyte.common.auth.enabled" .) "true") }}
 {{- include "airbyte.auth.security.cookieSameSiteSetting.env" . }}
+{{- end }}
 {{- end }}
 
 {{/*
 Renders the set of all auth.security config map variables
 */}}
 {{- define "airbyte.auth.security.configVars" }}
+{{- if (eq (include "airbyte.common.auth.enabled" .) "true") }}
 AB_COOKIE_SECURE: {{ include "airbyte.auth.security.cookieSecureSetting" . | quote }}
+{{- end }}
+{{- if (eq (include "airbyte.common.auth.enabled" .) "true") }}
 AB_COOKIE_SAME_SITE: {{ include "airbyte.auth.security.cookieSameSiteSetting" . | quote }}
+{{- end }}
 {{- end }}

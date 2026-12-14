@@ -1,6 +1,8 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
+
+package io.airbyte.connector.rollout.worker.activities
 
 import io.airbyte.api.client.AirbyteApiClient
 import io.airbyte.api.client.generated.ConnectorRolloutApi
@@ -10,7 +12,7 @@ import io.airbyte.api.client.model.generated.ConnectorRolloutState
 import io.airbyte.config.ConnectorEnumRolloutStrategy
 import io.airbyte.connector.rollout.shared.models.ActionType
 import io.airbyte.connector.rollout.shared.models.ConnectorRolloutActivityInputPromoteOrRollback
-import io.airbyte.connector.rollout.worker.activities.PromoteOrRollbackActivityImpl
+import io.airbyte.connector.rollout.worker.runtime.AirbyteConnectorRolloutConfig
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
@@ -22,10 +24,11 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import java.util.UUID
 
-class PromoteOrRollbackActivityImplTest {
+internal class PromoteOrRollbackActivityImplTest {
   private lateinit var airbyteApiClient: AirbyteApiClient
   private lateinit var connectorRolloutApi: ConnectorRolloutApi
   private lateinit var promoteOrRollbackActivity: PromoteOrRollbackActivityImpl
+  private lateinit var airbyteConnectorRolloutConfig: AirbyteConnectorRolloutConfig
 
   companion object {
     private const val DOCKER_REPOSITORY = "airbyte/source-faker"
@@ -54,7 +57,15 @@ class PromoteOrRollbackActivityImplTest {
           )
         }
       }
-    promoteOrRollbackActivity = PromoteOrRollbackActivityImpl(airbyteApiClient, "http://fakeUrl.com", "fakeToken")
+    airbyteConnectorRolloutConfig =
+      AirbyteConnectorRolloutConfig(
+        githubRollout =
+          AirbyteConnectorRolloutConfig.AirbyteConnectorGithubRolloutConfig(
+            dispatchUrl = "https://fakeUrl.com",
+            githubToken = "fakeToken",
+          ),
+      )
+    promoteOrRollbackActivity = PromoteOrRollbackActivityImpl(airbyteApiClient, airbyteConnectorRolloutConfig)
   }
 
   @ParameterizedTest

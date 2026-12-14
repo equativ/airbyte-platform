@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -41,7 +41,7 @@ class V0_35_15_001__AddReleaseStageAndReleaseDateToActorDefinition : BaseJavaMig
     custom("custom"),
     ;
 
-    override fun getCatalog(): Catalog? = if (schema == null) null else schema.catalog
+    override fun getCatalog(): Catalog? = schema.catalog
 
     override fun getSchema(): Schema = SchemaImpl(DSL.name("public"), null)
 

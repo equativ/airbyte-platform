@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.validation
 
-import io.airbyte.commons.server.errors.ApplicationErrorKnownException
 import jakarta.inject.Singleton
 import java.util.UUID
 
@@ -14,7 +13,6 @@ import java.util.UUID
  */
 @Singleton
 class CommunityActorDefinitionAccessValidator : ActorDefinitionAccessValidator {
-  @Throws(ApplicationErrorKnownException::class)
   override fun validateWriteAccess(actorDefinitionId: UUID) {
     // do nothing
   }

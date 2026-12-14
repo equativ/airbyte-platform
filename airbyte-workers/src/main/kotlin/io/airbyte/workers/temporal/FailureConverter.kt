@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal
@@ -32,6 +32,7 @@ class FailureConverter {
       FailureReason()
         .withFailureOrigin(if (actorType == ActorType.SOURCE) FailureReason.FailureOrigin.SOURCE else FailureReason.FailureOrigin.DESTINATION)
         .withStacktrace(e.stackTraceToString())
+        .withTimestamp(System.currentTimeMillis())
     val classifiedExc = ActivityFailureClassifier.classifyException(e)
     log.error { "exception classified as $classifiedExc" }
     when (classifiedExc) {

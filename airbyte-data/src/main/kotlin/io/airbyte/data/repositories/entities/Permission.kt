@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.repositories.entities
@@ -29,4 +29,5 @@ data class Permission(
   @DateUpdated
   var updatedAt: java.time.OffsetDateTime? = null,
   var serviceAccountId: UUID? = null,
+  var groupId: UUID? = null,
 )

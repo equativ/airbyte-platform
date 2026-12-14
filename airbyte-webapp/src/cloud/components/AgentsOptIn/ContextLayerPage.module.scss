@@ -1,0 +1,123 @@
+@use "scss/colors";
+@use "scss/variables";
+
+$emptyStateButtonWidth: 360px;
+
+.page {
+  width: 100%;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.subtitle {
+  margin: 0;
+}
+
+.cardContent {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.toggleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.workspaceSection {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.workspaceDescription {
+  margin-top: -8px;
+}
+
+.emptyStateButton {
+  width: $emptyStateButtonWidth;
+  max-width: 100%;
+  margin-top: variables.$spacing-sm;
+}
+
+.workspaceGroup {
+  display: flex;
+  flex-direction: column;
+  gap: variables.$spacing-lg;
+}
+
+.tableWrapper {
+  overflow-x: auto;
+  border: 1px solid colors.$grey-200;
+  border-radius: 4px;
+  background: colors.$foreground;
+}
+
+.connectorTable {
+  min-width: 640px;
+  table-layout: fixed;
+
+  th {
+    height: 40px;
+    padding: 8px 16px;
+    border-bottom: 1px solid colors.$grey-200;
+    color: colors.$grey-500;
+    font-size: variables.$font-size-sm;
+    line-height: 20px;
+    text-transform: none;
+  }
+
+  td {
+    height: 42px;
+    padding: 8px 16px;
+  }
+
+  tr:last-child td {
+    border-bottom: 0;
+  }
+}
+
+.connectorColumn {
+  width: 60%;
+}
+
+.typeColumn {
+  width: auto;
+}
+
+.controlColumn {
+  width: 150px;
+}
+
+.infoTooltipButton {
+  display: flex;
+  align-items: center;
+  padding: 5px;
+  border: 0;
+  background: transparent;
+  color: colors.$grey;
+  cursor: help;
+}
+
+.modalFooterButtons {
+  display: flex;
+  justify-content: flex-end;
+  gap: variables.$spacing-sm;
+}
+
+.semanticSearchTermsLink {
+  height: variables.$button-height-sm;
+  padding: 8px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.semanticSearchTermsDivider {
+  border-bottom-color: colors.$grey-200;
+}

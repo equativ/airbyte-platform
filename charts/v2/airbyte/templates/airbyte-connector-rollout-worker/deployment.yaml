@@ -2,6 +2,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-connector-rollout-worker
   labels:
     {{- include "airbyte.labels" . | nindent 4 }}
@@ -60,12 +61,11 @@ spec:
       - name: airbyte-connector-rollout-worker-container
         image: {{ include "imageUrl" (list .Values.connectorRolloutWorker.image $) }}
         imagePullPolicy: "{{ .Values.connectorRolloutWorker.image.pullPolicy }}"
+        envFrom:
+          - configMapRef:
+              name: {{ .Release.Name }}-airbyte-telemetry-env
         env:
-        {{- if .Values.connectorRolloutWorker.debug.enabled }}
-        - name: JAVA_TOOL_OPTIONS
-          value: "-Xdebug -agentlib:jdwp=transport=dt_socket,address=0.0.0.0:{{ .Values.connectorRolloutWorker.debug.remoteDebugPort }},server=y,suspend=n"
-        {{- end }}
-
+        {{- include "airbyte.java_opts.envs" (list .Values.connectorRolloutWorker $) | nindent 8 }}
         {{- include "airbyte.auth.jwt.envs" . | nindent 8 }}
         {{- include "airbyte.common.envs" . | nindent 8 }}
         {{- include "airbyte.connectorRolloutWorker.envs" . | nindent 8 }}
@@ -77,13 +77,7 @@ spec:
         {{- include "airbyte.temporal.cloud.enabled.env" . | nindent 8 }}
         {{- include "airbyte.temporal.sdk.envs" . | nindent 8 }}
         {{- include "airbyte.temporal.worker.envs" . | nindent 8 }}
-
-        {{- if .Values.global.datadog.enabled }}
-        - name: DD_SERVICE 
-          value: {{ include "airbyte.componentNameWithAirbytePrefix" . }}
-        {{- include "airbyte.datadog.envs" . | nindent 8 }}
-        {{- include "airbyte.otel.envs" . | nindent 8 }}
-        {{- end}}
+        {{- include "airbyte.datadog.envs" .Values.connectorRolloutWorker.datadog | nindent 8 }}
 
         {{- if (eq .Values.global.edition "cloud") }}
         {{- include "airbyte.connectorRollout.temporal.envs" . | nindent 8 }}
@@ -116,7 +110,7 @@ spec:
         livenessProbe:
           httpGet:
             path: /health/liveness
-            port: heartbeat
+            port: management
           initialDelaySeconds: {{ .Values.connectorRolloutWorker.livenessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.connectorRolloutWorker.livenessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.connectorRolloutWorker.livenessProbe.timeoutSeconds }}
@@ -127,7 +121,7 @@ spec:
         readinessProbe:
           httpGet:
             path: /health/readiness
-            port: heartbeat
+            port: management
           initialDelaySeconds: {{ .Values.connectorRolloutWorker.readinessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.connectorRolloutWorker.readinessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.connectorRolloutWorker.readinessProbe.timeoutSeconds }}
@@ -135,13 +129,17 @@ spec:
           failureThreshold: {{ .Values.connectorRolloutWorker.readinessProbe.failureThreshold }}
         {{- end }}
         ports:
-        {{- if .Values.connectorRolloutWorker.debug.enabled }}
-        - name: debug
-          containerPort: {{ .Values.connectorRolloutWorker.debug.remoteDebugPort }}
-          protocol: TCP
-        {{- end}}
-        - name: heartbeat
-          containerPort: 8016 # for heartbeat server
+          - name: http
+            containerPort: 8016
+            protocol: TCP
+          - name: management
+            containerPort: {{ .Values.connectorRolloutWorker.management.port }}
+            protocol: TCP
+          {{- if .Values.connectorRolloutWorker.debug.enabled }}
+          - name: debug
+            containerPort: 5005
+            protocol: TCP
+          {{- end}}
 
         {{- if .Values.connectorRolloutWorker.resources }}
         resources: {{- toYaml .Values.connectorRolloutWorker.resources | nindent 10 }}

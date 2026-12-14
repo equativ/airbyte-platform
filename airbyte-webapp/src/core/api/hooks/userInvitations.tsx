@@ -3,8 +3,9 @@ import { useIntl } from "react-intl";
 
 import { MessageType } from "components/ui/Message";
 
-import { Notification, useNotificationService } from "hooks/services/Notification";
+import { Notification, useNotificationService } from "core/services/Notification";
 
+import { organizationKeys } from "./organizations";
 import { workspaceKeys } from "./workspaces";
 import {
   acceptUserInvitation,
@@ -14,8 +15,8 @@ import {
 } from "../generated/AirbyteClient";
 import { SCOPE_ORGANIZATION, SCOPE_USER, SCOPE_WORKSPACE } from "../scopes";
 import {
-  InviteCodeRequestBody,
   UserInvitationCreateRequestBody,
+  UserInvitationCancelRequestBody,
   UserInvitationListRequestBody,
   UserInvitationRead,
 } from "../types/AirbyteClient";
@@ -32,13 +33,17 @@ export const useAcceptUserInvitation = (inviteCode?: string | null): UserInvitat
     [SCOPE_USER, "userInvitation", inviteCode],
     () =>
       acceptUserInvitation({ inviteCode: inviteCode ?? "" }, requestOptions)
-        .then((response) => {
+        .then(async (response) => {
           registerNotification({
             type: "success",
             text: formatMessage({ id: "userInvitations.accept.success" }),
             id: "userInvitations.accept.success",
           });
-          queryClient.invalidateQueries(workspaceKeys.lists());
+          // The user may have just joined their first organization; refresh before redirecting.
+          await Promise.all([
+            queryClient.invalidateQueries(workspaceKeys.lists()),
+            queryClient.invalidateQueries(organizationKeys.all),
+          ]);
           return response;
         })
         .catch((err: { response: { message: string }; status?: number }) => {
@@ -122,7 +127,7 @@ export const useCreateUserInvitation = () => {
 export const useListUserInvitations = (userInvitationListRequestBody: UserInvitationListRequestBody) => {
   const requestOptions = useRequestOptions();
   const keyScope = userInvitationListRequestBody.scopeType === "workspace" ? SCOPE_WORKSPACE : SCOPE_ORGANIZATION;
-  return useSuspenseQuery([keyScope, "userInvitations"], () =>
+  return useSuspenseQuery([keyScope, "userInvitations", userInvitationListRequestBody.scopeId], () =>
     listPendingInvitations(userInvitationListRequestBody, requestOptions)
   );
 };
@@ -133,8 +138,8 @@ export const useCancelUserInvitation = () => {
   const { formatMessage } = useIntl();
   const { registerNotification } = useNotificationService();
 
-  return useMutation(async (inviteCodeRequestBody: InviteCodeRequestBody) =>
-    cancelUserInvitation(inviteCodeRequestBody, requestOptions)
+  return useMutation(async (invitationRequestBody: UserInvitationCancelRequestBody) =>
+    cancelUserInvitation(invitationRequestBody, requestOptions)
       .then((response) => {
         registerNotification({
           type: "success",

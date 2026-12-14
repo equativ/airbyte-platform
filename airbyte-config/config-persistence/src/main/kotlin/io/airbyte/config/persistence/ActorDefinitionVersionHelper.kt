@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -10,7 +10,6 @@ import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.persistence.versionoverrides.DefinitionVersionOverrideProvider
 import io.airbyte.data.services.ActorDefinitionService
-import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.annotation.Nullable
 import jakarta.inject.Named
@@ -37,20 +36,16 @@ class ActorDefinitionVersionHelper(
    * @param isOverrideApplied - true if the version is the result of an override being applied,
    * otherwise false
    */
-  @JvmRecord
+
   data class ActorDefinitionVersionWithOverrideStatus(
-    @JvmField val actorDefinitionVersion: ActorDefinitionVersion,
-    @JvmField val isOverrideApplied: Boolean,
+    val actorDefinitionVersion: ActorDefinitionVersion,
+    val isOverrideApplied: Boolean,
   )
 
   init {
-    log.info(
-      "ActorDefinitionVersionHelper initialized with override provider: {}",
-      configOverrideProvider.javaClass.simpleName,
-    )
+    log.info { "ActorDefinitionVersionHelper initialized with override provider: ${configOverrideProvider.javaClass.simpleName}" }
   }
 
-  @Throws(IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getDefaultSourceVersion(sourceDefinition: StandardSourceDefinition): ActorDefinitionVersion {
     val versionId =
       sourceDefinition.defaultVersionId
@@ -64,7 +59,6 @@ class ActorDefinitionVersionHelper(
     return actorDefinitionService.getActorDefinitionVersion(versionId)
   }
 
-  @Throws(IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getDefaultDestinationVersion(destinationDefinition: StandardDestinationDefinition): ActorDefinitionVersion {
     val versionId =
       destinationDefinition.defaultVersionId
@@ -130,7 +124,7 @@ class ActorDefinitionVersionHelper(
 
       return sourceVersions
     } catch (e: IOException) {
-      log.error(e.localizedMessage)
+      log.error { e.localizedMessage }
       throw RuntimeException(e)
     }
   }
@@ -187,7 +181,7 @@ class ActorDefinitionVersionHelper(
 
       return destinationVersions
     } catch (e: IOException) {
-      log.error(e.localizedMessage)
+      log.error { e.localizedMessage }
       throw RuntimeException(e)
     }
   }
@@ -200,7 +194,6 @@ class ActorDefinitionVersionHelper(
    * @param actorId source id
    * @return actor definition version with override status
    */
-  @Throws(IOException::class, JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getSourceVersionWithOverrideStatus(
     sourceDefinition: StandardSourceDefinition,
     workspaceId: UUID,
@@ -226,7 +219,6 @@ class ActorDefinitionVersionHelper(
    * @param actorId source id
    * @return actor definition version
    */
-  @Throws(IOException::class, JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getSourceVersion(
     sourceDefinition: StandardSourceDefinition,
     workspaceId: UUID,
@@ -240,7 +232,6 @@ class ActorDefinitionVersionHelper(
    * @param workspaceId workspace id
    * @return actor definition version
    */
-  @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getSourceVersion(
     sourceDefinition: StandardSourceDefinition,
     workspaceId: UUID,
@@ -254,7 +245,6 @@ class ActorDefinitionVersionHelper(
    * @param actorId destination id
    * @return actor definition version with override status
    */
-  @Throws(IOException::class, JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getDestinationVersionWithOverrideStatus(
     destinationDefinition: StandardDestinationDefinition,
     workspaceId: UUID,
@@ -280,7 +270,6 @@ class ActorDefinitionVersionHelper(
    * @param actorId destination id
    * @return actor definition version
    */
-  @Throws(IOException::class, JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getDestinationVersion(
     destinationDefinition: StandardDestinationDefinition,
     workspaceId: UUID,
@@ -294,7 +283,6 @@ class ActorDefinitionVersionHelper(
    * @param workspaceId workspace id
    * @return actor definition version
    */
-  @Throws(IOException::class, JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun getDestinationVersion(
     destinationDefinition: StandardDestinationDefinition,
     workspaceId: UUID,
@@ -310,7 +298,6 @@ class ActorDefinitionVersionHelper(
      * @param actorDefinitionVersion actor definition version
      * @return docker image name
      */
-    @JvmStatic
     fun getDockerImageName(actorDefinitionVersion: ActorDefinitionVersion): String =
       String.format("%s:%s", actorDefinitionVersion.dockerRepository, actorDefinitionVersion.dockerImageTag)
 
@@ -320,7 +307,6 @@ class ActorDefinitionVersionHelper(
      * @param actorDefinitionVersions List of versions that should be checked for alpha/beta status
      * @return true if any of the provided versions is in alpha or beta
      */
-    @JvmStatic
     fun hasAlphaOrBetaVersion(actorDefinitionVersions: List<ActorDefinitionVersion>): Boolean =
       actorDefinitionVersions
         .stream()

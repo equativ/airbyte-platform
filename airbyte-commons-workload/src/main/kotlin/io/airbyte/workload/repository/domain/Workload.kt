@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.repository.domain
 
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.micronaut.context.annotation.Factory
 import io.micronaut.core.annotation.Nullable
 import io.micronaut.core.convert.ConversionContext
@@ -13,7 +13,6 @@ import io.micronaut.data.annotation.DateCreated
 import io.micronaut.data.annotation.DateUpdated
 import io.micronaut.data.annotation.Id
 import io.micronaut.data.annotation.MappedEntity
-import io.micronaut.data.annotation.Relation
 import io.micronaut.data.annotation.TypeDef
 import io.micronaut.data.model.DataType
 import jakarta.inject.Singleton
@@ -35,13 +34,9 @@ data class Workload(
   var updatedAt: OffsetDateTime? = null,
   @Nullable
   var lastHeartbeatAt: OffsetDateTime? = null,
-  @Relation(
-    value = Relation.Kind.ONE_TO_MANY,
-    mappedBy = "workload",
-    cascade = [Relation.Cascade.ALL],
-  )
+  @field:TypeDef(type = DataType.JSON)
   @Nullable
-  var workloadLabels: List<WorkloadLabel>?,
+  var labels: Map<String, String>? = null,
   var inputPayload: String,
   @Nullable
   var workspaceId: UUID?,
@@ -67,12 +62,11 @@ data class Workload(
   @Nullable
   var priority: Int? = null,
 ) {
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     id: String,
     dataplaneId: String?,
     status: WorkloadStatus,
-    workloadLabels: List<WorkloadLabel>?,
     inputPayload: String,
     workspaceId: UUID?,
     organizationId: UUID?,
@@ -84,7 +78,6 @@ data class Workload(
     id = id,
     dataplaneId = dataplaneId,
     status = status,
-    workloadLabels = workloadLabels,
     inputPayload = inputPayload,
     workspaceId = workspaceId,
     organizationId = organizationId,
@@ -134,6 +127,7 @@ enum class WorkloadType {
   CHECK,
   DISCOVER,
   SPEC,
+  CONNECT,
   ;
 
   override fun toString(): String = name.lowercase()

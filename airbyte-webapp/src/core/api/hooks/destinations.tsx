@@ -32,13 +32,25 @@ import { useSuspenseQuery } from "../useSuspenseQuery";
 export const destinationsKeys = {
   all: [SCOPE_WORKSPACE, "destinations"] as const,
   lists: () => [...destinationsKeys.all, "list"] as const,
-  list: (filters: ActorListFilters = {}, sortKey?: ActorListSortKey) =>
+  list: ({
+    pageSize,
+    filters = {},
+    sortKey,
+  }: {
+    pageSize?: number;
+    filters?: ActorListFilters;
+    sortKey?: ActorListSortKey;
+  } = {}) =>
     [
       ...destinationsKeys.lists(),
-      `searchTerm:${filters.searchTerm ?? ""}`,
-      `states:${filters.states && filters.states.length > 0 ? filters.states.join(",") : ""}`,
-      `sortKey:${sortKey ?? ""}`,
+      {
+        searchTerm: filters.searchTerm ?? "",
+        states: filters.states && filters.states.length > 0 ? filters.states.join(",") : "",
+        sortKey: sortKey ?? "",
+        pageSize,
+      },
     ] as const,
+  firstPage: () => [...destinationsKeys.all, "firstPage"] as const,
   detail: (destinationId: string) => [...destinationsKeys.all, "details", destinationId] as const,
   discover: (destinationId: string) => [...destinationsKeys.all, "discover", destinationId] as const,
   catalogByConnectionId: (connectionId: string) =>
@@ -50,6 +62,7 @@ interface ValuesProps {
   serviceType?: string;
   connectionConfiguration: ConnectionConfiguration;
   resourceAllocation?: ScopedResourceRequirements;
+  createAsDraft?: boolean;
 }
 
 interface ConnectorProps {
@@ -66,7 +79,7 @@ export const useDestinationList = ({
   const workspaceId = useCurrentWorkspaceId();
 
   return useInfiniteQuery({
-    queryKey: destinationsKeys.list(filters, sortKey),
+    queryKey: destinationsKeys.list({ pageSize, filters, sortKey }),
     queryFn: async ({ pageParam: cursor }) => {
       return listDestinationsForWorkspace({ workspaceId, pageSize, cursor, filters, sortKey }, requestOptions);
     },
@@ -75,6 +88,34 @@ export const useDestinationList = ({
     getNextPageParam: (lastPage) =>
       lastPage.destinations.length < pageSize ? undefined : lastPage.destinations.at(-1)?.destinationId,
   });
+};
+
+/** One large page, for a caller that filters the list on the client. */
+const FIRST_PAGE_SIZE = 100;
+
+/**
+ * Reads the first page of the current workspace's destinations. Its key is outside `destinationsKeys.lists()`, so the
+ * create and delete hooks do not reset it. A caller that changes the destinations refreshes it once with
+ * `useInvalidateFirstDestinationPage`.
+ */
+export const useFirstDestinationPage = (): DestinationRead[] => {
+  const requestOptions = useRequestOptions();
+  const workspaceId = useCurrentWorkspaceId();
+
+  return useSuspenseQuery(destinationsKeys.firstPage(), async () => {
+    const { destinations } = await listDestinationsForWorkspace(
+      { workspaceId, pageSize: FIRST_PAGE_SIZE },
+      requestOptions
+    );
+    return destinations;
+  });
+};
+
+/** Refreshes the first page of the current workspace's destinations. */
+export const useInvalidateFirstDestinationPage = () => {
+  const queryClient = useQueryClient();
+
+  return useCallback(() => queryClient.invalidateQueries(destinationsKeys.firstPage()), [queryClient]);
 };
 
 export const useGetDestination = <T extends string | undefined | null>(
@@ -120,20 +161,22 @@ export const useCreateDestination = () => {
           workspaceId: workspace.workspaceId,
           connectionConfiguration: values.connectionConfiguration ?? {},
           resourceAllocation: values.resourceAllocation,
+          createAsDraft: values.createAsDraft,
         },
         requestOptions
       );
     },
     {
       onSuccess: () => {
-        queryClient.invalidateQueries(destinationsKeys.lists());
+        queryClient.resetQueries(destinationsKeys.lists());
       },
       onError,
     }
   );
 };
 
-export const useDeleteDestination = () => {
+/** `trackAnalytics: false` turns off the Segment event, for a caller whose destination is not a resource milestone. */
+export const useDeleteDestination = ({ trackAnalytics = true }: { trackAnalytics?: boolean } = {}) => {
   const requestOptions = useRequestOptions();
   const queryClient = useQueryClient();
   const analyticsService = useAnalyticsService();
@@ -145,11 +188,13 @@ export const useDeleteDestination = () => {
       deleteDestination({ destinationId: payload.destination.destinationId }, requestOptions),
     {
       onSuccess: (_data, ctx) => {
-        analyticsService.track(Namespace.DESTINATION, Action.DELETE, {
-          actionDescription: "Destination deleted",
-          connector_destination: ctx.destination.destinationName,
-          connector_destination_definition_id: ctx.destination.destinationDefinitionId,
-        });
+        if (trackAnalytics) {
+          analyticsService.track(Namespace.DESTINATION, Action.DELETE, {
+            actionDescription: "Destination deleted",
+            connector_destination: ctx.destination.destinationName,
+            connector_destination_definition_id: ctx.destination.destinationDefinitionId,
+          });
+        }
 
         queryClient.removeQueries(destinationsKeys.detail(ctx.destination.destinationId));
         queryClient.setQueriesData(
@@ -200,6 +245,15 @@ export const useUpdateDestination = () => {
       onError,
     }
   );
+};
+
+export const useDiscoverDestinationSchemaMutation = () => {
+  const requestOptions = useRequestOptions();
+
+  return useMutation({
+    mutationFn: ({ destinationId }: { destinationId: string }) =>
+      discoverCatalogForDestination({ destinationId, disableCache: true }, requestOptions),
+  });
 };
 
 export const useDiscoverDestination = (destinationId: string) => {

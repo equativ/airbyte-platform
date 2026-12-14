@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.config
@@ -8,9 +8,12 @@ import io.airbyte.commons.micronaut.EnvConstants
 import io.airbyte.commons.temporal.TemporalConstants
 import io.airbyte.commons.temporal.utils.PayloadChecker
 import io.airbyte.metrics.MetricClient
+import io.airbyte.workers.runtime.AirbyteWorkerActivityConfig
+import io.airbyte.workers.temporal.activities.ActorDefinitionUpdateActivity
 import io.airbyte.workers.temporal.discover.catalog.DiscoverCatalogHelperActivity
 import io.airbyte.workers.temporal.scheduling.activities.AppendToAttemptLogActivity
 import io.airbyte.workers.temporal.scheduling.activities.AutoDisableConnectionActivity
+import io.airbyte.workers.temporal.scheduling.activities.CapacityCheckActivity
 import io.airbyte.workers.temporal.scheduling.activities.CheckRunProgressActivity
 import io.airbyte.workers.temporal.scheduling.activities.ConfigFetchActivity
 import io.airbyte.workers.temporal.scheduling.activities.FeatureFlagFetchActivity
@@ -22,8 +25,8 @@ import io.airbyte.workers.temporal.scheduling.activities.StreamResetActivity
 import io.airbyte.workers.temporal.scheduling.activities.WorkflowConfigActivity
 import io.airbyte.workers.temporal.sync.InvokeOperationsActivity
 import io.airbyte.workers.temporal.workflows.ConnectorCommandActivity
+import io.airbyte.workers.workload.WorkspaceNotFoundException
 import io.micronaut.context.annotation.Factory
-import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Requires
 import io.temporal.activity.ActivityCancellationType
 import io.temporal.activity.ActivityOptions
@@ -39,7 +42,10 @@ import java.time.Duration
 class ActivityBeanFactory {
   @Singleton
   @Named("uiCommandsActivities")
-  fun uiCommandsActivities(connectorCommandActivity: ConnectorCommandActivity): List<Any> = listOf<Any>(connectorCommandActivity)
+  fun uiCommandsActivities(
+    actorDefinitionUpdateActivity: ActorDefinitionUpdateActivity,
+    connectorCommandActivity: ConnectorCommandActivity,
+  ): List<Any> = listOf<Any>(actorDefinitionUpdateActivity, connectorCommandActivity)
 
   @Singleton
   @Requires(env = [EnvConstants.CONTROL_PLANE])
@@ -55,6 +61,7 @@ class ActivityBeanFactory {
     checkRunProgressActivity: CheckRunProgressActivity,
     retryStatePersistenceActivity: RetryStatePersistenceActivity,
     appendToAttemptLogActivity: AppendToAttemptLogActivity,
+    capacityCheckActivity: CapacityCheckActivity,
   ): List<Any> =
     listOf(
       jobCreationAndStatusUpdateActivity,
@@ -67,6 +74,7 @@ class ActivityBeanFactory {
       checkRunProgressActivity,
       retryStatePersistenceActivity,
       appendToAttemptLogActivity,
+      capacityCheckActivity,
     )
 
   @Singleton
@@ -92,12 +100,12 @@ class ActivityBeanFactory {
   @Singleton
   @Named("shortActivityOptions")
   fun shortActivityOptions(
-    @Property(name = "airbyte.activity.max-timeout", defaultValue = "120") maxTimeout: Long,
+    airbyteWorkerActivityConfig: AirbyteWorkerActivityConfig,
     @Named("shortRetryOptions") shortRetryOptions: RetryOptions?,
   ): ActivityOptions =
     ActivityOptions
       .newBuilder()
-      .setStartToCloseTimeout(Duration.ofSeconds(maxTimeout))
+      .setStartToCloseTimeout(Duration.ofSeconds(airbyteWorkerActivityConfig.maxTimeout))
       .setCancellationType(ActivityCancellationType.WAIT_CANCELLATION_COMPLETED)
       .setRetryOptions(shortRetryOptions)
       .setHeartbeatTimeout(TemporalConstants.HEARTBEAT_TIMEOUT)
@@ -105,15 +113,13 @@ class ActivityBeanFactory {
 
   @Singleton
   @Named("shortRetryOptions")
-  fun shortRetryOptions(
-    @Property(name = "airbyte.activity.max-attempts", defaultValue = "5") activityNumberOfAttempts: Int,
-    @Property(name = "airbyte.activity.initial-delay", defaultValue = "30") initialDelayBetweenActivityAttemptsSeconds: Int,
-    @Property(name = "airbyte.activity.max-delay", defaultValue = "600") maxDelayBetweenActivityAttemptsSeconds: Int,
-  ): RetryOptions =
+  fun shortRetryOptions(airbyteWorkerActivityConfig: AirbyteWorkerActivityConfig): RetryOptions =
     RetryOptions
       .newBuilder()
-      .setMaximumAttempts(activityNumberOfAttempts)
-      .setInitialInterval(Duration.ofSeconds(initialDelayBetweenActivityAttemptsSeconds.toLong()))
-      .setMaximumInterval(Duration.ofSeconds(maxDelayBetweenActivityAttemptsSeconds.toLong()))
+      .setMaximumAttempts(airbyteWorkerActivityConfig.maxAttempts)
+      .setInitialInterval(Duration.ofSeconds(airbyteWorkerActivityConfig.initialDelay.toLong()))
+      .setMaximumInterval(Duration.ofSeconds(airbyteWorkerActivityConfig.maxDelay.toLong()))
+      // Don't retry WorkspaceNotFoundException - it indicates a workspace lookup failure that won't be resolved by retrying
+      .setDoNotRetry(WorkspaceNotFoundException::class.java.name)
       .build()
 }

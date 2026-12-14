@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
@@ -11,6 +11,7 @@ import io.airbyte.data.repositories.AbstractConfigRepositoryTest
 import io.airbyte.data.services.ServiceAccountsService
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -57,7 +58,8 @@ class ServiceAccountsServiceTest : AbstractConfigRepositoryTest() {
     val parsed = JWTParser.parse(tok)
 
     assertEquals(a.id.toString(), parsed.jwtClaimsSet.subject)
-    assertEquals(TokenType.SERVICE_ACCOUNT.toString(), parsed.jwtClaimsSet.getClaimAsString("typ"))
+    assertEquals("io.airbyte.auth.service_account", parsed.jwtClaimsSet.getClaimAsString("typ"))
+    assertEquals(TokenType.SERVICE_ACCOUNT, TokenType.fromClaims(parsed.jwtClaimsSet.claims))
     assertEquals(clock.instant().plus(15, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.SECONDS), parsed.jwtClaimsSet.expirationTime.toInstant())
   }
 
@@ -69,6 +71,6 @@ class ServiceAccountsServiceTest : AbstractConfigRepositoryTest() {
     assertNotNull(retrieved)
     assertEquals(account.id, retrieved.id)
     // the account secret should not equal the retrieved secret, since the db secret is encoded
-    assert(account.secret != retrieved.secret)
+    assertNotEquals(account.secret, retrieved.secret)
   }
 }

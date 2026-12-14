@@ -3,8 +3,8 @@ import { FormattedMessage } from "react-intl";
 import { Box } from "components/ui/Box";
 import { Text } from "components/ui/Text";
 
+import { useCurrentOrganizationInfo } from "core/api";
 import { FeatureItem, useFeature } from "core/services/features";
-import { useExperiment } from "hooks/services/Experiment";
 
 import { CancelInvitationMenuItem } from "./CancelInvitationMenuItem";
 import { ChangeRoleMenuItem } from "./ChangeRoleMenuItem";
@@ -18,7 +18,6 @@ interface RoleManagementMenuBodyProps {
 }
 export const RoleManagementMenuBody: React.FC<RoleManagementMenuBodyProps> = ({ user, resourceType, close }) => {
   const areAllRbacRolesEnabled = useFeature(FeatureItem.AllowAllRBACRoles);
-  const improvedOrganizationRbac = useExperiment("settings.organizationRbacImprovements");
   const rolesToAllow = !user.invitationStatus && areAllRbacRolesEnabled ? permissionsByResourceType[resourceType] : [];
 
   const showOrgRoleInWorkspaceMenu =
@@ -26,11 +25,15 @@ export const RoleManagementMenuBody: React.FC<RoleManagementMenuBodyProps> = ({ 
     user?.organizationPermission?.permissionType &&
     user?.organizationPermission?.permissionType !== "organization_member";
 
+  const organizationInfo = useCurrentOrganizationInfo();
+  // The identity provider owns membership; Airbyte owns permissions.
+  // Role options stay; removing the member does not.
+  const membershipManagedByScim = Boolean(organizationInfo?.scim);
+
   // user is invited but not yet accepted
   const showCancelInvite = !!user.invitationStatus;
-  // user is not invited (so has a relevant permission) and we're in a workspace OR the new UI is enabled
-  // whether or not the button is disabled (due to, for instance, the user being the current user or having an org permission in the workspace table) is handled in the component
-  const showRemoveUser = !user.invitationStatus && (resourceType === "workspace" || improvedOrganizationRbac);
+  // user is not invited (so has a relevant permission) and we're in a workspace OR organization
+  const showRemoveUser = !user.invitationStatus && !membershipManagedByScim;
 
   return (
     <ul className={styles.roleManagementMenu__rolesList}>

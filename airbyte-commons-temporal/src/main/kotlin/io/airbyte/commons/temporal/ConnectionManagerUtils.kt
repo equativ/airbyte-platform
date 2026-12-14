@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal
@@ -45,7 +45,7 @@ class ConnectionManagerUtils(
         workflowClientWrapped.newWorkflowStub(ConnectionManagerWorkflow::class.java, getConnectionManagerName(connectionId))
       connectionManagerWorkflow.deleteConnection()
     } catch (e: Exception) {
-      log.warn("The workflow is not reachable when trying to cancel it, for the connection $connectionId", e)
+      log.warn(e) { "The workflow is not reachable when trying to cancel it, for the connection $connectionId" }
     }
   }
 
@@ -62,7 +62,6 @@ class ConnectionManagerUtils(
    * @return the healthy connection manager workflow that was signaled
    * @throws DeletedWorkflowException if the connection manager workflow was deleted
    */
-  @Throws(DeletedWorkflowException::class)
   fun signalWorkflowAndRepairIfNecessary(
     connectionId: UUID,
     signalMethod: Function<ConnectionManagerWorkflow, Functions.Proc>,
@@ -73,7 +72,6 @@ class ConnectionManagerUtils(
   // Keeping this private and only exposing the above methods outside this class provides a strict
   // type enforcement for external calls, and means this method can assume consistent type
   // implementations for both cases.
-  @Throws(DeletedWorkflowException::class)
   private fun <T> signalWorkflowAndRepairIfNecessary(
     connectionId: UUID,
     signalMethod: Function<ConnectionManagerWorkflow, out TemporalFunctionalInterfaceMarker>,
@@ -81,7 +79,7 @@ class ConnectionManagerUtils(
   ): ConnectionManagerWorkflow {
     try {
       val connectionManagerWorkflow = getConnectionManagerWorkflow(connectionId)
-      log.info("Retrieved existing connection manager workflow for connection {}. Executing signal.", connectionId)
+      log.info { "Retrieved existing connection manager workflow for connection $connectionId. Executing signal." }
       // retrieve the signal from the lambda
       val signal = signalMethod.apply(connectionManagerWorkflow)
       // execute the signal
@@ -97,14 +95,12 @@ class ConnectionManagerUtils(
         1L,
         MetricAttribute(MetricTags.CONNECTION_ID, connectionId.toString()),
       )
-      log.error(
+      log.error(e) {
         String.format(
-          "Failed to retrieve ConnectionManagerWorkflow for connection %s. " +
-            "Repairing state by creating new workflow and starting with the signal.",
+          "Failed to retrieve ConnectionManagerWorkflow for connection %s. Repairing state by creating new workflow and starting with the signal.",
           connectionId,
-        ),
-        e,
-      )
+        )
+      }
 
       // in case there is an existing workflow in a bad state, attempt to terminate it first before
       // starting a new workflow
@@ -129,7 +125,7 @@ class ConnectionManagerUtils(
       }
 
       workflowClientWrapped.signalWithStart(batchRequest)
-      log.info("Connection manager workflow for connection {} has been started and signaled.", connectionId)
+      log.info { "Connection manager workflow for connection $connectionId has been started and signaled." }
 
       return connectionManagerWorkflow
     }
@@ -139,15 +135,13 @@ class ConnectionManagerUtils(
     workflowId: String,
     reason: String,
   ) {
-    log.info("Attempting to terminate existing workflow for workflowId {}.", workflowId)
+    log.info { "Attempting to terminate existing workflow for workflowId $workflowId." }
     try {
       workflowClientWrapped.terminateWorkflow(workflowId, reason)
     } catch (e: Exception) {
-      log.warn(
-        "Could not terminate temporal workflow due to the following error; " +
-          "this may be because there is currently no running workflow for this connection.",
-        e,
-      )
+      log.warn(e) {
+        "Could not terminate temporal workflow due to the following error; this may be because there is currently no running workflow for this connection."
+      }
     }
   }
 
@@ -164,6 +158,24 @@ class ConnectionManagerUtils(
     reason: String,
   ) {
     safeTerminateWorkflow(getConnectionManagerName(connectionId), reason)
+  }
+
+  /**
+   * Terminate a connection-manager workflow and propagate failures to the caller.
+   */
+  fun terminateWorkflow(
+    workflowId: String,
+    reason: String,
+  ) {
+    log.info { "Terminating existing workflow for workflowId $workflowId." }
+    workflowClientWrapped.terminateWorkflow(workflowId, reason)
+  }
+
+  fun terminateWorkflow(
+    connectionId: UUID,
+    reason: String,
+  ) {
+    terminateWorkflow(getConnectionManagerName(connectionId), reason)
   }
 
   // todo (cgardens) - what does no signal mean in this context?
@@ -190,7 +202,6 @@ class ConnectionManagerUtils(
    * @throws DeletedWorkflowException if the workflow was deleted, according to the workflow state
    * @throws UnreachableWorkflowException if the workflow is in an unreachable state
    */
-  @Throws(DeletedWorkflowException::class, UnreachableWorkflowException::class)
   fun getConnectionManagerWorkflow(connectionId: UUID): ConnectionManagerWorkflow {
     val connectionManagerWorkflow: ConnectionManagerWorkflow
     val workflowState: WorkflowState
@@ -235,7 +246,7 @@ class ConnectionManagerUtils(
         )
       return Optional.of(connectionManagerWorkflow.getState())
     } catch (e: Exception) {
-      log.error("Exception thrown while checking workflow state for connection id {}", connectionId, e)
+      log.error(e) { "Exception thrown while checking workflow state for connection id $connectionId" }
       return Optional.empty()
     }
   }
@@ -272,12 +283,14 @@ class ConnectionManagerUtils(
    * @param connectionId connection id
    * @return current job id
    */
-  fun getCurrentJobId(connectionId: UUID): Long {
+  fun getCurrentJobId(connectionId: UUID): Long = getJobInformation(connectionId)?.jobId ?: ConnectionManagerWorkflow.NON_RUNNING_JOB_ID
+
+  fun getJobInformation(connectionId: UUID): ConnectionManagerWorkflow.JobInformation? {
     try {
       val connectionManagerWorkflow = getConnectionManagerWorkflow(connectionId)
-      return connectionManagerWorkflow.getJobInformation().jobId
+      return connectionManagerWorkflow.getJobInformation()
     } catch (e: Exception) {
-      return ConnectionManagerWorkflow.NON_RUNNING_JOB_ID
+      return null
     }
   }
 

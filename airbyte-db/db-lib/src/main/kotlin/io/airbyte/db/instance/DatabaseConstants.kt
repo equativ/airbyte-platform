@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance
@@ -63,6 +63,10 @@ object DatabaseConstants {
 
   const val PERMISSION_TABLE: String = "permission"
 
+  const val GROUP_TABLE: String = "group"
+
+  const val GROUP_MEMBER_TABLE: String = "group_member"
+
   const val WORKSPACE_TABLE: String = "workspace"
 
   const val ORGANIZATION_TABLE: String = "organization"
@@ -71,7 +75,25 @@ object DatabaseConstants {
 
   const val ORGANIZATION_EMAIL_DOMAIN_TABLE: String = "organization_email_domain"
 
+  const val ORGANIZATION_DOMAIN_VERIFICATION_TABLE: String = "organization_domain_verification"
+
   const val SSO_CONFIG_TABLE: String = "sso_config"
 
+  const val SCIM_CONFIGURATION_TABLE: String = "scim_configuration"
+
+  const val SCIM_RESOURCE_MAPPING_TABLE: String = "scim_resource_mapping"
+
   const val ORGANIZATION_PAYMENT_CONFIG_TABLE: String = "organization_payment_config"
+
+  const val BILLING_NOTIFICATION_SETTINGS_TABLE: String = "billing_notification_settings"
+
+  const val PRIVATE_LINK_TABLE: String = "private_link"
+
+  const val DATAPLANE_NETWORK_CONFIG_TABLE: String = "dataplane_network_config"
+
+  const val DATAPLANE_DIAGNOSTIC_TABLE: String = "dataplane_diagnostic"
+
+  const val AIRBYTE_RELEASE_TABLE: String = "airbyte_release"
+
+  const val DATA_SUBJECT_DELETION_REQUEST_TABLE: String = "data_subject_deletion_request"
 }

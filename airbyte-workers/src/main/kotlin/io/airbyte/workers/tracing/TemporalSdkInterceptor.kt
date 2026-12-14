@@ -1,13 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.tracing
 
-import com.google.common.annotations.VisibleForTesting
-import datadog.trace.api.DDTags
 import datadog.trace.api.interceptor.MutableSpan
 import datadog.trace.api.interceptor.TraceInterceptor
+import io.airbyte.commons.annotation.InternalForTesting
+import io.airbyte.metrics.lib.ApmTraceConstants
 import io.airbyte.metrics.lib.ApmTraceConstants.WORKFLOW_TRACE_OPERATION_NAME
 
 /**
@@ -44,7 +44,7 @@ class TemporalSdkInterceptor : TraceInterceptor {
    * @return `true` if the [MutableSpan] contains a Temporal workflow exit error or
    * `false` otherwise.
    */
-  @VisibleForTesting
+  @InternalForTesting
   fun isExitTrace(trace: MutableSpan?): Boolean {
     if (trace == null) {
       return false
@@ -68,7 +68,7 @@ class TemporalSdkInterceptor : TraceInterceptor {
    * @return `true` if the [MutableSpan] contains a Temporal destroy thread error or
    * `false` otherwise.
    */
-  @VisibleForTesting
+  @InternalForTesting
   fun isDestroyThreadTrace(trace: MutableSpan?): Boolean {
     if (trace == null) {
       return false
@@ -118,7 +118,7 @@ class TemporalSdkInterceptor : TraceInterceptor {
     /**
      * The `error.message` tag name.
      */
-    const val ERROR_MESSAGE_TAG: String = DDTags.ERROR_MSG
+    const val ERROR_MESSAGE_TAG: String = ApmTraceConstants.Tags.ERROR_MSG
 
     /**
      * The `error.type` tag name.

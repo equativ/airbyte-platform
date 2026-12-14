@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.cron.jobs
 
-import datadog.trace.api.Trace
 import io.airbyte.featureflag.CanCleanWorkloadQueue
 import io.airbyte.featureflag.Empty
 import io.airbyte.featureflag.FeatureFlagClient
@@ -24,6 +23,7 @@ import io.airbyte.workload.api.domain.WorkloadStatus
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.annotation.Property
 import io.micronaut.scheduling.annotation.Scheduled
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Singleton
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -54,7 +54,7 @@ open class WorkloadMonitor(
     val DEFAULT_TIME_PROVIDER: (ZoneId) -> OffsetDateTime = OffsetDateTime::now
   }
 
-  @Trace
+  @WithSpan
   @Instrument(
     start = "WORKLOAD_MONITOR_RUN",
     end = "WORKLOAD_MONITOR_DONE",
@@ -76,12 +76,12 @@ open class WorkloadMonitor(
 
     failWorkloads(
       notStartedWorkloads.workloads,
-      "Airbyte could not start the process within time limit. The workload was claimed but never started.",
+      "Airbyte could not start the process within time limit. Unable to start the job.",
       CHECK_START,
     )
   }
 
-  @Trace
+  @WithSpan
   @Instrument(
     start = "WORKLOAD_MONITOR_RUN",
     end = "WORKLOAD_MONITOR_DONE",
@@ -103,12 +103,12 @@ open class WorkloadMonitor(
 
     failWorkloads(
       notClaimedWorkloads.workloads,
-      "Airbyte could not start the process within time limit. The workload was never claimed.",
+      "Airbyte could not start the process within time limit. No data-plane available to process the job.",
       CHECK_CLAIMS,
     )
   }
 
-  @Trace
+  @WithSpan
   @Instrument(
     start = "WORKLOAD_MONITOR_RUN",
     end = "WORKLOAD_MONITOR_DONE",
@@ -136,7 +136,7 @@ open class WorkloadMonitor(
     )
   }
 
-  @Trace
+  @WithSpan
   @Instrument(
     start = "WORKLOAD_MONITOR_RUN",
     end = "WORKLOAD_MONITOR_DONE",
@@ -157,7 +157,7 @@ open class WorkloadMonitor(
     failWorkloads(nonHeartbeatingWorkloads.workloads, "Non sync workload timeout", CHECK_NON_SYNC_TIMEOUT)
   }
 
-  @Trace
+  @WithSpan
   @Instrument(
     start = "WORKLOAD_MONITOR_RUN",
     end = "WORKLOAD_MONITOR_DONE",
@@ -178,7 +178,7 @@ open class WorkloadMonitor(
     failWorkloads(nonHeartbeatingWorkloads.workloads, "Sync workload timeout", CHECK_SYNC_TIMEOUT)
   }
 
-  @Trace
+  @WithSpan
   @Instrument(
     start = "WORKLOAD_MONITOR_RUN",
     end = "WORKLOAD_MONITOR_DONE",

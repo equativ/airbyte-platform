@@ -1,14 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
 import com.fasterxml.jackson.databind.JsonNode
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ConnectionStateType
-import io.airbyte.api.model.generated.SaveAttemptSyncConfigRequestBody
-import io.airbyte.api.model.generated.SyncInput
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionStateType
+import io.airbyte.api.server.generated.models.SaveAttemptSyncConfigRequestBody
+import io.airbyte.api.server.generated.models.SyncInput
 import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.constants.WorkerConstants
 import io.airbyte.commons.converters.ConfigReplacer
@@ -60,7 +60,6 @@ import io.airbyte.workers.models.JobInput
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.annotation.Nullable
 import jakarta.inject.Singleton
-import java.io.IOException
 import java.util.Optional
 import java.util.UUID
 
@@ -89,7 +88,7 @@ open class JobInputHandler(
    */
   fun getJobInput(input: SyncInput): Any {
     try {
-      addTagsToTrace(java.util.Map.of(ATTEMPT_NUMBER_KEY, input.attemptNumber, JOB_ID_KEY, input.jobId))
+      addTagsToTrace(mapOf(ATTEMPT_NUMBER_KEY to input.attemptNumber, JOB_ID_KEY to input.jobId))
       val jobId = input.jobId
       val attempt = Math.toIntExact(input.attemptNumber.toLong())
 
@@ -108,12 +107,15 @@ open class JobInputHandler(
       }
 
       val jobConfigType = job.config.configType
+      var sourceDefinitionName: String? = null
 
       if (Job.SYNC_REPLICATION_TYPES.contains(jobConfigType)) {
         val source = sourceService.getSourceConnection(standardSync.sourceId)
+        val sourceDefinition = sourceService.getStandardSourceDefinition(source.sourceDefinitionId)
+        sourceDefinitionName = sourceDefinition.name
         sourceVersion =
           actorDefinitionVersionHelper.getSourceVersion(
-            sourceService.getStandardSourceDefinition(source.sourceDefinitionId),
+            sourceDefinition,
             source.workspaceId,
             source.sourceId,
           )
@@ -130,9 +132,10 @@ open class JobInputHandler(
       val jobRunConfig = createJobRunConfig(jobId, attempt)
 
       val destination = destinationService.getDestinationConnection(standardSync.destinationId)
+      val destinationDefinition = destinationService.getStandardDestinationDefinition(destination.destinationDefinitionId)
       val destinationVersion =
         actorDefinitionVersionHelper.getDestinationVersion(
-          destinationService.getStandardDestinationDefinition(destination.destinationDefinitionId),
+          destinationDefinition,
           destination.workspaceId,
           destination.destinationId,
         )
@@ -148,6 +151,7 @@ open class JobInputHandler(
           config,
           sourceVersion,
           attemptSyncConfig.sourceConfiguration,
+          sourceDefinitionName,
         )
 
       val destinationLauncherConfig =
@@ -158,7 +162,8 @@ open class JobInputHandler(
           config,
           destinationVersion,
           attemptSyncConfig.destinationConfiguration,
-          java.util.Map.of(),
+          emptyMap(),
+          destinationDefinition.name,
         )
 
       val featureFlagContext: MutableList<Context> = ArrayList()
@@ -208,14 +213,14 @@ open class JobInputHandler(
     attemptSyncConfig: AttemptSyncConfig,
   ) {
     attemptHandler.saveSyncConfig(
-      SaveAttemptSyncConfigRequestBody()
-        .jobId(jobId)
-        .attemptNumber(attemptNumber)
-        .syncConfig(apiPojoConverters.attemptSyncConfigToApi(attemptSyncConfig, connectionId)),
+      SaveAttemptSyncConfigRequestBody(
+        jobId = jobId,
+        attemptNumber = attemptNumber,
+        syncConfig = apiPojoConverters.attemptSyncConfigToApi(attemptSyncConfig, connectionId)!!,
+      ),
     )
   }
 
-  @Throws(IOException::class)
   fun getJobWebhookConfig(jobId: Long): JobWebhookConfig {
     val job = jobPersistence.getJob(jobId)
     val jobConfig = job.config
@@ -311,11 +316,14 @@ open class JobInputHandler(
     }
   }
 
-  @Throws(IOException::class)
   private fun getCurrentConnectionState(connectionId: UUID): Optional<State> {
-    val state = stateHandler.getState(ConnectionIdRequestBody().connectionId(connectionId))
+    val state =
+      stateHandler.getState(
+        io.airbyte.api.server.generated.models
+          .ConnectionIdRequestBody(connectionId = connectionId),
+      )
 
-    if (state.stateType == ConnectionStateType.NOT_SET) {
+    if (state.stateType == io.airbyte.api.server.generated.models.ConnectionStateType.NOT_SET) {
       return Optional.empty()
     }
 
@@ -323,7 +331,6 @@ open class JobInputHandler(
     return Optional.of(getState(internalState))
   }
 
-  @Throws(IOException::class)
   private fun getSourceIntegrationLauncherConfig(
     jobId: Long,
     attempt: Int,
@@ -331,6 +338,7 @@ open class JobInputHandler(
     config: JobSyncConfig,
     @Nullable sourceVersion: ActorDefinitionVersion?,
     sourceConfiguration: JsonNode,
+    sourceDefinitionName: String?,
   ): IntegrationLauncherConfig {
     val configReplacer = ConfigReplacer()
 
@@ -341,6 +349,7 @@ open class JobInputHandler(
         .withConnectionId(connectionId)
         .withWorkspaceId(config.workspaceId)
         .withDockerImage(config.sourceDockerImage)
+        .withConnectorDefinitionName(sourceDefinitionName)
         .withProtocolVersion(config.sourceProtocolVersion)
         .withIsCustomConnector(config.isSourceCustomConnector)
 
@@ -351,7 +360,6 @@ open class JobInputHandler(
     return sourceLauncherConfig
   }
 
-  @Throws(IOException::class)
   private fun getDestinationIntegrationLauncherConfig(
     jobId: Long,
     attempt: Int,
@@ -360,6 +368,7 @@ open class JobInputHandler(
     destinationVersion: ActorDefinitionVersion,
     destinationConfiguration: JsonNode,
     additionalEnviornmentVariables: Map<String, String>,
+    destinationDefinitionName: String?,
   ): IntegrationLauncherConfig {
     val configReplacer = ConfigReplacer()
 
@@ -369,13 +378,13 @@ open class JobInputHandler(
       .withConnectionId(connectionId)
       .withWorkspaceId(config.workspaceId)
       .withDockerImage(config.destinationDockerImage)
+      .withConnectorDefinitionName(destinationDefinitionName)
       .withProtocolVersion(config.destinationProtocolVersion)
       .withIsCustomConnector(config.isDestinationCustomConnector)
       .withAllowedHosts(configReplacer.getAllowedHosts(destinationVersion.allowedHosts, destinationConfiguration))
       .withAdditionalEnvironmentVariables(additionalEnviornmentVariables)
   }
 
-  @Throws(IOException::class)
   private fun getSourceConfiguration(source: SourceConnection): ConfigWithSecretReferences {
     val injectedConfig =
       configInjector.injectConfig(
@@ -390,7 +399,6 @@ open class JobInputHandler(
     return secretReferenceService.getConfigWithSecretReferences(ActorId(source.sourceId), injectedConfig, WorkspaceId(source.workspaceId))
   }
 
-  @Throws(IOException::class)
   private fun getDestinationConfiguration(destination: DestinationConnection): ConfigWithSecretReferences {
     val injectedConfig =
       configInjector.injectConfig(
@@ -410,13 +418,13 @@ open class JobInputHandler(
   }
 
   private fun getNetworkSecurityTokens(workspaceId: UUID): List<String> {
-    val scopes = java.util.Map.of(ConfigScopeType.WORKSPACE, workspaceId)
+    val scopes = mapOf(ConfigScopeType.WORKSPACE to workspaceId)
     try {
       val podLabelConfigurations =
         scopedConfigurationService.getScopedConfigurations(NetworkSecurityTokenKey, scopes)
-      return podLabelConfigurations.stream().map { obj: ScopedConfiguration -> obj.value }.toList()
+      return podLabelConfigurations.map { obj: ScopedConfiguration -> obj.value }
     } catch (e: IllegalArgumentException) {
-      log.error(e.message)
+      log.error { e.message }
       return emptyList()
     }
   }

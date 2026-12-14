@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.persistence
 
-import datadog.trace.api.Trace
 import io.airbyte.api.client.AirbyteApiClient
 import io.airbyte.api.client.model.generated.AttemptStats
 import io.airbyte.api.client.model.generated.AttemptStreamStats
@@ -17,15 +16,15 @@ import io.airbyte.container.orchestrator.bookkeeping.SyncStatsTracker
 import io.airbyte.container.orchestrator.bookkeeping.getPerStreamStats
 import io.airbyte.container.orchestrator.bookkeeping.getTotalStats
 import io.airbyte.container.orchestrator.bookkeeping.state.StateAggregator
-import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
-import io.airbyte.metrics.lib.MetricTags
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
+import io.airbyte.micronaut.runtime.AirbyteWorkerConfig
 import io.airbyte.protocol.models.v0.AirbyteEstimateTraceMessage
 import io.airbyte.protocol.models.v0.AirbyteRecordMessage
 import io.airbyte.protocol.models.v0.AirbyteStateMessage
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.micronaut.context.annotation.Value
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.util.UUID
@@ -59,12 +58,10 @@ class SyncPersistenceImpl(
   private val airbyteApiClient: AirbyteApiClient,
   @Named("stateAggregator") private val stateBuffer: StateAggregator,
   @Named("syncPersistenceExecutorService") private val stateFlushExecutorService: ScheduledExecutorService,
-  @Value("\${airbyte.worker.replication.persistence-flush-period-sec}") private val stateFlushPeriodInSeconds: Long,
+  private val airbyteWorkerConfig: AirbyteWorkerConfig,
   private val metricClient: MetricClient,
   @Named("parallelStreamStatsTracker") private val syncStatsTracker: SyncStatsTracker,
-  @Named("connectionId") private val connectionId: UUID,
-  @Value("\${airbyte.job-id}") private val jobId: Long,
-  @Named("attemptId") private val attemptNumber: Int,
+  private val airbyteContextConfig: AirbyteContextConfig,
 ) : SyncPersistence,
   SyncStatsTracker by syncStatsTracker {
   private var stateFlushFuture: ScheduledFuture<*>? = null
@@ -74,16 +71,16 @@ class SyncPersistenceImpl(
   private var statsToPersist: SaveStatsRequestBody? = null
 
   init {
-    startBackgroundFlushStateTask(connectionId)
+    startBackgroundFlushStateTask(airbyteContextConfig.connectionIdAsUUID())
   }
 
-  @Trace
+  @WithSpan
   override fun accept(
     connectionId: UUID,
     stateMessage: AirbyteStateMessage,
   ) {
-    require(this.connectionId == connectionId) {
-      "Invalid connectionId $connectionId, expected ${this.connectionId}"
+    require(this.airbyteContextConfig.connectionIdAsUUID() == connectionId) {
+      "Invalid connectionId $connectionId, expected ${this.airbyteContextConfig.connectionIdAsUUID()}"
     }
 
     metricClient.count(metric = OssMetricsRegistry.STATE_BUFFERING)
@@ -99,7 +96,7 @@ class SyncPersistenceImpl(
           stateFlushExecutorService.scheduleAtFixedRate(
             { this.flush() },
             RUN_IMMEDIATELY,
-            stateFlushPeriodInSeconds,
+            airbyteWorkerConfig.replication.persistenceFlushPeriodSec,
             TimeUnit.SECONDS,
           )
       }
@@ -126,11 +123,6 @@ class SyncPersistenceImpl(
     try {
       val terminated = stateFlushExecutorService.awaitTermination(FLUSH_TERMINATION_TIMEOUT_IN_SECONDS, TimeUnit.SECONDS)
       if (!terminated) {
-        if (stateToFlush != null && !stateToFlush!!.isEmpty()) {
-          metricClient.emitFailedStateCloseMetrics(connectionId)
-          metricClient.emitFailedStatsCloseMetrics(connectionId)
-        }
-
         // Ongoing flush failed to terminate within the allocated time
         logger.info { "Pending persist operation took too long to complete, most recent states may have been lost" }
 
@@ -139,11 +131,6 @@ class SyncPersistenceImpl(
         return
       }
     } catch (e: InterruptedException) {
-      if (stateToFlush != null && !stateToFlush!!.isEmpty()) {
-        metricClient.emitFailedStateCloseMetrics(connectionId)
-        metricClient.emitFailedStatsCloseMetrics(connectionId)
-      }
-
       // The current thread is getting interrupted
       logger.info(e) { "SyncPersistence has been interrupted while terminating, most recent states may have been lost" }
 
@@ -157,30 +144,16 @@ class SyncPersistenceImpl(
       try {
         doFlushState()
       } catch (e: Exception) {
-        if (stateToFlush?.isEmpty() == false) {
-          metricClient.emitFailedStateCloseMetrics(connectionId)
-          metricClient.emitFailedStatsCloseMetrics(connectionId)
-        }
         throw e
       }
     }
-
-    // At this point, the final state flush is either successful or there was no state left to flush.
-    // From a connection point of view, it should be considered a success since no state are lost.
-    metricClient.count(metric = OssMetricsRegistry.STATE_COMMIT_CLOSE_SUCCESSFUL)
 
     // On close, this check is independent of hasDataToFlush. We could be in a state where state flush
     // was successful but stats flush failed, so we should check for stats to flush regardless of the
     // states.
     if (hasStatsToFlush()) {
-      try {
-        doFlushStats()
-      } catch (e: Exception) {
-        metricClient.emitFailedStatsCloseMetrics(connectionId)
-        throw e
-      }
+      doFlushStats()
     }
-    metricClient.count(metric = OssMetricsRegistry.STATS_COMMIT_CLOSE_SUCCESSFUL)
   }
 
   /**
@@ -201,10 +174,14 @@ class SyncPersistenceImpl(
         // flush failed
         doFlushStats()
       } catch (e: Exception) {
-        logger.warn(e) { "Failed to persist stats for connectionId $connectionId, it will be retried as part of the next flush" }
+        logger.warn(e) {
+          "Failed to persist stats for connectionId ${airbyteContextConfig.connectionIdAsUUID()}, it will be retried as part of the next flush"
+        }
       }
     } catch (e: Exception) {
-      logger.warn(e) { "Failed to persist state for connectionId $connectionId, it will be retried as part of the next flush" }
+      logger.warn(e) {
+        "Failed to persist state for connectionId ${airbyteContextConfig.connectionIdAsUUID()}, it will be retried as part of the next flush"
+      }
     }
   }
 
@@ -224,7 +201,7 @@ class SyncPersistenceImpl(
       return
     }
 
-    statsToPersist = buildSaveStatsRequest(syncStatsTracker, jobId, attemptNumber, connectionId)
+    statsToPersist = buildSaveStatsRequest(syncStatsTracker, airbyteContextConfig)
   }
 
   private fun doFlushState() {
@@ -235,22 +212,17 @@ class SyncPersistenceImpl(
     val state = stateToFlush?.getAggregated() ?: return
     val maybeStateWrapper = StateMessageHelper.getTypedState(state.state).getOrNull() ?: return
 
-    metricClient.count(metric = OssMetricsRegistry.STATE_COMMIT_ATTEMPT)
-
     val stateApiRequest =
-      ConnectionStateCreateOrUpdate(connectionId = connectionId, connectionState = StateConverter.toClient(connectionId, maybeStateWrapper))
+      ConnectionStateCreateOrUpdate(
+        connectionId = airbyteContextConfig.connectionIdAsUUID(),
+        connectionState = StateConverter.toClient(airbyteContextConfig.connectionIdAsUUID(), maybeStateWrapper),
+      )
 
-    try {
-      airbyteApiClient.stateApi.createOrUpdateState(stateApiRequest)
-    } catch (e: Exception) {
-      metricClient.count(metric = OssMetricsRegistry.STATE_COMMIT_ATTEMPT_FAILED)
-      throw e
-    }
+    airbyteApiClient.stateApi.createOrUpdateState(stateApiRequest)
 
     // Only clear and reset stateToFlush if the API call was successful
     stateToFlush?.clear()
     stateToFlush = null
-    metricClient.count(metric = OssMetricsRegistry.STATE_COMMIT_ATTEMPT_SUCCESSFUL)
   }
 
   private fun doFlushStats() {
@@ -258,17 +230,10 @@ class SyncPersistenceImpl(
       return
     }
 
-    metricClient.count(metric = OssMetricsRegistry.STATS_COMMIT_ATTEMPT)
-    try {
-      airbyteApiClient.attemptApi.saveStats(statsToPersist!!)
-    } catch (e: Exception) {
-      metricClient.count(metric = OssMetricsRegistry.STATS_COMMIT_ATTEMPT_FAILED)
-      throw e
-    }
+    airbyteApiClient.attemptApi.saveStats(statsToPersist!!)
 
     persistedStats = statsToPersist
     statsToPersist = null
-    metricClient.count(metric = OssMetricsRegistry.STATS_COMMIT_ATTEMPT_SUCCESSFUL)
   }
 
   private fun hasStatesToFlush(): Boolean = !stateBuffer.isEmpty() || stateToFlush != null
@@ -307,18 +272,16 @@ class SyncPersistenceImpl(
 
 private fun buildSaveStatsRequest(
   syncStatsTracker: SyncStatsTracker,
-  jobId: Long,
-  attemptNumber: Int,
-  connectionId: UUID,
+  airbyteContextConfig: AirbyteContextConfig,
 ): SaveStatsRequestBody {
   val streamSyncStats = syncStatsTracker.getPerStreamStats(false)
   val totalSyncStats = syncStatsTracker.getTotalStats(streamSyncStats, false)
 
   return SaveStatsRequestBody(
-    jobId = jobId,
-    attemptNumber = attemptNumber,
+    jobId = airbyteContextConfig.jobId,
+    attemptNumber = airbyteContextConfig.attemptId,
     stats = totalSyncStats.toAttemptStats(),
-    connectionId = connectionId,
+    connectionId = airbyteContextConfig.connectionIdAsUUID(),
     streamStats =
       streamSyncStats
         .map {
@@ -336,14 +299,5 @@ private fun SyncStats.toAttemptStats(): AttemptStats =
     bytesCommitted = bytesCommitted,
     recordsCommitted = recordsCommitted,
     recordsRejected = recordsRejected,
+    additionalStats = additionalStats.takeIf { it.isNotEmpty() },
   )
-
-private fun MetricClient.emitFailedStateCloseMetrics(connectionId: UUID?) {
-  val attribute: MetricAttribute? = connectionId?.let { MetricAttribute(MetricTags.CONNECTION_ID, it.toString()) }
-  count(metric = OssMetricsRegistry.STATE_COMMIT_NOT_ATTEMPTED, attributes = arrayOf(attribute))
-}
-
-private fun MetricClient.emitFailedStatsCloseMetrics(connectionId: UUID?) {
-  val attribute: MetricAttribute? = connectionId?.let { MetricAttribute(MetricTags.CONNECTION_ID, it.toString()) }
-  count(metric = OssMetricsRegistry.STATS_COMMIT_NOT_ATTEMPTED, attributes = arrayOf(attribute))
-}

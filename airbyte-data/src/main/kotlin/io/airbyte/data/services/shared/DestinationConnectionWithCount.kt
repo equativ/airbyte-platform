@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
@@ -19,7 +19,7 @@ import java.time.OffsetDateTime
  * @param isActive Whether the destination has any active connections
  * status.
  */
-@JvmRecord
+
 data class DestinationConnectionWithCount(
   @JvmField val destination: DestinationConnection,
   @JvmField val destinationDefinitionName: String,

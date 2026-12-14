@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods
@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import io.airbyte.commons.workers.config.WorkerConfigs
 import io.airbyte.config.ActorContext
 import io.airbyte.config.ActorType
+import io.airbyte.config.ConnectionContext
 import io.airbyte.config.ResourceRequirements
 import io.airbyte.config.StandardCheckConnectionInput
 import io.airbyte.config.StandardDiscoverCatalogInput
@@ -17,6 +18,7 @@ import io.airbyte.featureflag.ConnectorApmEnabled
 import io.airbyte.featureflag.ContainerOrchestratorDevImage
 import io.airbyte.featureflag.NodeSelectorOverride
 import io.airbyte.featureflag.TestClient
+import io.airbyte.micronaut.runtime.AirbyteWorkerConfig
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
 import io.airbyte.persistence.job.models.JobRunConfig
 import io.airbyte.persistence.job.models.ReplicationInput
@@ -28,6 +30,7 @@ import io.airbyte.workers.input.usesCustomConnector
 import io.airbyte.workers.models.CheckConnectionInput
 import io.airbyte.workers.models.DiscoverCatalogInput
 import io.airbyte.workers.models.SpecInput
+import io.airbyte.workers.pod.Metadata.JOB_TYPE_KEY
 import io.airbyte.workload.launcher.pipeline.stages.model.SyncPayload
 import io.airbyte.workload.launcher.pods.factories.ResourceRequirementsFactory
 import io.airbyte.workload.launcher.pods.factories.RuntimeEnvVarFactory
@@ -42,7 +45,6 @@ import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
-import java.util.stream.Stream
 
 internal class PayloadKubeInputMapperTest {
   @ParameterizedTest
@@ -50,7 +52,7 @@ internal class PayloadKubeInputMapperTest {
   fun `builds a kube input from a replication payload`(useCustomConnector: Boolean) {
     val labeler: PodLabeler = mockk()
     val namespace = "test-namespace"
-    val imageRegistry = null
+    val imageRegistry = ""
     val podName = "a-repl-pod"
     val podNameGenerator: PodNameGenerator = mockk()
     every { podNameGenerator.getReplicationPodName(any(), any()) } returns podName
@@ -66,6 +68,8 @@ internal class PayloadKubeInputMapperTest {
     every { replConfigs.workerIsolatedKubeNodeSelectors } returns replCustomSelectors
     val annotations = mapOf("annotation" to "value2")
     every { replConfigs.workerKubeAnnotations } returns annotations
+    val configuredLabels = mapOf("compute/run-on" to "fargate", ORCHESTRATOR_IMAGE_NAME to "overridden", "pass through" to "overridden")
+    every { replConfigs.workerKubeLabels } returns configuredLabels
     val ffClient: TestClient = mockk()
     every { ffClient.stringVariation(ContainerOrchestratorDevImage, any()) } returns ""
     every { ffClient.stringVariation(NodeSelectorOverride, any()) } returns ""
@@ -77,8 +81,16 @@ internal class PayloadKubeInputMapperTest {
       PayloadKubeInputMapper(
         labeler,
         podNameGenerator,
-        namespace,
-        imageRegistry,
+        AirbyteWorkerConfig(
+          job =
+            AirbyteWorkerConfig.AirbyteWorkerJobConfig(
+              kubernetes =
+                AirbyteWorkerConfig.AirbyteWorkerJobConfig.AirbyteWorkerJobKubernetesConfig(
+                  connectorImageRegistry = imageRegistry,
+                  namespace = namespace,
+                ),
+            ),
+        ),
         containerInfo,
         replConfigs,
         checkConfigs,
@@ -151,9 +163,22 @@ internal class PayloadKubeInputMapperTest {
     every { input.connectionId } returns mockk<UUID>()
     every { input.workspaceId } returns mockk<UUID>()
     every { input.useFileTransfer } returns false
+    val context =
+      ConnectionContext()
+        .withOrganizationId(UUID.randomUUID())
+        .withWorkspaceId(UUID.randomUUID())
+        .withSourceId(UUID.randomUUID())
+        .withDestinationId(UUID.randomUUID())
+        .withConnectionId(UUID.randomUUID())
+    every { input.connectionContext } returns context
+    every { input.workspaceId } returns context.workspaceId
+    every { input.sourceId } returns context.sourceId
+    every { input.destinationId } returns context.destinationId
+    every { input.connectionId } returns context.connectionId
+    every { envVarFactory.fusionDestinationEnvVars(any()) } returns emptyList()
     val syncPayload = SyncPayload(input)
 
-    val replLabels = mapOf("orchestrator" to "labels")
+    val replLabels = mapOf(ORCHESTRATOR_IMAGE_NAME to "labels")
     val sharedLabels = mapOf("pass through" to "labels")
     every {
       labeler.getReplicationLabels(
@@ -165,7 +190,7 @@ internal class PayloadKubeInputMapperTest {
     val result = mapper.toKubeInput(workloadId, syncPayload, sharedLabels)
 
     assertEquals(podName, result.podName)
-    assertEquals(replLabels + sharedLabels, result.labels)
+    assertEquals(configuredLabels + replLabels + sharedLabels, result.labels)
     assertEquals(if (useCustomConnector) replCustomSelectors else replSelectors, result.nodeSelectors)
     assertEquals(annotations, result.annotations)
     assertEquals(containerInfo.image, result.orchestratorImage)
@@ -191,7 +216,7 @@ internal class PayloadKubeInputMapperTest {
 
     val labeler: PodLabeler = mockk()
     val namespace = "test-namespace"
-    val imageRegistry = null
+    val imageRegistry = ""
     val podName = "check-pod"
     val podNameGenerator: PodNameGenerator = mockk()
     every { podNameGenerator.getCheckPodName(any(), any(), any()) } returns podName
@@ -202,6 +227,8 @@ internal class PayloadKubeInputMapperTest {
     val checkCustomSelectors = mapOf("test-selector" to "custom-check")
     val checkConfigs: WorkerConfigs = mockk()
     every { checkConfigs.workerKubeAnnotations } returns mapOf("annotation" to "value1")
+    val configuredLabels = mapOf("compute/run-on" to "fargate", JOB_TYPE_KEY to "overridden", "pass through" to "overridden")
+    every { checkConfigs.workerKubeLabels } returns configuredLabels
     every { checkConfigs.workerIsolatedKubeNodeSelectors } returns checkCustomSelectors
     every { checkConfigs.workerKubeNodeSelectors } returns checkSelectors
     every { checkConfigs.jobImagePullPolicy } returns pullPolicy
@@ -217,8 +244,16 @@ internal class PayloadKubeInputMapperTest {
       PayloadKubeInputMapper(
         labeler,
         podNameGenerator,
-        namespace,
-        imageRegistry,
+        AirbyteWorkerConfig(
+          job =
+            AirbyteWorkerConfig.AirbyteWorkerJobConfig(
+              kubernetes =
+                AirbyteWorkerConfig.AirbyteWorkerJobConfig.AirbyteWorkerJobKubernetesConfig(
+                  connectorImageRegistry = imageRegistry,
+                  namespace = namespace,
+                ),
+            ),
+        ),
         orchestratorContainerInfo,
         replConfigs,
         checkConfigs,
@@ -271,12 +306,12 @@ internal class PayloadKubeInputMapperTest {
     every { input.launcherConfig } returns launcherConfig
     every { input.checkConnectionInput } returns checkConnectionInput
 
-    val connectorLabels = mapOf("connector" to "labels")
+    val connectorLabels = mapOf(JOB_TYPE_KEY to "labels")
     val sharedLabels = mapOf("pass through" to "labels")
     every { labeler.getCheckLabels() } returns connectorLabels
     val result = mapper.toKubeInput(workloadId, input, sharedLabels)
 
-    assertEquals(connectorLabels + sharedLabels, result.connectorLabels)
+    assertEquals(configuredLabels + connectorLabels + sharedLabels, result.connectorLabels)
     assertEquals(
       if (customConnector) {
         checkCustomSelectors
@@ -306,7 +341,7 @@ internal class PayloadKubeInputMapperTest {
 
     val labeler: PodLabeler = mockk()
     val namespace = "test-namespace"
-    val imageRegistry = null
+    val imageRegistry = ""
     val podName = "check-pod"
     val podNameGenerator: PodNameGenerator = mockk()
     every { podNameGenerator.getDiscoverPodName(any(), any(), any()) } returns podName
@@ -318,6 +353,8 @@ internal class PayloadKubeInputMapperTest {
     val checkConfigs: WorkerConfigs = mockk()
     val discoverConfigs: WorkerConfigs = mockk()
     every { discoverConfigs.workerKubeAnnotations } returns mapOf("annotation" to "value1")
+    val configuredLabels = mapOf("compute/run-on" to "fargate", JOB_TYPE_KEY to "overridden", "pass through" to "overridden")
+    every { discoverConfigs.workerKubeLabels } returns configuredLabels
     every { discoverConfigs.workerIsolatedKubeNodeSelectors } returns checkCustomSelectors
     every { discoverConfigs.workerKubeNodeSelectors } returns checkSelectors
     every { discoverConfigs.jobImagePullPolicy } returns pullPolicy
@@ -332,8 +369,16 @@ internal class PayloadKubeInputMapperTest {
       PayloadKubeInputMapper(
         labeler,
         podNameGenerator,
-        namespace,
-        imageRegistry,
+        AirbyteWorkerConfig(
+          job =
+            AirbyteWorkerConfig.AirbyteWorkerJobConfig(
+              kubernetes =
+                AirbyteWorkerConfig.AirbyteWorkerJobConfig.AirbyteWorkerJobKubernetesConfig(
+                  connectorImageRegistry = imageRegistry,
+                  namespace = namespace,
+                ),
+            ),
+        ),
         orchestratorContainerInfo,
         replConfigs,
         checkConfigs,
@@ -350,7 +395,6 @@ internal class PayloadKubeInputMapperTest {
     val jobId = "415"
     val attemptId = 7654L
     val imageName = "image-name"
-    val organizationId = UUID.randomUUID()
     val workspaceId1 = UUID.randomUUID()
     val workloadId = UUID.randomUUID().toString()
     val launcherConfig =
@@ -362,11 +406,11 @@ internal class PayloadKubeInputMapperTest {
         every { priority } returns workloadPriority
       }
     val expectedEnv = listOf(EnvVar("key-1", "value-1", null))
-    every { envVarFactory.discoverConnectorEnvVars(launcherConfig, organizationId, workloadId) } returns expectedEnv
     val jobRunConfig = mockk<JobRunConfig>()
     val catalogInputConfig = mockk<JsonNode>()
     val discoverCatalogInput = mockk<StandardDiscoverCatalogInput>()
     every { discoverCatalogInput.connectionConfiguration } returns catalogInputConfig
+    every { envVarFactory.discoverConnectorEnvVars(launcherConfig, discoverCatalogInput, workloadId) } returns expectedEnv
     val resourceReqs1 =
       ResourceRequirements()
         .withCpuLimit("4")
@@ -382,17 +426,16 @@ internal class PayloadKubeInputMapperTest {
 
     every { input.getJobId() } returns jobId
     every { input.getAttemptId() } returns attemptId
-    every { input.getOrganizationId() } returns organizationId
     every { input.jobRunConfig } returns jobRunConfig
     every { input.launcherConfig } returns launcherConfig
     every { input.discoverCatalogInput } returns discoverCatalogInput
 
-    val connectorLabels = mapOf("connector" to "labels")
+    val connectorLabels = mapOf(JOB_TYPE_KEY to "labels")
     val sharedLabels = mapOf("pass through" to "labels")
     every { labeler.getDiscoverLabels() } returns connectorLabels
     val result = mapper.toKubeInput(workloadId, input, sharedLabels)
 
-    assertEquals(connectorLabels + sharedLabels, result.connectorLabels)
+    assertEquals(configuredLabels + connectorLabels + sharedLabels, result.connectorLabels)
     assertEquals(
       if (customConnector) {
         checkCustomSelectors
@@ -419,7 +462,7 @@ internal class PayloadKubeInputMapperTest {
 
     val labeler: PodLabeler = mockk()
     val namespace = "test-namespace"
-    val imageRegistry = null
+    val imageRegistry = ""
     val podName = "check-pod"
     val podNameGenerator: PodNameGenerator = mockk()
     every { podNameGenerator.getSpecPodName(any(), any(), any()) } returns podName
@@ -432,6 +475,8 @@ internal class PayloadKubeInputMapperTest {
     val discoverConfigs: WorkerConfigs = mockk()
     val specConfigs: WorkerConfigs = mockk()
     every { specConfigs.workerKubeAnnotations } returns mapOf("annotation" to "value1")
+    val configuredLabels = mapOf("compute/run-on" to "fargate", JOB_TYPE_KEY to "overridden", "pass through" to "overridden")
+    every { specConfigs.workerKubeLabels } returns configuredLabels
     every { specConfigs.workerIsolatedKubeNodeSelectors } returns checkCustomSelectors
     every { specConfigs.workerKubeNodeSelectors } returns checkSelectors
     every { specConfigs.jobImagePullPolicy } returns pullPolicy
@@ -443,8 +488,16 @@ internal class PayloadKubeInputMapperTest {
       PayloadKubeInputMapper(
         labeler,
         podNameGenerator,
-        namespace,
-        imageRegistry,
+        AirbyteWorkerConfig(
+          job =
+            AirbyteWorkerConfig.AirbyteWorkerJobConfig(
+              kubernetes =
+                AirbyteWorkerConfig.AirbyteWorkerJobConfig.AirbyteWorkerJobKubernetesConfig(
+                  connectorImageRegistry = imageRegistry,
+                  namespace = namespace,
+                ),
+            ),
+        ),
         orchestratorContainerInfo,
         replConfigs,
         checkConfigs,
@@ -491,12 +544,12 @@ internal class PayloadKubeInputMapperTest {
     every { resourceReqFactory.specConnector() } returns resourceReqs1
     every { resourceReqFactory.specInit() } returns resourceReqs2
 
-    val connectorLabels = mapOf("connector" to "labels")
+    val connectorLabels = mapOf(JOB_TYPE_KEY to "labels")
     val sharedLabels = mapOf("pass through" to "labels")
     every { labeler.getSpecLabels() } returns connectorLabels
     val result = mapper.toKubeInput(workloadId, input, sharedLabels)
 
-    assertEquals(connectorLabels + sharedLabels, result.connectorLabels)
+    assertEquals(configuredLabels + connectorLabels + sharedLabels, result.connectorLabels)
     assertEquals(if (customConnector) checkCustomSelectors else checkSelectors, result.nodeSelectors)
     assertEquals(namespace, result.kubePodInfo.namespace)
     assertEquals(podName, result.kubePodInfo.name)
@@ -519,7 +572,7 @@ internal class PayloadKubeInputMapperTest {
     val envVarFactory: RuntimeEnvVarFactory = mockk()
     val podNetworkSecurityLabeler: PodNetworkSecurityLabeler = mockk()
     val labeler = PodLabeler(podNetworkSecurityLabeler)
-    val podNameGenerator = PodNameGenerator("test-ns")
+    val podNameGenerator = PodNameGenerator()
     val orchestratorContainerInfo = KubeContainerInfo("orch-img", "Always")
     val reqs = ResourceRequirements()
     val resourceReqFactory = ResourceRequirementsFactory(reqs, reqs, reqs, reqs, reqs)
@@ -587,6 +640,19 @@ internal class PayloadKubeInputMapperTest {
     every { replInput.destinationLauncherConfig } returns testConfig
     every { replInput.syncResourceRequirements } returns SyncResourceRequirements()
     every { replInput.useFileTransfer } returns false
+    val context =
+      ConnectionContext()
+        .withOrganizationId(UUID.randomUUID())
+        .withWorkspaceId(UUID.randomUUID())
+        .withSourceId(UUID.randomUUID())
+        .withDestinationId(UUID.randomUUID())
+        .withConnectionId(UUID.randomUUID())
+    every { replInput.connectionContext } returns context
+    every { replInput.workspaceId } returns context.workspaceId
+    every { replInput.sourceId } returns context.sourceId
+    every { replInput.destinationId } returns context.destinationId
+    every { replInput.connectionId } returns context.connectionId
+    every { envVarFactory.fusionDestinationEnvVars(any()) } returns emptyList()
     val syncPayload = SyncPayload(replInput)
     val nodeSelector = KubeNodeSelector(ffClient)
 
@@ -594,8 +660,16 @@ internal class PayloadKubeInputMapperTest {
       PayloadKubeInputMapper(
         labeler,
         podNameGenerator,
-        "test-ns",
-        "custom-image-registry",
+        AirbyteWorkerConfig(
+          job =
+            AirbyteWorkerConfig.AirbyteWorkerJobConfig(
+              kubernetes =
+                AirbyteWorkerConfig.AirbyteWorkerJobConfig.AirbyteWorkerJobKubernetesConfig(
+                  connectorImageRegistry = "custom-image-registry",
+                  namespace = "test-ns",
+                ),
+            ),
+        ),
         orchestratorContainerInfo,
         workerConfigs,
         workerConfigs,
@@ -626,8 +700,16 @@ internal class PayloadKubeInputMapperTest {
       PayloadKubeInputMapper(
         labeler,
         podNameGenerator,
-        "test-ns",
-        "custom-image-registry/",
+        AirbyteWorkerConfig(
+          job =
+            AirbyteWorkerConfig.AirbyteWorkerJobConfig(
+              kubernetes =
+                AirbyteWorkerConfig.AirbyteWorkerJobConfig.AirbyteWorkerJobKubernetesConfig(
+                  connectorImageRegistry = "custom-image-registry/",
+                  namespace = "test-ns",
+                ),
+            ),
+        ),
         orchestratorContainerInfo,
         workerConfigs,
         workerConfigs,
@@ -673,15 +755,15 @@ internal class PayloadKubeInputMapperTest {
 
   companion object {
     @JvmStatic
-    private fun replicationFlagsInputMatrix(): Stream<Arguments> =
-      Stream.of(
+    private fun replicationFlagsInputMatrix() =
+      listOf(
         Arguments.of(true),
         Arguments.of(false),
       )
 
     @JvmStatic
-    private fun connectorInputMatrix(): Stream<Arguments> =
-      Stream.of(
+    private fun connectorInputMatrix() =
+      listOf(
         Arguments.of(true, WorkloadPriority.HIGH),
         Arguments.of(false, WorkloadPriority.HIGH),
         Arguments.of(true, WorkloadPriority.HIGH),

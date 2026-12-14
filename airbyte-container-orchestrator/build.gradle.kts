@@ -27,24 +27,22 @@ plugins {
 val airbyteProtocol: Configuration by configurations.creating
 
 dependencies {
-  annotationProcessor(platform(libs.micronaut.platform))
-  annotationProcessor(libs.bundles.micronaut.annotation.processor)
   ksp(libs.bundles.micronaut.annotation.processor)
 
   implementation(platform(libs.micronaut.platform))
   implementation(libs.bundles.micronaut)
   implementation(libs.bundles.micronaut.cache)
   implementation(libs.bundles.micronaut.metrics)
-  implementation(libs.guava)
+  implementation(libs.google.cloud.pubsub) // Explicitly needed for Pub/Sub Publisher usage
   implementation(libs.s3)
   implementation(libs.aws.java.sdk.s3)
   implementation(libs.sts)
   implementation(libs.kubernetes.client)
-  implementation(libs.bundles.datadog)
   implementation(libs.kotlin.coroutines)
   implementation(libs.kotlin.coroutines.sl4j)
+  implementation(libs.bundles.logback)
 
-  implementation(project(":oss:airbyte-api:server-api"))
+  implementation(project(":oss:airbyte-api:server-api-client"))
   implementation(project(":oss:airbyte-api:workload-api"))
   implementation(project(":oss:airbyte-analytics"))
   implementation(project(":oss:airbyte-commons"))
@@ -69,20 +67,13 @@ dependencies {
   implementation(libs.retrofit)
 
   runtimeOnly(libs.snakeyaml)
-  runtimeOnly(libs.bundles.logback)
-
-  testAnnotationProcessor(platform(libs.micronaut.platform))
-  testAnnotationProcessor(libs.bundles.micronaut.test.annotation.processor)
-
   testImplementation(libs.bundles.junit)
   testImplementation(libs.bundles.micronaut.test)
-  testImplementation(libs.bundles.mockito.inline)
   testImplementation(libs.bundles.bouncycastle)
   testImplementation(libs.postgresql)
   testImplementation(libs.platform.testcontainers)
   testImplementation(libs.platform.testcontainers.postgresql)
   testImplementation(libs.mockk)
-  testImplementation(libs.mockito.kotlin)
   testImplementation(libs.kotlin.coroutines.test)
   testImplementation(libs.assertj.core)
   testImplementation(libs.retrofit.mock)
@@ -95,7 +86,6 @@ dependencies {
 airbyte {
   application {
     mainClass = "io.airbyte.container.orchestrator.ApplicationKt"
-    defaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=75.0")
   }
   docker {
     imageName = "container-orchestrator"

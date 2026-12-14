@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.flows
@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
 import io.airbyte.data.services.OAuthService
+import io.airbyte.oauth.AUTH_CODE_KEY
 import io.airbyte.oauth.OAuthFlowImplementation
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.junit.jupiter.api.AfterEach
@@ -36,7 +37,6 @@ abstract class OAuthFlowIntegrationTest {
   ): OAuthFlowImplementation
 
   @BeforeEach
-  @Throws(IOException::class)
   open fun setup() {
     check(Files.exists(getCredentialsPath())) { "Must provide path to a oauth credentials file." }
     httpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
@@ -45,7 +45,7 @@ abstract class OAuthFlowIntegrationTest {
     server = HttpServer.create(InetSocketAddress(getServerListeningPort()), 0)
     server.setExecutor(null) // creates a default executor
     server.start()
-    serverHandler = ServerHandler("code")
+    serverHandler = ServerHandler(AUTH_CODE_KEY)
     // Same endpoint as we use for airbyte instance
     server.createContext(getCallBackServerPath(), serverHandler)
   }
@@ -55,7 +55,6 @@ abstract class OAuthFlowIntegrationTest {
     server.stop(1)
   }
 
-  @Throws(InterruptedException::class)
   protected fun waitForResponse(limit: Int) {
     // TODO: To automate, start a selenium job to navigate to the Consent URL and click on allowing
     // access...
@@ -76,7 +75,7 @@ abstract class OAuthFlowIntegrationTest {
 
     override fun handle(t: HttpExchange) {
       val query = t.requestURI.query
-      log.info("Received query: '{}'", query)
+      log.info { "Received query: '$query'" }
       val data: Map<String, String>?
       try {
         data = deserialize(query)
@@ -89,7 +88,7 @@ abstract class OAuthFlowIntegrationTest {
               expectedParam,
               paramValue,
             )
-          log.info(response)
+          log.info { response }
           t.sendResponseHeaders(200, response.length.toLong())
           isSucceeded = true
         } else {
@@ -100,9 +99,9 @@ abstract class OAuthFlowIntegrationTest {
         os.write(response.toByteArray(StandardCharsets.UTF_8))
         os.close()
       } catch (e: RuntimeException) {
-        log.error("Failed to parse from body {}", query, e)
+        log.error(e) { "Failed to parse from body $query" }
       } catch (e: IOException) {
-        log.error("Failed to parse from body {}", query, e)
+        log.error(e) { "Failed to parse from body $query" }
       }
     }
 

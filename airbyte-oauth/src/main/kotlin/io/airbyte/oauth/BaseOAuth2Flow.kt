@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.collect.ImmutableMap
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import io.airbyte.api.problems.model.generated.ProblemResourceData
@@ -91,7 +90,6 @@ abstract class BaseOAuth2Flow
      * @throws JsonValidationException if the input OAuth configuration is invalid
      * @throws ResourceNotFoundProblem if the source OAuth parameter configuration is null
      */
-    @Throws(IOException::class, JsonValidationException::class)
     override fun getSourceConsentUrl(
       workspaceId: UUID,
       sourceDefinitionId: UUID?,
@@ -132,7 +130,6 @@ abstract class BaseOAuth2Flow
      * @throws JsonValidationException if the input OAuth configuration is invalid
      * @throws ResourceNotFoundProblem if the destination OAuth parameter configuration is not found
      */
-    @Throws(IOException::class, JsonValidationException::class)
     override fun getDestinationConsentUrl(
       workspaceId: UUID,
       destinationDefinitionId: UUID?,
@@ -170,7 +167,6 @@ abstract class BaseOAuth2Flow
      * @param inputOAuthConfiguration any configuration property from connector necessary for this OAuth
      * Flow
      */
-    @Throws(IOException::class)
     protected abstract fun formatConsentUrl(
       definitionId: UUID?,
       clientId: String,
@@ -187,7 +183,6 @@ abstract class BaseOAuth2Flow
     protected open fun getState(inputOAuthConfiguration: JsonNode): String = getState()
 
     @Deprecated("")
-    @Throws(IOException::class)
     override fun completeSourceOAuth(
       workspaceId: UUID,
       sourceDefinitionId: UUID?,
@@ -203,7 +198,7 @@ abstract class BaseOAuth2Flow
         completeOAuthFlow(
           getClientIdUnsafe(oauthParamConfig),
           getClientSecretUnsafe(oauthParamConfig),
-          extractCodeParameter(queryParams)!!,
+          extractCodeParameter(queryParams),
           redirectUrl,
           Jsons.emptyObject(),
           oauthParamConfig,
@@ -229,7 +224,6 @@ abstract class BaseOAuth2Flow
      * @throws IOException if an I/O error occurs during the OAuth flow
      * @throws JsonValidationException if the input OAuth configuration is invalid
      */
-    @Throws(IOException::class, JsonValidationException::class)
     override fun completeSourceOAuth(
       workspaceId: UUID,
       sourceDefinitionId: UUID?,
@@ -250,7 +244,7 @@ abstract class BaseOAuth2Flow
         completeOAuthFlow(
           getClientIdUnsafe(oauthParamConfig),
           getClientSecretUnsafe(oauthParamConfig),
-          extractCodeParameter(queryParams)!!,
+          extractCodeParameter(queryParams),
           redirectUrl,
           oauthConfigurationMerged,
           oauthParamConfig,
@@ -261,7 +255,6 @@ abstract class BaseOAuth2Flow
     }
 
     @Deprecated("")
-    @Throws(IOException::class)
     override fun completeDestinationOAuth(
       workspaceId: UUID,
       destinationDefinitionId: UUID?,
@@ -277,7 +270,7 @@ abstract class BaseOAuth2Flow
         completeOAuthFlow(
           getClientIdUnsafe(oauthParamConfig),
           getClientSecretUnsafe(oauthParamConfig),
-          extractCodeParameter(queryParams)!!,
+          extractCodeParameter(queryParams),
           redirectUrl,
           Jsons.emptyObject(),
           oauthParamConfig,
@@ -303,7 +296,6 @@ abstract class BaseOAuth2Flow
      * @throws IOException if an I/O error occurs during the OAuth flow
      * @throws JsonValidationException if the input OAuth configuration is invalid
      */
-    @Throws(IOException::class, JsonValidationException::class)
     override fun completeDestinationOAuth(
       workspaceId: UUID,
       destinationDefinitionId: UUID?,
@@ -324,7 +316,7 @@ abstract class BaseOAuth2Flow
         completeOAuthFlow(
           getClientIdUnsafe(oauthParamConfig),
           getClientSecretUnsafe(oauthParamConfig),
-          extractCodeParameter(queryParams)!!,
+          extractCodeParameter(queryParams),
           redirectUrl,
           oauthConfigurationMerged,
           oauthParamConfig,
@@ -341,7 +333,6 @@ abstract class BaseOAuth2Flow
      * @return a map containing the headers for the OAuth flow request.
      * @throws IOException if an I/O error occurs.
      */
-    @Throws(IOException::class)
     protected open fun getCompleteOAuthFlowRequestHeaders(
       clientId: String?,
       clientSecret: String?,
@@ -367,7 +358,6 @@ abstract class BaseOAuth2Flow
      * @return The constructed HTTP request.
      * @throws IOException If an I/O error occurs when building the request.
      */
-    @Throws(IOException::class)
     protected fun getCompleteOAuthFlowHttpRequest(
       accessTokenUrl: String,
       accessTokenQueryParameters: Map<String, String>,
@@ -404,7 +394,6 @@ abstract class BaseOAuth2Flow
      * @return object returned from oauth flow
      * @throws IOException thrown while executing io
      */
-    @Throws(IOException::class)
     protected open fun completeOAuthFlow(
       clientId: String,
       clientSecret: String,
@@ -430,7 +419,6 @@ abstract class BaseOAuth2Flow
         inputOAuthConfiguration,
       )
 
-    @Throws(IOException::class)
     protected fun getCompleteOAuthFlowOutput(
       accessTokenUrl: String,
       accessTokenQueryParameters: Map<String, String>,
@@ -476,23 +464,21 @@ abstract class BaseOAuth2Flow
       authCode: String,
       redirectUrl: String,
     ): Map<String, String> =
-      ImmutableMap
-        .builder<String, String>() // required
-        .put("client_id", clientId)
-        .put("redirect_uri", redirectUrl)
-        .put("client_secret", clientSecret)
-        .put("code", authCode)
-        .build()
+      mapOf(
+        AUTH_CODE_KEY to authCode,
+        CLIENT_ID_KEY to clientId,
+        CLIENT_SECRET_KEY to clientSecret,
+        REDIRECT_URI_KEY to redirectUrl,
+      )
 
     /**
      * Once the user is redirected after getting their consent, the API should redirect them to a
      * specific redirection URL along with query parameters. This function should parse and extract the
      * code from these query parameters in order to continue the OAuth Flow.
      */
-    @Throws(IOException::class)
     protected open fun extractCodeParameter(queryParams: Map<String, Any>): String {
-      if (queryParams.containsKey("code")) {
-        return queryParams["code"] as String
+      if (queryParams.containsKey(AUTH_CODE_KEY)) {
+        return queryParams[AUTH_CODE_KEY] as String
       } else {
         throw IOException("Undefined 'code' from consent redirected url.")
       }
@@ -539,7 +525,6 @@ abstract class BaseOAuth2Flow
      * @param inputOAuthConfiguration Additional OAuth configuration parameters.
      * @return The formatted access token URL.
      */
-    @Throws(IOException::class)
     protected fun formatAccessTokenUrl(
       accessTokenUrl: String,
       clientId: String?,
@@ -562,7 +547,6 @@ abstract class BaseOAuth2Flow
      * @param state The state value
      * @return The formatted access token URL.
      */
-    @Throws(IOException::class)
     protected open fun formatAccessTokenUrl(
       accessTokenUrl: String,
       clientId: String?,
@@ -576,7 +560,6 @@ abstract class BaseOAuth2Flow
     /**
      * Extract all OAuth outputs from distant API response and store them in a flat map.
      */
-    @Throws(IOException::class)
     protected open fun extractOAuthOutput(
       data: JsonNode,
       accessTokenUrl: String,
@@ -586,14 +569,13 @@ abstract class BaseOAuth2Flow
     /**
      * Extract all OAuth outputs from distant API response and store them in a flat map.
      */
-    @Throws(IOException::class)
     protected open fun extractOAuthOutput(
       data: JsonNode,
       accessTokenUrl: String,
     ): Map<String, Any> {
       val result: MutableMap<String, Any> = HashMap()
-      if (data.has("refresh_token")) {
-        result["refresh_token"] = data["refresh_token"].asText()
+      if (data.has(REFRESH_TOKEN_KEY)) {
+        result[REFRESH_TOKEN_KEY] = data[REFRESH_TOKEN_KEY].asText()
       } else {
         throw IOException(String.format("Missing 'refresh_token' in query params from %s", accessTokenUrl))
       }
@@ -604,7 +586,6 @@ abstract class BaseOAuth2Flow
      * This function should parse and extract the state from these query parameters in order to continue
      * the OAuth Flow.
      */
-    @Throws(IOException::class)
     protected open fun extractStateParameter(
       queryParams: Map<String, Any>,
       inputOAuthConfiguration: JsonNode?,
@@ -622,7 +603,6 @@ abstract class BaseOAuth2Flow
       private fun generateRandomState(): String = randomAlpha(7)
 
       @JvmStatic
-      @Throws(JsonValidationException::class)
       protected fun validateInputOAuthConfiguration(
         oauthConfigSpecification: OAuthConfigSpecification?,
         inputOAuthConfiguration: JsonNode?,

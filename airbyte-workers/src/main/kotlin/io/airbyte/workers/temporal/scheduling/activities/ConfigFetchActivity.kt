@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling.activities
 
-import com.fasterxml.jackson.databind.JsonNode
+import io.airbyte.api.client.model.generated.ConnectionScheduleType
 import io.airbyte.api.client.model.generated.ConnectionStatus
 import io.airbyte.workers.temporal.activities.GetConnectionContextInput
 import io.airbyte.workers.temporal.activities.GetConnectionContextOutput
@@ -24,12 +24,6 @@ import java.util.UUID
  */
 @ActivityInterface
 interface ConfigFetchActivity {
-  @ActivityMethod
-  fun getSourceId(connectionId: UUID): Optional<UUID>
-
-  @ActivityMethod
-  fun getSourceConfig(sourceId: UUID): JsonNode
-
   @ActivityMethod
   fun getStatus(connectionId: UUID): Optional<ConnectionStatus>
 
@@ -66,10 +60,18 @@ interface ConfigFetchActivity {
     @JvmField
     var timeToWait: Duration? = null
 
+    @JvmField
+    var scheduleType: ConnectionScheduleType? = null
+
     constructor()
 
     constructor(timeToWait: Duration?) {
       this.timeToWait = timeToWait
+    }
+
+    constructor(timeToWait: Duration?, scheduleType: ConnectionScheduleType?) {
+      this.timeToWait = timeToWait
+      this.scheduleType = scheduleType
     }
 
     override fun equals(o: Any?): Boolean {
@@ -77,12 +79,12 @@ interface ConfigFetchActivity {
         return false
       }
       val that = o as ScheduleRetrieverOutput
-      return timeToWait == that.timeToWait
+      return timeToWait == that.timeToWait && scheduleType == that.scheduleType
     }
 
-    override fun hashCode(): Int = Objects.hashCode(timeToWait)
+    override fun hashCode(): Int = Objects.hash(timeToWait, scheduleType)
 
-    override fun toString(): String = "ScheduleRetrieverOutput{timeToWait=" + timeToWait + '}'
+    override fun toString(): String = "ScheduleRetrieverOutput{timeToWait=$timeToWait, scheduleType=$scheduleType}"
   }
 
   /**
@@ -109,6 +111,8 @@ interface ConfigFetchActivity {
 
   /**
    * GetMaxAttemptOutput.
+   *
+   * Note: For some reason this needs to remain a @JvmRecord. Attempting to remove this causes tests to fail in unexpected ways
    */
   @JvmRecord
   data class GetMaxAttemptOutput(

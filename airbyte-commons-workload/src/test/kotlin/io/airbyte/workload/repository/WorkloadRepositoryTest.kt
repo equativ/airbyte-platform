@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.repository
@@ -9,8 +9,8 @@ import io.airbyte.db.instance.DatabaseConstants
 import io.airbyte.db.instance.test.TestDatabaseProviders
 import io.airbyte.workload.repository.WorkloadRepositoryTest.Fixtures.defaultDeadline
 import io.airbyte.workload.repository.domain.Workload
-import io.airbyte.workload.repository.domain.WorkloadLabel
 import io.airbyte.workload.repository.domain.WorkloadStatus
+import io.airbyte.workload.repository.domain.WorkloadSummaryDTO
 import io.airbyte.workload.repository.domain.WorkloadType
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.env.PropertySource
@@ -37,7 +37,6 @@ import javax.sql.DataSource
 class WorkloadRepositoryTest {
   @AfterEach
   fun cleanDb() {
-    workloadLabelRepo.deleteAll()
     workloadQueueRepo.deleteAll()
     workloadRepo.deleteAll()
   }
@@ -256,23 +255,7 @@ class WorkloadRepositoryTest {
   @Test
   fun `saving a workload writes all the expected fields`() {
     val workloadId = Fixtures.newWorkloadId()
-    val label1 =
-      WorkloadLabel(
-        id = null,
-        key = "key1",
-        value = "value1",
-        workload = null,
-      )
-    val label2 =
-      WorkloadLabel(
-        id = null,
-        key = "key2",
-        value = "value2",
-        workload = null,
-      )
-    val labels = ArrayList<WorkloadLabel>()
-    labels.add(label1)
-    labels.add(label2)
+    val labelsMap = mapOf("key1" to "value1", "key2" to "value2")
     val signalInput = "signalInput"
     val dataplaneGroup = "dataplane-group-1"
     val priority = 0
@@ -283,7 +266,7 @@ class WorkloadRepositoryTest {
         id = workloadId,
         dataplaneId = null,
         status = WorkloadStatus.PENDING,
-        workloadLabels = labels,
+        labels = labelsMap,
         workspaceId = workspaceId,
         organizationId = organizationId,
         deadline = defaultDeadline,
@@ -301,32 +284,22 @@ class WorkloadRepositoryTest {
     assertNull(persistedWorkload.get().lastHeartbeatAt)
     assertNotNull(persistedWorkload.get().deadline)
     assertEquals(defaultDeadline.toEpochSecond(), persistedWorkload.get().deadline!!.toEpochSecond())
-    assertEquals(2, persistedWorkload.get().workloadLabels!!.size)
     assertEquals(signalInput, persistedWorkload.get().signalInput)
     assertEquals(dataplaneGroup, persistedWorkload.get().dataplaneGroup)
     assertEquals(priority, persistedWorkload.get().priority)
     assertEquals(workspaceId, persistedWorkload.get().workspaceId)
     assertEquals(organizationId, persistedWorkload.get().organizationId)
-
-    val workloadLabels = persistedWorkload.get().workloadLabels!!.toMutableList()
-    workloadLabels.sortWith(Comparator.comparing(WorkloadLabel::key))
-    assertEquals("key1", workloadLabels[0].key)
-    assertEquals("value1", workloadLabels[0].value)
-    assertNotNull(workloadLabels[0].id)
-    assertEquals("key2", workloadLabels[1].key)
-    assertEquals("value2", workloadLabels[1].value)
-    assertNotNull(workloadLabels[1].id)
+    assertEquals(labelsMap, persistedWorkload.get().labels)
   }
 
-  @ParameterizedTest
-  @EnumSource(WorkloadStatus::class, names = ["CLAIMED", "LAUNCHED", "RUNNING"])
-  fun `heartbeat a workload updates the status if the workload was previously claimed, launched or running`(status: WorkloadStatus) {
+  @Test
+  fun `heartbeat a workload updates the last heartbeat timestamp if the workload is running`() {
     val workloadId = Fixtures.newWorkloadId()
     val workload =
       Fixtures.workload(
         id = workloadId,
         dataplaneId = null,
-        status = status,
+        status = WorkloadStatus.RUNNING,
         deadline = OffsetDateTime.now(),
       )
     workloadRepo.save(workload)
@@ -336,20 +309,23 @@ class WorkloadRepositoryTest {
     workloadRepo.save(safeguardWorkload)
 
     val newDeadline = OffsetDateTime.now().plusMinutes(10)
-    val actualWorkload = workloadRepo.heartbeat(workloadId, deadline = newDeadline)
+    val rowsAffected = workloadRepo.heartbeat(workloadId, deadline = newDeadline)
 
-    assertEquals(workloadId, actualWorkload?.id)
-    assertEquals(WorkloadStatus.RUNNING, actualWorkload?.status)
-    assertEquals(newDeadline.truncateToTestPrecision(), actualWorkload?.deadline?.truncateToTestPrecision())
-    assertNotEquals(workload.lastHeartbeatAt?.truncateToTestPrecision(), actualWorkload?.lastHeartbeatAt?.truncateToTestPrecision())
+    assertEquals(1, rowsAffected)
+
+    val actualWorkload = workloadRepo.findById(workloadId).get()
+    assertEquals(workloadId, actualWorkload.id)
+    assertEquals(WorkloadStatus.RUNNING, actualWorkload.status)
+    assertEquals(newDeadline.truncateToTestPrecision(), actualWorkload.deadline?.truncateToTestPrecision())
+    assertNotEquals(workload.lastHeartbeatAt?.truncateToTestPrecision(), actualWorkload.lastHeartbeatAt?.truncateToTestPrecision())
 
     val safeguardCheck = workloadRepo.findById(safeguardWorkloadId)
     assertEquals(safeguardWorkload.status, safeguardCheck.get().status)
   }
 
   @ParameterizedTest
-  @EnumSource(WorkloadStatus::class, names = ["PENDING", "CANCELLED", "FAILURE", "SUCCESS"])
-  fun `heartbeat a workload that isn't claimed or launched doesn't update the workload and returns null`(status: WorkloadStatus) {
+  @EnumSource(WorkloadStatus::class, names = ["PENDING", "CLAIMED", "LAUNCHED", "CANCELLED", "FAILURE", "SUCCESS"])
+  fun `heartbeat a workload that isn't running doesn't update the workload and returns 0`(status: WorkloadStatus) {
     val workloadId = Fixtures.newWorkloadId()
     val workload =
       Fixtures.workload(
@@ -365,8 +341,8 @@ class WorkloadRepositoryTest {
     val safeguardWorkload = workload.copy(id = safeguardWorkloadId)
     workloadRepo.save(safeguardWorkload)
 
-    val response = workloadRepo.heartbeat(workloadId, OffsetDateTime.now().plusMinutes(5))
-    assertNull(response)
+    val rowsAffected = workloadRepo.heartbeat(workloadId, OffsetDateTime.now().plusMinutes(5))
+    assertEquals(0, rowsAffected)
 
     val actualWorkload = workloadRepo.findById(workloadId).get()
     assertEquals(expected, actualWorkload)
@@ -638,6 +614,64 @@ class WorkloadRepositoryTest {
   }
 
   @Test
+  fun `searchActive returns the expected workloads`() {
+    val dataplaneId = UUID.randomUUID().toString()
+    val claimed =
+      Fixtures.workload(
+        id = "$dataplaneId-claimed",
+        status = WorkloadStatus.CLAIMED,
+        deadline = OffsetDateTime.now().plusMinutes(10),
+        dataplaneId = dataplaneId,
+        autoId = UUID.randomUUID(),
+      )
+    workloadRepo.save(claimed)
+    val launched =
+      Fixtures.workload(
+        id = "$dataplaneId-launched",
+        status = WorkloadStatus.LAUNCHED,
+        deadline = OffsetDateTime.now().plusMinutes(10),
+        dataplaneId = dataplaneId,
+        autoId = UUID.randomUUID(),
+      )
+    workloadRepo.save(launched)
+    val running =
+      Fixtures.workload(
+        id = "$dataplaneId-running",
+        status = WorkloadStatus.RUNNING,
+        deadline = OffsetDateTime.now().plusMinutes(10),
+        dataplaneId = dataplaneId,
+        autoId = UUID.randomUUID(),
+      )
+    workloadRepo.save(running)
+    val success =
+      Fixtures
+        .workload(
+          id = "$dataplaneId-success",
+          status = WorkloadStatus.SUCCESS,
+          dataplaneId = dataplaneId,
+          autoId = UUID.randomUUID(),
+        ).copy(deadline = null)
+    workloadRepo.save(success)
+    val failure =
+      Fixtures
+        .workload(
+          id = "$dataplaneId-failure",
+          status = WorkloadStatus.FAILURE,
+          dataplaneId = dataplaneId,
+          autoId = UUID.randomUUID(),
+        ).copy(deadline = null)
+    workloadRepo.save(failure)
+
+    val searchAll = workloadRepo.searchActive(dataplaneIds = listOf(dataplaneId), statuses = null).toSet()
+    val expectedSearchAll = listOf(claimed, launched, running).map { it.toWorkloadDTO() }.toSet()
+    assertEquals(expectedSearchAll, searchAll)
+
+    val searchLaunched = workloadRepo.searchActive(dataplaneIds = listOf(dataplaneId), statuses = listOf(WorkloadStatus.LAUNCHED)).toSet()
+    val expectedSearchLaunched = listOf(launched).map { it.toWorkloadDTO() }.toSet()
+    assertEquals(expectedSearchLaunched, searchLaunched)
+  }
+
+  @Test
   fun `test search by type status and creation date`() {
     val workload1 =
       Fixtures.workload(
@@ -754,6 +788,76 @@ class WorkloadRepositoryTest {
     assertEquals(workload2.id, resultSearch[1].id)
   }
 
+  @Test
+  fun `findByConnectionIdAndStatuses returns workloads matching connection_id in JSONB labels`() {
+    val connectionId1 = UUID.randomUUID()
+    val connectionId2 = UUID.randomUUID()
+
+    // Workloads for connection 1 with various statuses
+    val workload1Pending =
+      Fixtures.workload(
+        id = "conn1-pending-${Fixtures.newWorkloadId()}",
+        status = WorkloadStatus.PENDING,
+        labels = mapOf("connection_id" to connectionId1.toString()),
+      )
+    val workload1Running =
+      Fixtures.workload(
+        id = "conn1-running-${Fixtures.newWorkloadId()}",
+        status = WorkloadStatus.RUNNING,
+        labels = mapOf("connection_id" to connectionId1.toString()),
+      )
+    val workload1Success =
+      Fixtures.workload(
+        id = "conn1-success-${Fixtures.newWorkloadId()}",
+        status = WorkloadStatus.SUCCESS,
+        labels = mapOf("connection_id" to connectionId1.toString()),
+      )
+
+    // Workload for connection 2
+    val workload2Running =
+      Fixtures.workload(
+        id = "conn2-running-${Fixtures.newWorkloadId()}",
+        status = WorkloadStatus.RUNNING,
+        labels = mapOf("connection_id" to connectionId2.toString()),
+      )
+
+    workloadRepo.save(workload1Pending)
+    workloadRepo.save(workload1Running)
+    workloadRepo.save(workload1Success)
+    workloadRepo.save(workload2Running)
+
+    // Test 1: Find all non-terminal workloads for connection 1
+    val activeStatuses = listOf(WorkloadStatus.PENDING, WorkloadStatus.CLAIMED, WorkloadStatus.LAUNCHED, WorkloadStatus.RUNNING)
+    val result1 = workloadRepo.findByConnectionIdAndStatuses(connectionId1.toString(), activeStatuses).sortedBy { it.id }
+
+    assertEquals(2, result1.size)
+    assertEquals(workload1Pending.id, result1[0].id)
+    assertEquals(workload1Running.id, result1[1].id)
+
+    // Test 2: Verify connection isolation - connection 2 returns different workloads
+    val result2 = workloadRepo.findByConnectionIdAndStatuses(connectionId2.toString(), activeStatuses)
+
+    assertEquals(1, result2.size)
+    assertEquals(workload2Running.id, result2[0].id)
+
+    // Test 3: Find only RUNNING workloads for connection 1
+    val result3 = workloadRepo.findByConnectionIdAndStatuses(connectionId1.toString(), listOf(WorkloadStatus.RUNNING))
+
+    assertEquals(1, result3.size)
+    assertEquals(workload1Running.id, result3[0].id)
+
+    // Test 4: Terminal statuses should be excluded
+    val result4 = workloadRepo.findByConnectionIdAndStatuses(connectionId1.toString(), listOf(WorkloadStatus.SUCCESS))
+
+    assertEquals(1, result4.size)
+    assertEquals(workload1Success.id, result4[0].id)
+
+    // Test 5: Non-existent connection returns empty
+    val result5 = workloadRepo.findByConnectionIdAndStatuses(UUID.randomUUID().toString(), activeStatuses)
+
+    assertEquals(0, result5.size)
+  }
+
   object Fixtures {
     fun newWorkloadId() = "${UUID.randomUUID()}_test"
 
@@ -763,7 +867,7 @@ class WorkloadRepositoryTest {
       id: String = newWorkloadId(),
       dataplaneId: String? = null,
       status: WorkloadStatus = WorkloadStatus.PENDING,
-      workloadLabels: List<WorkloadLabel>? = null,
+      labels: Map<String, String>? = null,
       inputPayload: String = "",
       workspaceId: UUID? = UUID.randomUUID(),
       organizationId: UUID? = UUID.randomUUID(),
@@ -774,12 +878,13 @@ class WorkloadRepositoryTest {
       signalInput: String = "",
       dataplaneGroup: String = "",
       priority: Int = 0,
+      autoId: UUID? = null,
     ): Workload =
       Workload(
         id = id,
         dataplaneId = dataplaneId,
         status = status,
-        workloadLabels = workloadLabels,
+        labels = labels,
         inputPayload = inputPayload,
         workspaceId = workspaceId,
         organizationId = organizationId,
@@ -790,6 +895,7 @@ class WorkloadRepositoryTest {
         signalInput = signalInput,
         dataplaneGroup = dataplaneGroup,
         priority = priority,
+        autoId = autoId,
       )
 
     /**
@@ -801,7 +907,6 @@ class WorkloadRepositoryTest {
   companion object {
     private lateinit var context: ApplicationContext
     lateinit var workloadRepo: WorkloadRepository
-    lateinit var workloadLabelRepo: WorkloadLabelRepository
     lateinit var workloadQueueRepo: WorkloadQueueRepository
     private lateinit var jooqDslContext: DSLContext
 
@@ -822,6 +927,7 @@ class WorkloadRepositoryTest {
           PropertySource.of(
             "test",
             mapOf(
+              "logger.levels.io.micronaut.data" to "DEBUG",
               "datasources.config.driverClassName" to "org.postgresql.Driver",
               "datasources.config.db-type" to "postgres",
               "datasources.config.dialect" to "POSTGRES",
@@ -840,7 +946,6 @@ class WorkloadRepositoryTest {
       // this line is what runs the migrations
       databaseProviders.createNewConfigsDatabase()
       workloadRepo = context.getBean(WorkloadRepository::class.java)
-      workloadLabelRepo = context.getBean(WorkloadLabelRepository::class.java)
       workloadQueueRepo = context.getBean(WorkloadQueueRepository::class.java)
     }
 
@@ -885,5 +990,7 @@ class WorkloadRepositoryTest {
      * Utility for keeping timestamps at a consistent precision for test comparisons. Our test container sql truncates to millis.
      */
     private fun OffsetDateTime.truncateToTestPrecision(): OffsetDateTime = this.truncatedTo(ChronoUnit.MILLIS)
+
+    private fun Workload.toWorkloadDTO(): WorkloadSummaryDTO = WorkloadSummaryDTO(id = id, status = status, deadline = deadline, autoId = autoId)
   }
 }

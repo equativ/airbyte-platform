@@ -1,22 +1,23 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.services
 
-import io.airbyte.api.model.generated.ListResourcesForWorkspacesRequestBody
-import io.airbyte.api.model.generated.NotificationItem
-import io.airbyte.api.model.generated.NotificationSettings
-import io.airbyte.api.model.generated.NotificationType
-import io.airbyte.api.model.generated.Pagination
-import io.airbyte.api.model.generated.SlackNotificationConfiguration
-import io.airbyte.api.model.generated.WorkspaceCreate
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
-import io.airbyte.api.model.generated.WorkspaceUpdate
+import io.airbyte.api.server.generated.models.ListResourcesForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.NotificationItem
+import io.airbyte.api.server.generated.models.NotificationSettings
+import io.airbyte.api.server.generated.models.NotificationType
+import io.airbyte.api.server.generated.models.Pagination
+import io.airbyte.api.server.generated.models.SlackNotificationConfiguration
+import io.airbyte.api.server.generated.models.WorkspaceCreate
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.api.server.generated.models.WorkspaceUpdate
 import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
 import io.airbyte.commons.server.handlers.WorkspacesHandler
 import io.airbyte.commons.server.support.CurrentUserService
 import io.airbyte.data.services.DataplaneGroupService
+import io.airbyte.micronaut.runtime.AirbyteApiConfig
 import io.airbyte.publicApi.server.generated.models.EmailNotificationConfig
 import io.airbyte.publicApi.server.generated.models.NotificationConfig
 import io.airbyte.publicApi.server.generated.models.NotificationsConfig
@@ -38,7 +39,7 @@ import io.airbyte.server.apis.publicapi.errorHandlers.ConfigClientErrorHandler
 import io.airbyte.server.apis.publicapi.mappers.WorkspaceResponseMapper
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.annotation.Secondary
-import io.micronaut.context.annotation.Value
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Singleton
 import jakarta.ws.rs.core.Response
 import java.util.UUID
@@ -84,6 +85,12 @@ interface WorkspaceService {
     workspaceId: UUID?,
     workspaceOAuthCredentialsRequest: WorkspaceOAuthCredentialsRequest?,
   ): Response
+
+  fun controllerDeleteWorkspaceOverrideOAuthParams(
+    workspaceId: UUID,
+    actorType: io.airbyte.publicApi.server.generated.models.ActorTypeEnum,
+    name: String,
+  ): Response
 }
 
 private val log = KotlinLogging.logger {}
@@ -94,7 +101,7 @@ open class WorkspaceServiceImpl(
   private val userService: UserService,
   private val trackingHelper: TrackingHelper,
   private val workspacesHandler: WorkspacesHandler,
-  @Value("\${airbyte.api.host}") open val publicApiHost: String,
+  private val airbyteApiConfig: AirbyteApiConfig,
   private val currentUserService: CurrentUserService,
   private val dataplaneGroupService: DataplaneGroupService,
 ) : WorkspaceService {
@@ -106,14 +113,13 @@ open class WorkspaceServiceImpl(
     val organizationId = DEFAULT_ORGANIZATION_ID
 
     val workspaceCreate =
-      WorkspaceCreate()
-        .name(workspaceCreateRequest.name)
-        .email(currentUserService.getCurrentUser().email)
-        .organizationId(organizationId)
-        .notificationSettings(workspaceCreateRequest.notifications?.toNotificationSettings())
-    if (workspaceCreateRequest.regionId != null) {
-      workspaceCreate.dataplaneGroupId = dataplaneGroupService.getDataplaneGroup(workspaceCreateRequest.regionId!!).id
-    }
+      WorkspaceCreate(
+        name = workspaceCreateRequest.name,
+        email = currentUserService.getCurrentUser().email,
+        organizationId = organizationId,
+        notificationSettings = workspaceCreateRequest.notifications?.toNotificationSettings(),
+        dataplaneGroupId = workspaceCreateRequest.regionId?.let { dataplaneGroupService.getDataplaneGroup(it).id },
+      )
 
     val result =
       kotlin
@@ -125,7 +131,7 @@ open class WorkspaceServiceImpl(
     log.debug { HTTP_RESPONSE_BODY_DEBUG_MESSAGE + result }
     return WorkspaceResponseMapper.from(
       result.getOrNull()!!,
-      dataplaneGroupService.getDataplaneGroup(result.getOrNull()!!.dataplaneGroupId).name,
+      dataplaneGroupService.getDataplaneGroup(result.getOrNull()!!.dataplaneGroupId!!).name,
     )
   }
 
@@ -159,16 +165,12 @@ open class WorkspaceServiceImpl(
     workspaceUpdateRequest: WorkspaceUpdateRequest,
   ): WorkspaceResponse {
     val workspaceUpdate =
-      WorkspaceUpdate().apply {
-        this.name = workspaceUpdateRequest.name
-        this.workspaceId = workspaceId
-        this.notificationsConfig = workspaceUpdateRequest.notifications.toInternalNotificationConfig()
-      }
-    if (workspaceUpdateRequest.regionId != null) {
-      workspaceUpdate.apply {
-        this.dataplaneGroupId = dataplaneGroupService.getDataplaneGroup(workspaceUpdateRequest.regionId!!).id
-      }
-    }
+      WorkspaceUpdate(
+        name = workspaceUpdateRequest.name,
+        workspaceId = workspaceId,
+        notificationsConfig = workspaceUpdateRequest.notifications.toInternalNotificationConfig(),
+        dataplaneGroupId = workspaceUpdateRequest.regionId?.let { dataplaneGroupService.getDataplaneGroup(it).id },
+      )
 
     val result =
       kotlin
@@ -180,7 +182,7 @@ open class WorkspaceServiceImpl(
     log.debug { HTTP_RESPONSE_BODY_DEBUG_MESSAGE + result }
     return WorkspaceResponseMapper.from(
       result.getOrNull()!!,
-      dataplaneGroupService.getDataplaneGroup(result.getOrNull()!!.dataplaneGroupId).name,
+      dataplaneGroupService.getDataplaneGroup(result.getOrNull()!!.dataplaneGroupId!!).name,
     )
   }
 
@@ -211,9 +213,9 @@ open class WorkspaceServiceImpl(
   /**
    * Fetches a workspace by ID.
    */
+  @WithSpan
   override fun getWorkspace(workspaceId: UUID): WorkspaceResponse {
-    val workspaceIdRequestBody = WorkspaceIdRequestBody()
-    workspaceIdRequestBody.workspaceId = workspaceId
+    val workspaceIdRequestBody = WorkspaceIdRequestBody(workspaceId = workspaceId)
     val result =
       kotlin
         .runCatching { workspacesHandler.getWorkspace(workspaceIdRequestBody) }
@@ -222,9 +224,10 @@ open class WorkspaceServiceImpl(
           ConfigClientErrorHandler.handleError(it)
         }
     log.debug { HTTP_RESPONSE_BODY_DEBUG_MESSAGE + result }
-    return WorkspaceResponseMapper.from(result.getOrNull()!!, dataplaneGroupService.getDataplaneGroup(result.getOrNull()!!.dataplaneGroupId).name)
+    return WorkspaceResponseMapper.from(result.getOrNull()!!, dataplaneGroupService.getDataplaneGroup(result.getOrNull()!!.dataplaneGroupId!!).name)
   }
 
+  @WithSpan
   override fun controllerGetWorkspace(workspaceId: UUID): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
 
@@ -254,8 +257,7 @@ open class WorkspaceServiceImpl(
    * Deletes a workspace by ID.
    */
   override fun deleteWorkspace(workspaceId: UUID) {
-    val workspaceIdRequestBody = WorkspaceIdRequestBody()
-    workspaceIdRequestBody.workspaceId = workspaceId
+    val workspaceIdRequestBody = WorkspaceIdRequestBody(workspaceId = workspaceId)
     val result =
       kotlin
         .runCatching { workspacesHandler.deleteWorkspace(workspaceIdRequestBody) }
@@ -295,14 +297,16 @@ open class WorkspaceServiceImpl(
     limit: Int,
     offset: Int,
   ): WorkspacesResponse {
-    val pagination: Pagination = Pagination().pageSize(limit).rowOffset(offset)
+    val pagination: Pagination = Pagination(pageSize = limit, rowOffset = offset)
 
     val workspaceIdsToQuery = workspaceIds.ifEmpty { userService.getAllWorkspaceIdsForUser(currentUserService.getCurrentUser().userId) }
     log.debug { "Workspaces to query: $workspaceIdsToQuery" }
-    val listResourcesForWorkspacesRequestBody = ListResourcesForWorkspacesRequestBody()
-    listResourcesForWorkspacesRequestBody.includeDeleted = includeDeleted
-    listResourcesForWorkspacesRequestBody.pagination = pagination
-    listResourcesForWorkspacesRequestBody.workspaceIds = workspaceIdsToQuery
+    val listResourcesForWorkspacesRequestBody =
+      ListResourcesForWorkspacesRequestBody(
+        workspaceIds = workspaceIdsToQuery,
+        pagination = pagination,
+        includeDeleted = includeDeleted,
+      )
     val result =
       kotlin
         .runCatching { workspacesHandler.listWorkspacesPaginated(listResourcesForWorkspacesRequestBody) }
@@ -315,12 +319,12 @@ open class WorkspaceServiceImpl(
       result.getOrNull()!!,
       workspaceIds,
       result.getOrNull()!!.workspaces.map {
-        dataplaneGroupService.getDataplaneGroup(it.dataplaneGroupId).name
+        dataplaneGroupService.getDataplaneGroup(it.dataplaneGroupId!!).name
       },
       includeDeleted,
       limit,
       offset,
-      publicApiHost,
+      airbyteApiConfig.host,
     )
   }
 
@@ -361,61 +365,67 @@ open class WorkspaceServiceImpl(
     workspaceId: UUID?,
     workspaceOAuthCredentialsRequest: WorkspaceOAuthCredentialsRequest?,
   ): Response = Response.status(Response.Status.NOT_IMPLEMENTED).build()
+
+  override fun controllerDeleteWorkspaceOverrideOAuthParams(
+    workspaceId: UUID,
+    actorType: io.airbyte.publicApi.server.generated.models.ActorTypeEnum,
+    name: String,
+  ): Response = Response.status(Response.Status.NOT_IMPLEMENTED).build()
 }
 
 fun NotificationsConfig.toNotificationSettings() =
-  NotificationSettings()
-    .sendOnFailure(failure?.toNotificationItem(enableEmailByDefault = true))
-    .sendOnSuccess(success?.toNotificationItem(enableEmailByDefault = false))
-    .sendOnConnectionUpdate(connectionUpdate?.toNotificationItem(enableEmailByDefault = true))
-    .sendOnConnectionUpdateActionRequired(connectionUpdateActionRequired?.toNotificationItem(enableEmailByDefault = true))
-    .sendOnSyncDisabled(syncDisabled?.toNotificationItem(enableEmailByDefault = true))
-    .sendOnSyncDisabledWarning(syncDisabledWarning?.toNotificationItem(enableEmailByDefault = true))
+  NotificationSettings(
+    sendOnFailure = failure?.toNotificationItem(enableEmailByDefault = true),
+    sendOnSuccess = success?.toNotificationItem(enableEmailByDefault = false),
+    sendOnConnectionUpdate = connectionUpdate?.toNotificationItem(enableEmailByDefault = true),
+    sendOnConnectionUpdateActionRequired = connectionUpdateActionRequired?.toNotificationItem(enableEmailByDefault = true),
+    sendOnSyncDisabled = syncDisabled?.toNotificationItem(enableEmailByDefault = true),
+    sendOnSyncDisabledWarning = syncDisabledWarning?.toNotificationItem(enableEmailByDefault = true),
+  )
 
 private fun NotificationsConfig?.toInternalNotificationConfig() =
   this?.let {
-    io.airbyte.api.model.generated
-      .NotificationsConfig()
-      .success(it.success?.toInternalNotificationConfig())
-      .failure(it.failure?.toInternalNotificationConfig())
-      .connectionUpdate(it.connectionUpdate?.toInternalNotificationConfig())
-      .connectionUpdateActionRequired(it.connectionUpdateActionRequired?.toInternalNotificationConfig())
-      .syncDisabled(it.syncDisabled?.toInternalNotificationConfig())
-      .syncDisabledWarning(it.syncDisabledWarning?.toInternalNotificationConfig())
+    io.airbyte.api.server.generated.models.NotificationsConfig(
+      success = it.success?.toInternalNotificationConfig(),
+      failure = it.failure?.toInternalNotificationConfig(),
+      connectionUpdate = it.connectionUpdate?.toInternalNotificationConfig(),
+      connectionUpdateActionRequired = it.connectionUpdateActionRequired?.toInternalNotificationConfig(),
+      syncDisabled = it.syncDisabled?.toInternalNotificationConfig(),
+      syncDisabledWarning = it.syncDisabledWarning?.toInternalNotificationConfig(),
+    )
   }
 
 private fun NotificationConfig?.toInternalNotificationConfig() =
   this?.let {
-    io.airbyte.api.model.generated
-      .NotificationConfig()
-      .email(it.email?.toInternalEmailNotificationConfig())
-      .webhook(it.webhook?.toInternalWebhookNotificationConfig())
+    io.airbyte.api.server.generated.models.NotificationConfig(
+      email = it.email?.toInternalEmailNotificationConfig(),
+      webhook = it.webhook?.toInternalWebhookNotificationConfig(),
+    )
   }
 
 private fun EmailNotificationConfig?.toInternalEmailNotificationConfig() =
   this?.let {
-    io.airbyte.api.model.generated
-      .EmailNotificationConfig()
-      .enabled(it.enabled)
+    io.airbyte.api.server.generated.models
+      .EmailNotificationConfig(enabled = it.enabled)
   }
 
 private fun WebhookNotificationConfig?.toInternalWebhookNotificationConfig() =
   this?.let {
-    io.airbyte.api.model.generated
-      .WebhookNotificationConfig()
-      .enabled(it.enabled)
-      .url(it.url)
+    io.airbyte.api.server.generated.models
+      .WebhookNotificationConfig(enabled = it.enabled, url = it.url)
   }
 
 private fun NotificationConfig.toNotificationItem(enableEmailByDefault: Boolean): NotificationItem {
-  val item = NotificationItem()
+  val notificationTypes = mutableListOf<NotificationType>()
+  var slackConfiguration: SlackNotificationConfiguration? = null
   if (this.webhook?.enabled == true) {
-    item.addNotificationTypeItem(NotificationType.SLACK)
-    item.slackConfiguration(SlackNotificationConfiguration().webhook(this.webhook?.url))
+    notificationTypes.add(NotificationType.SLACK)
+    // webhook is required on the API model; match NotificationSettingsConverter and default a missing url to ""
+    slackConfiguration = SlackNotificationConfiguration(webhook = this.webhook?.url.orEmpty())
   }
 
   if (this.email?.enabled == true || (enableEmailByDefault && this.email == null)) {
-    item.addNotificationTypeItem(NotificationType.CUSTOMERIO)
+    notificationTypes.add(NotificationType.CUSTOMERIO)
   }
-  return item
+  return NotificationItem(notificationType = notificationTypes, slackConfiguration = slackConfiguration)
 }

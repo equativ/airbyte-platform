@@ -3,7 +3,6 @@ import { useMemo, useState } from "react";
 import { FormattedMessage } from "react-intl";
 
 import { LoadingPage } from "components";
-import { useConnectionStatus } from "components/connection/ConnectionStatus/useConnectionStatus";
 import { Box } from "components/ui/Box";
 import { Button } from "components/ui/Button";
 import { Card } from "components/ui/Card";
@@ -11,6 +10,7 @@ import { FlexContainer } from "components/ui/Flex";
 import { Heading } from "components/ui/Heading";
 import { Text } from "components/ui/Text";
 
+import { useConnectionStatus } from "area/connection/components/ConnectionStatus/useConnectionStatus";
 import {
   useCurrentConnection,
   useGetConnectionDataHistory,
@@ -38,11 +38,8 @@ import { formatDataForChart, UptimeStatusGraph } from "../UptimeStatusGraph";
 const generatePlaceholderHistory = (
   connectionSyncProgress?: ConnectionSyncProgressRead
 ): ConnectionUptimeHistoryRead => {
-  if (
-    !connectionSyncProgress ||
-    connectionSyncProgress.configType === "clear" ||
-    connectionSyncProgress.configType === "reset_connection"
-  ) {
+  const configType = connectionSyncProgress?.configType;
+  if (!connectionSyncProgress || !configType || configType === "clear" || configType === "reset_connection") {
     return [];
   }
 
@@ -50,7 +47,7 @@ const generatePlaceholderHistory = (
     {
       bytesCommitted: connectionSyncProgress.bytesCommitted ?? 0,
       bytesEmitted: connectionSyncProgress.bytesCommitted ?? 0,
-      configType: connectionSyncProgress.configType,
+      configType,
       jobId: connectionSyncProgress.jobId ?? 0,
       jobCreatedAt: connectionSyncProgress.syncStartedAt ?? dayjs().unix(),
       jobUpdatedAt: dayjs().unix(),

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs
@@ -10,12 +10,10 @@ import io.airbyte.db.instance.development.MigrationDevHelper.dumpSchema
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 import java.io.File
-import java.io.IOException
 import java.nio.file.Files
 
 internal class ConfigsDatabaseMigratorTest : AbstractConfigsDatabaseTest() {
   @Test
-  @Throws(IOException::class)
   fun dumpSchema() {
     val schemaDumpFile = File.createTempFile("configs-schema-dump", "txt")
     schemaDumpFile.deleteOnExit()

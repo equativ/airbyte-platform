@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config
@@ -8,6 +8,9 @@ object JsonsSchemaConstants {
   const val TYPE = "type"
   const val FORMAT = "format"
   const val AIRBYTE_TYPE = "airbyte_type"
+
+  // The type the source reports for a column whose `type` was widened to a supertype.
+  const val AIRBYTE_SOURCE_TYPE = "airbyte_source_type"
   const val PROPERTIES = "properties"
   const val REQUIRED = "required"
   const val ADDITIONAL_PROPERTIES = "additionalProperties"

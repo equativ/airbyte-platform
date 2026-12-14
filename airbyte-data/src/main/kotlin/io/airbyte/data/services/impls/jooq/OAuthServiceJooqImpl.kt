@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
@@ -10,7 +10,7 @@ import io.airbyte.config.DestinationOAuthParameter
 import io.airbyte.config.ScopeType
 import io.airbyte.config.SourceOAuthParameter
 import io.airbyte.config.secrets.SecretsRepositoryReader
-import io.airbyte.config.secrets.persistence.RuntimeSecretPersistence
+import io.airbyte.config.secrets.persistence.RuntimeSecretPersistenceFactory
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.OAuthService
 import io.airbyte.data.services.SecretPersistenceConfigService
@@ -55,7 +55,6 @@ class OAuthServiceJooqImpl(
    * @return source oauth parameter
    * @throws IOException if there is an issue while interacting with db.
    */
-  @Throws(IOException::class)
   override fun getSourceOAuthParamByDefinitionIdOptional(
     workspaceId: Optional<UUID>,
     organizationId: Optional<UUID>,
@@ -92,7 +91,6 @@ class OAuthServiceJooqImpl(
    * @param sourceOAuthParameter source oauth param
    * @throws IOException if there is an issue while interacting with db.
    */
-  @Throws(IOException::class)
   override fun writeSourceOAuthParam(sourceOAuthParameter: SourceOAuthParameter) {
     database.transaction<Any?> { ctx: DSLContext ->
       writeSourceOauthParameter(listOf(sourceOAuthParameter), ctx)
@@ -107,7 +105,6 @@ class OAuthServiceJooqImpl(
    * @throws IOException
    * @throws ConfigNotFoundException if secret persistence coordinate is not present
    </SourceOAuthParameter> */
-  @Throws(IOException::class, ConfigNotFoundException::class)
   override fun getSourceOAuthParameterWithSecretsOptional(
     workspaceId: UUID,
     sourceDefinitionId: UUID,
@@ -134,7 +131,6 @@ class OAuthServiceJooqImpl(
    * @return the found source OAuth parameter
    * @throws IOException it could happen
    */
-  @Throws(IOException::class)
   override fun getSourceOAuthParameterOptional(
     workspaceId: UUID,
     sourceDefinitionId: UUID,
@@ -151,7 +147,6 @@ class OAuthServiceJooqImpl(
    * @return the found source OAuth parameter
    * @throws IOException it could happen
    */
-  @Throws(IOException::class)
   override fun getSourceOAuthParameterOptional(
     workspaceId: UUID,
     organizationId: UUID,
@@ -164,7 +159,6 @@ class OAuthServiceJooqImpl(
       ActorType.source,
     ) { record: Record -> DbConverter.buildSourceOAuthParameter(record) }
 
-  @Throws(IOException::class)
   private fun <T> getActorOAuthParameterOptional(
     workspaceId: UUID,
     organizationId: UUID,
@@ -206,7 +200,6 @@ class OAuthServiceJooqImpl(
    * @throws IOException
    * @throws ConfigNotFoundException if secret persistence coordinate is not present
    </DestinationOAuthParameter> */
-  @Throws(IOException::class, ConfigNotFoundException::class)
   override fun getDestinationOAuthParameterWithSecretsOptional(
     workspaceId: UUID,
     destinationDefinitionId: UUID,
@@ -233,7 +226,6 @@ class OAuthServiceJooqImpl(
    * @return the found source OAuth parameter
    * @throws IOException it could happen
    */
-  @Throws(IOException::class)
   override fun getDestinationOAuthParameterOptional(
     workspaceId: UUID,
     destinationDefinitionId: UUID,
@@ -251,7 +243,6 @@ class OAuthServiceJooqImpl(
    * @return the found source OAuth parameter
    * @throws IOException it could happen
    */
-  @Throws(IOException::class)
   override fun getDestinationOAuthParameterOptional(
     workspaceId: UUID,
     organizationId: UUID,
@@ -272,7 +263,6 @@ class OAuthServiceJooqImpl(
    * @return oauth parameters if present
    * @throws IOException if there is an issue while interacting with db.
    */
-  @Throws(IOException::class)
   override fun getDestinationOAuthParamByDefinitionIdOptional(
     workspaceId: Optional<UUID>,
     organizationId: Optional<UUID>,
@@ -307,13 +297,99 @@ class OAuthServiceJooqImpl(
     }
   }
 
+  override fun deleteSourceOAuthParamByDefinitionId(
+    organizationId: UUID,
+    sourceDefinitionId: UUID,
+  ): Int =
+    database.transaction { ctx: DSLContext ->
+      ctx
+        .deleteFrom(Tables.ACTOR_OAUTH_PARAMETER)
+        .where(
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_TYPE.eq(ActorType.source),
+          Tables.ACTOR_OAUTH_PARAMETER.ORGANIZATION_ID.eq(organizationId),
+          Tables.ACTOR_OAUTH_PARAMETER.WORKSPACE_ID.isNull(),
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_DEFINITION_ID.eq(sourceDefinitionId),
+        ).execute()
+    }
+
+  override fun deleteDestinationOAuthParamByDefinitionId(
+    organizationId: UUID,
+    destinationDefinitionId: UUID,
+  ): Int =
+    database.transaction { ctx: DSLContext ->
+      ctx
+        .deleteFrom(Tables.ACTOR_OAUTH_PARAMETER)
+        .where(
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_TYPE.eq(ActorType.destination),
+          Tables.ACTOR_OAUTH_PARAMETER.ORGANIZATION_ID.eq(organizationId),
+          Tables.ACTOR_OAUTH_PARAMETER.WORKSPACE_ID.isNull(),
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_DEFINITION_ID.eq(destinationDefinitionId),
+        ).execute()
+    }
+
+  override fun reassignWorkspaceOAuthParams(
+    fromWorkspaceId: UUID,
+    toWorkspaceId: UUID,
+  ): Int =
+    database.transaction { ctx: DSLContext ->
+      val existing = Tables.ACTOR_OAUTH_PARAMETER.`as`("existing_override")
+      ctx
+        .deleteFrom(Tables.ACTOR_OAUTH_PARAMETER)
+        .where(Tables.ACTOR_OAUTH_PARAMETER.WORKSPACE_ID.eq(fromWorkspaceId))
+        .and(
+          DSL.exists(
+            ctx
+              .selectOne()
+              .from(existing)
+              .where(existing.WORKSPACE_ID.eq(toWorkspaceId))
+              .and(existing.ACTOR_TYPE.eq(Tables.ACTOR_OAUTH_PARAMETER.ACTOR_TYPE))
+              .and(existing.ACTOR_DEFINITION_ID.eq(Tables.ACTOR_OAUTH_PARAMETER.ACTOR_DEFINITION_ID)),
+          ),
+        ).execute()
+      ctx
+        .update(Tables.ACTOR_OAUTH_PARAMETER)
+        .set(Tables.ACTOR_OAUTH_PARAMETER.WORKSPACE_ID, toWorkspaceId)
+        .set(Tables.ACTOR_OAUTH_PARAMETER.UPDATED_AT, OffsetDateTime.now())
+        .where(Tables.ACTOR_OAUTH_PARAMETER.WORKSPACE_ID.eq(fromWorkspaceId))
+        .execute()
+    }
+
+  override fun deleteSourceOAuthParamByWorkspaceId(
+    workspaceId: UUID,
+    sourceDefinitionId: UUID,
+  ): Int =
+    database.transaction { ctx: DSLContext ->
+      ctx
+        .deleteFrom(Tables.ACTOR_OAUTH_PARAMETER)
+        .where(
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_TYPE.eq(ActorType.source),
+          Tables.ACTOR_OAUTH_PARAMETER.WORKSPACE_ID.eq(workspaceId),
+          Tables.ACTOR_OAUTH_PARAMETER.ORGANIZATION_ID.isNull(),
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_DEFINITION_ID.eq(sourceDefinitionId),
+        ).execute()
+    }
+
+  override fun deleteDestinationOAuthParamByWorkspaceId(
+    workspaceId: UUID,
+    destinationDefinitionId: UUID,
+  ): Int =
+    database.transaction { ctx: DSLContext ->
+      ctx
+        .deleteFrom(Tables.ACTOR_OAUTH_PARAMETER)
+        .where(
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_TYPE.eq(ActorType.destination),
+          Tables.ACTOR_OAUTH_PARAMETER.WORKSPACE_ID.eq(workspaceId),
+          Tables.ACTOR_OAUTH_PARAMETER.ORGANIZATION_ID.isNull(),
+          Tables.ACTOR_OAUTH_PARAMETER.ACTOR_DEFINITION_ID.eq(destinationDefinitionId),
+        ).execute()
+    }
+
   /**
    * Write destination oauth param.
    *
    * @param destinationOAuthParameter destination oauth parameter
    * @throws IOException if there is an issue while interacting with db.
    */
-  @Throws(IOException::class)
   override fun writeDestinationOAuthParam(destinationOAuthParameter: DestinationOAuthParameter) {
     database.transaction<Any?> { ctx: DSLContext ->
       writeDestinationOauthParameter(listOf(destinationOAuthParameter), ctx)
@@ -321,18 +397,17 @@ class OAuthServiceJooqImpl(
     }
   }
 
-  @Throws(IOException::class, ConfigNotFoundException::class)
   private fun hydrateConfig(
     config: JsonNode,
-    organizationId: UUID?,
+    organizationId: UUID,
   ): JsonNode? {
     // TODO: this can probably be later replaced with a ConnectorSecretsHydrator
-    if (organizationId != null && featureFlagClient.boolVariation(UseRuntimeSecretPersistence, Organization(organizationId))) {
+    if (featureFlagClient.boolVariation(UseRuntimeSecretPersistence, Organization(organizationId))) {
       val secretPersistenceConfig =
         secretPersistenceConfigService.get(ScopeType.ORGANIZATION, organizationId)
       return secretsRepositoryReader.hydrateConfigFromRuntimeSecretPersistence(
         config,
-        RuntimeSecretPersistence(secretPersistenceConfig, metricClient),
+        RuntimeSecretPersistenceFactory(metricClient).create(secretPersistenceConfig),
       )
     } else {
       return secretsRepositoryReader.hydrateConfigFromDefaultSecretPersistence(config)

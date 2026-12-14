@@ -11,17 +11,15 @@ dependencies {
   implementation(libs.bundles.micronaut)
 
   implementation("org.apache.commons:commons-text:1.10.0")
-
-  implementation(project(":oss:airbyte-api:server-api"))
+  api(project(":oss:airbyte-api:server-api"))
+  api(project(":oss:airbyte-api:server-api-client"))
   implementation(project(":oss:airbyte-api:problems-api"))
   implementation(project(":oss:airbyte-commons"))
   implementation(project(":oss:airbyte-config:config-models"))
   implementation(project(":oss:airbyte-json-validation"))
   implementation(project(":oss:airbyte-mappers"))
   implementation(libs.airbyte.protocol)
-  implementation(libs.guava)
   implementation(libs.slf4j.api)
-  implementation(libs.bundles.datadog)
 
   kspTest(platform(libs.micronaut.platform))
   kspTest(libs.bundles.micronaut.test.annotation.processor)
@@ -32,5 +30,4 @@ dependencies {
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
 
-  testImplementation(libs.junit.pioneer)
 }

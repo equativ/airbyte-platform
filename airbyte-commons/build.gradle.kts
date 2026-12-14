@@ -7,22 +7,23 @@ plugins {
 }
 
 dependencies {
-  api(libs.bundles.micronaut.annotation)
+  implementation(libs.bundles.micronaut.annotation)
 
   implementation(libs.bundles.jackson)
-  implementation(libs.guava)
   implementation(libs.bundles.slf4j)
   implementation(libs.kotlin.logging)
   implementation(libs.google.cloud.storage)
   implementation(libs.airbyte.protocol)
+  implementation(libs.apache.commons.codec)
+  implementation(libs.guava)
 
   // this dependency is an exception to the above rule because it is only used INTERNALLY to the Commons library.
   implementation(libs.json.path)
   implementation(libs.json.smart)
 
+  testImplementation(libs.mockk)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
 
   testRuntimeOnly(libs.junit.jupiter.engine)
   testRuntimeOnly(libs.bundles.logback)

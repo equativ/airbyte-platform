@@ -13,24 +13,23 @@ import { LoadingSpinner } from "components/ui/LoadingSpinner";
 import { SearchInput } from "components/ui/SearchInput";
 import { Text } from "components/ui/Text";
 
-import { useCurrentOrganizationId } from "area/organization/utils";
-import { NoWorkspacePermissionsContent } from "area/workspace/components/NoWorkspacesPermissionWarning";
+import { useCurrentOrganizationId, useIsInstanceAdmin } from "area/organization/utils";
 import {
-  useOrganization,
   useListUsersInOrganization,
   useListWorkspacesInOrganization,
   useGetWorkspacesStatusesCounts,
+  useOrgInfo,
+  useMaximumWorkspaces,
 } from "core/api";
 import { WorkspaceRead, WebBackendConnectionStatusCounts } from "core/api/types/AirbyteClient";
 import { useWebappConfig } from "core/config";
 import { useTrackPage, PageTrackingCodes } from "core/services/analytics";
-import { useIntent } from "core/utils/rbac";
+import { FeatureItem, useFeature } from "core/services/features";
+import { Intent, useGeneratedIntent, useIntent } from "core/utils/rbac";
 
 import OrganizationWorkspaceItem from "./components/OrganizationWorkspaceItem";
 import { OrganizationWorkspacesCreateControl } from "./components/OrganizationWorkspacesCreateControl";
 import styles from "./OrganizationWorkspacesPage.module.scss";
-
-export const WORKSPACE_LIST_LENGTH = 10;
 
 type StatusFilter = "all" | "running" | "healthy" | "paused" | "failed";
 
@@ -40,10 +39,9 @@ const OrganizationWorkspacesPage: React.FC = () => {
   const { edition } = useWebappConfig();
 
   const organizationId = useCurrentOrganizationId();
-  const organization = useOrganization(organizationId);
-  const memberCount = useListUsersInOrganization(organizationId).users.length;
-  const canViewOrganizationWorkspaces = useIntent("ViewOrganizationWorkspaces", { organizationId });
-  const canCreateOrganizationWorkspaces = useIntent("CreateOrganizationWorkspaces", { organizationId });
+  const organization = useOrgInfo(organizationId);
+  const canViewOrganizationDetails = useGeneratedIntent(Intent.ViewOrganizationDetails);
+  const memberCount = useListUsersInOrganization(canViewOrganizationDetails ? organizationId : undefined).users.length;
 
   const [searchValue, setSearchValue] = useState("");
   const [debouncedSearchValue, setDebouncedSearchValue] = useState("");
@@ -55,17 +53,43 @@ const OrganizationWorkspacesPage: React.FC = () => {
     pagination: {
       pageSize: 10,
     },
-    enabled: canViewOrganizationWorkspaces,
   });
 
-  const allWorkspaces = useMemo(() => data?.pages.flatMap((page) => page.workspaces) ?? [], [data]);
-  const workspaceIds = allWorkspaces.map((workspace) => workspace.workspaceId);
+  // This query is only used to check if the org has more than one workspace, which "grandfathers" the org into
+  // multi-workspace mode.  It intentionally uses the same default parameters as the query above so that only one fetch
+  // request fires when this page is loaded.
+  const { data: moreThanOneWorkspaceData } = useListWorkspacesInOrganization({
+    organizationId,
+    nameContains: "",
+    pagination: {
+      pageSize: 10,
+    },
+  });
+
+  const workspaces = useMemo(() => data?.pages.flatMap((page) => page.workspaces) ?? [], [data]);
+  const workspaceIds = workspaces.map((workspace) => workspace.workspaceId);
+
+  const firstPageOfWorkspaces = moreThanOneWorkspaceData?.pages?.[0]?.workspaces ?? [];
+  const hasCreateWorkspacePermission = useIntent("CreateOrganizationWorkspaces", { organizationId });
+  const hasCreateMultipleWorkspacesFeature = useFeature(FeatureItem.CreateMultipleWorkspaces);
+  const maximumWorkspaces = useMaximumWorkspaces();
+  const totalWorkspaceCount = data?.pages?.[0]?.total_workspace_count;
+  const isInstanceAdmin = useIsInstanceAdmin();
+  // Mirrors the server-side enforcement in WorkspacesHandler: the limit applies when the org has a
+  // finite maximum-workspaces entitlement and the current count has reached it, and instance
+  // admins are exempt.
+  const isAtWorkspaceLimit =
+    maximumWorkspaces != null &&
+    totalWorkspaceCount != null &&
+    totalWorkspaceCount >= maximumWorkspaces &&
+    !isInstanceAdmin;
+
+  const hasNoWorkspaces = !isLoading && firstPageOfWorkspaces.length === 0;
+  const isCreateWorkspaceEnabled =
+    hasCreateWorkspacePermission && !isAtWorkspaceLimit && (hasNoWorkspaces || hasCreateMultipleWorkspacesFeature);
 
   // Get status counts for all workspaces
-  const statusCountsResults = useGetWorkspacesStatusesCounts(workspaceIds, {
-    refetchInterval: canViewOrganizationWorkspaces,
-    enabled: canViewOrganizationWorkspaces,
-  });
+  const statusCountsResults = useGetWorkspacesStatusesCounts(workspaceIds);
 
   const enrichedWorkspaces = useMemo(() => {
     const statusCountsMap = new Map<string, WebBackendConnectionStatusCounts | undefined>();
@@ -75,11 +99,11 @@ const OrganizationWorkspacesPage: React.FC = () => {
         statusCountsMap.set(workspaceId, result.data.statusCounts);
       }
     });
-    return allWorkspaces.map((workspace) => {
+    return workspaces.map((workspace) => {
       const statusCounts = statusCountsMap.get(workspace.workspaceId);
       return { ...workspace, statusCounts };
     });
-  }, [allWorkspaces, statusCountsResults]);
+  }, [workspaces, statusCountsResults]);
 
   const filteredWorkspaces = useMemo(() => {
     if (statusFilter === "all") {
@@ -107,11 +131,11 @@ const OrganizationWorkspacesPage: React.FC = () => {
   }, [hasNextPage, fetchNextPage]);
 
   const statusFilterOptions = [
-    { label: "All sync statuses", value: "all" as StatusFilter },
-    { label: "Successful syncs", value: "healthy" as StatusFilter },
-    { label: "Running syncs", value: "running" as StatusFilter },
-    { label: "Incomplete syncs", value: "paused" as StatusFilter },
-    { label: "Failed syncs", value: "failed" as StatusFilter },
+    { label: formatMessage({ id: "workspaces.statusFilter.all" }), value: "all" as StatusFilter },
+    { label: formatMessage({ id: "workspaces.statusFilter.healthy" }), value: "healthy" as StatusFilter },
+    { label: formatMessage({ id: "workspaces.statusFilter.running" }), value: "running" as StatusFilter },
+    { label: formatMessage({ id: "workspaces.statusFilter.paused" }), value: "paused" as StatusFilter },
+    { label: formatMessage({ id: "workspaces.statusFilter.failed" }), value: "failed" as StatusFilter },
   ];
 
   useEffect(() => {
@@ -130,18 +154,26 @@ const OrganizationWorkspacesPage: React.FC = () => {
           <FlexContainer justifyContent="space-between" alignItems="center" className={styles.headerRow}>
             <Box>
               <Heading as="h1" size="lg">
-                {organization.organizationName}
+                {organization?.organizationName || formatMessage({ id: "organization.emptyName" })}
               </Heading>
-              <Text color="grey400" size="sm">
-                {formatMessage(
-                  { id: "organization.members" },
-                  { subscriptionName: capitalize(edition), count: memberCount }
-                )}
-              </Text>
+              {canViewOrganizationDetails && (
+                <Text color="grey400" size="sm">
+                  {formatMessage(
+                    { id: "organization.members" },
+                    { subscriptionName: capitalize(edition), count: memberCount }
+                  )}
+                </Text>
+              )}
             </Box>
-            <Box pb="lg">
-              <OrganizationWorkspacesCreateControl disabled={!canCreateOrganizationWorkspaces} onCreated={refetch} />
-            </Box>
+            <FlexContainer alignItems="center" gap="sm">
+              <OrganizationWorkspacesCreateControl
+                disabled={!isCreateWorkspaceEnabled}
+                onCreated={refetch}
+                limitInfo={
+                  isAtWorkspaceLimit ? { currentCount: totalWorkspaceCount, limit: maximumWorkspaces } : undefined
+                }
+              />
+            </FlexContainer>
           </FlexContainer>
           <Box>
             <SearchInput value={searchValue} onChange={setSearchValue} data-testid="workspaces-page-search" />
@@ -157,9 +189,7 @@ const OrganizationWorkspacesPage: React.FC = () => {
             />
           </Box>
           <Box className={styles.workspacesList}>
-            {!canViewOrganizationWorkspaces ? (
-              <NoWorkspacePermissionsContent organizations={[organization]} />
-            ) : isLoading ? (
+            {isLoading ? (
               <Box p="md" pb="sm">
                 <LoadingSpinner />
               </Box>
@@ -180,9 +210,12 @@ const OrganizationWorkspacesPage: React.FC = () => {
                   </Text>
                 </Box>
                 <OrganizationWorkspacesCreateControl
-                  disabled={!canCreateOrganizationWorkspaces}
+                  disabled={!isCreateWorkspaceEnabled}
                   secondary
                   onCreated={refetch}
+                  limitInfo={
+                    isAtWorkspaceLimit ? { currentCount: totalWorkspaceCount, limit: maximumWorkspaces } : undefined
+                  }
                 />
               </FlexContainer>
             ) : showNoWorkspacesFound ? (

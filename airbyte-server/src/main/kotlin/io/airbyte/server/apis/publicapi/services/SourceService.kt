@@ -1,22 +1,23 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.services
 
-import io.airbyte.api.model.generated.ListResourcesForWorkspacesRequestBody
-import io.airbyte.api.model.generated.Pagination
-import io.airbyte.api.model.generated.PartialSourceUpdate
-import io.airbyte.api.model.generated.SourceCreate
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRead
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRequestBody
-import io.airbyte.api.model.generated.SourceIdRequestBody
-import io.airbyte.api.model.generated.SourceUpdate
 import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.throwable.generated.UnexpectedProblem
+import io.airbyte.api.server.generated.models.ListResourcesForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.Pagination
+import io.airbyte.api.server.generated.models.PartialSourceUpdate
+import io.airbyte.api.server.generated.models.SourceCreate
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRead
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRequestBody
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SourceUpdate
 import io.airbyte.commons.server.handlers.SchedulerHandler
 import io.airbyte.commons.server.handlers.SourceHandler
 import io.airbyte.commons.server.support.CurrentUserService
+import io.airbyte.micronaut.runtime.AirbyteApiConfig
 import io.airbyte.publicApi.server.generated.models.InitiateOauthRequest
 import io.airbyte.publicApi.server.generated.models.SourceCreateRequest
 import io.airbyte.publicApi.server.generated.models.SourcePatchRequest
@@ -30,7 +31,6 @@ import io.airbyte.server.apis.publicapi.mappers.SourceReadMapper
 import io.airbyte.server.apis.publicapi.mappers.SourcesResponseMapper
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.annotation.Secondary
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Singleton
 import jakarta.ws.rs.core.Response
 import java.util.UUID
@@ -82,10 +82,8 @@ open class SourceServiceImpl(
   private val sourceHandler: SourceHandler,
   private val schedulerHandler: SchedulerHandler,
   private val currentUserService: CurrentUserService,
+  private val airbyteApiConfig: AirbyteApiConfig,
 ) : SourceService {
-  @Value("\${airbyte.api.host}")
-  var publicApiHost: String? = null
-
   /**
    * Creates a source.
    */
@@ -93,13 +91,15 @@ open class SourceServiceImpl(
     sourceCreateRequest: SourceCreateRequest,
     sourceDefinitionId: UUID,
   ): SourceResponse {
-    val sourceCreateOss = SourceCreate()
-    sourceCreateOss.name = sourceCreateRequest.name
-    sourceCreateOss.sourceDefinitionId = sourceDefinitionId
-    sourceCreateOss.workspaceId = sourceCreateRequest.workspaceId
-    sourceCreateOss.connectionConfiguration = sourceCreateRequest.configuration
-    sourceCreateOss.secretId = sourceCreateRequest.secretId
-    sourceCreateOss.resourceAllocation = sourceCreateRequest.resourceAllocation?.toInternal()
+    val sourceCreateOss =
+      SourceCreate(
+        name = sourceCreateRequest.name,
+        sourceDefinitionId = sourceDefinitionId,
+        workspaceId = sourceCreateRequest.workspaceId,
+        connectionConfiguration = sourceCreateRequest.configuration,
+        secretId = sourceCreateRequest.secretId,
+        resourceAllocation = sourceCreateRequest.resourceAllocation?.toInternal(),
+      )
 
     val result =
       kotlin
@@ -120,11 +120,12 @@ open class SourceServiceImpl(
     sourcePutRequest: SourcePutRequest,
   ): SourceResponse {
     val sourceUpdate =
-      SourceUpdate()
-        .sourceId(sourceId)
-        .connectionConfiguration(sourcePutRequest.configuration)
-        .name(sourcePutRequest.name)
-        .resourceAllocation(sourcePutRequest.resourceAllocation?.toInternal())
+      SourceUpdate(
+        sourceId = sourceId,
+        connectionConfiguration = sourcePutRequest.configuration,
+        name = sourcePutRequest.name,
+        resourceAllocation = sourcePutRequest.resourceAllocation?.toInternal(),
+      )
 
     val result =
       kotlin
@@ -145,16 +146,17 @@ open class SourceServiceImpl(
     sourcePatchRequest: SourcePatchRequest,
   ): SourceResponse {
     val sourceUpdate =
-      PartialSourceUpdate()
-        .sourceId(sourceId)
-        .connectionConfiguration(sourcePatchRequest.configuration)
-        .name(sourcePatchRequest.name)
-        .secretId(sourcePatchRequest.secretId)
-        .resourceAllocation(sourcePatchRequest.resourceAllocation?.toInternal())
+      PartialSourceUpdate(
+        sourceId = sourceId,
+        connectionConfiguration = sourcePatchRequest.configuration,
+        name = sourcePatchRequest.name,
+        secretId = sourcePatchRequest.secretId,
+        resourceAllocation = sourcePatchRequest.resourceAllocation?.toInternal(),
+      )
 
     val result =
       kotlin
-        .runCatching { sourceHandler.partialUpdateSource(sourceUpdate) }
+        .runCatching { sourceHandler.updateSourceWithOptionalSecret(sourceUpdate, allowInlineOAuthServerOutputSecrets = true) }
         .onFailure {
           log.error(it) { "Error for partialUpdateSource" }
           ConfigClientErrorHandler.handleError(it)
@@ -168,7 +170,7 @@ open class SourceServiceImpl(
    * Deletes a source by ID.
    */
   override fun deleteSource(sourceId: UUID) {
-    val sourceIdRequestBody = SourceIdRequestBody().sourceId(sourceId)
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = sourceId)
     val result =
       kotlin
         .runCatching { sourceHandler.deleteSource(sourceIdRequestBody) }
@@ -186,8 +188,7 @@ open class SourceServiceImpl(
     sourceId: UUID,
     includeSecretCoordinates: Boolean?,
   ): SourceResponse {
-    val sourceIdRequestBody = SourceIdRequestBody()
-    sourceIdRequestBody.sourceId = sourceId
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = sourceId)
 
     val result =
       kotlin
@@ -207,7 +208,7 @@ open class SourceServiceImpl(
     sourceId: UUID,
     disableCache: Boolean,
   ): SourceDiscoverSchemaRead {
-    val sourceDiscoverSchemaRequestBody = SourceDiscoverSchemaRequestBody().sourceId(sourceId).disableCache(disableCache)
+    val sourceDiscoverSchemaRequestBody = SourceDiscoverSchemaRequestBody(sourceId = sourceId, disableCache = disableCache)
 
     val result =
       kotlin
@@ -220,13 +221,12 @@ open class SourceServiceImpl(
     val sourceDefinitionSpecificationRead = result.getOrNull()!!
     log.debug { HTTP_RESPONSE_BODY_DEBUG_MESSAGE + result }
     if (sourceDefinitionSpecificationRead.jobInfo?.succeeded == false) {
-      var errorMessage = "Something went wrong in the connector."
-      if (sourceDefinitionSpecificationRead.jobInfo?.failureReason!!.externalMessage != null) {
-        errorMessage += " logs:" + sourceDefinitionSpecificationRead.jobInfo!!.failureReason!!.externalMessage
-      } else if (sourceDefinitionSpecificationRead.jobInfo?.failureReason!!.internalMessage != null) {
-        errorMessage += " logs:" + sourceDefinitionSpecificationRead.jobInfo!!.failureReason!!.internalMessage
-      }
-      throw UnexpectedProblem(ProblemMessageData().message(errorMessage))
+      val failureReason = sourceDefinitionSpecificationRead.jobInfo?.failureReason
+      log.error { "Schema discovery failed for source $sourceId: ${failureReason?.internalMessage}" }
+      throw UnexpectedProblem(
+        "The source connector failed while discovering its schema. Check the source configuration and retry.",
+        failureReason?.externalMessage?.let { ProblemMessageData().message(it) },
+      )
     }
     return result.getOrNull()!!
   }
@@ -240,12 +240,14 @@ open class SourceServiceImpl(
     limit: Int,
     offset: Int,
   ): SourcesResponse {
-    val pagination: Pagination = Pagination().pageSize(limit).rowOffset(offset)
+    val pagination = Pagination(pageSize = limit, rowOffset = offset)
     val workspaceIdsToQuery = workspaceIds.ifEmpty { userService.getAllWorkspaceIdsForUser(currentUserService.getCurrentUser().userId) }
-    val listResourcesForWorkspacesRequestBody = ListResourcesForWorkspacesRequestBody()
-    listResourcesForWorkspacesRequestBody.includeDeleted = includeDeleted
-    listResourcesForWorkspacesRequestBody.pagination = pagination
-    listResourcesForWorkspacesRequestBody.workspaceIds = workspaceIdsToQuery
+    val listResourcesForWorkspacesRequestBody =
+      ListResourcesForWorkspacesRequestBody(
+        includeDeleted = includeDeleted,
+        pagination = pagination,
+        workspaceIds = workspaceIdsToQuery,
+      )
 
     val result =
       kotlin
@@ -262,7 +264,7 @@ open class SourceServiceImpl(
       includeDeleted,
       limit,
       offset,
-      publicApiHost!!,
+      airbyteApiConfig.host,
     )
   }
 

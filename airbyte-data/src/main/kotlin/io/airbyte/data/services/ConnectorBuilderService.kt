@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services
@@ -9,9 +9,8 @@ import io.airbyte.config.ActorDefinitionConfigInjection
 import io.airbyte.config.ConnectorBuilderProject
 import io.airbyte.config.ConnectorBuilderProjectVersionedManifest
 import io.airbyte.config.DeclarativeManifest
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.services.shared.ConnectorBuilderProjectMetadata
 import io.airbyte.protocol.models.v0.ConnectorSpecification
-import java.io.IOException
 import java.util.Optional
 import java.util.UUID
 import java.util.stream.Stream
@@ -20,34 +19,46 @@ import java.util.stream.Stream
  * This service is responsible for managing the lifecycle of connector builder projects.
  */
 interface ConnectorBuilderService {
-  @Throws(IOException::class, ConfigNotFoundException::class)
+  fun getConnectorBuilderProjectMetadata(builderProjectId: UUID): ConnectorBuilderProjectMetadata
+
+  fun listConnectorBuilderProjectMetadata(workspaceId: UUID): List<ConnectorBuilderProjectMetadata>
+
   fun getConnectorBuilderProject(
     builderProjectId: UUID,
     fetchManifestDraft: Boolean,
   ): ConnectorBuilderProject
 
-  @Throws(IOException::class)
   fun getConnectorBuilderProjectIdForActorDefinitionId(actorDefinitionId: UUID): Optional<UUID>
 
-  @Throws(ConfigNotFoundException::class, IOException::class)
   fun getVersionedConnectorBuilderProject(
     builderProjectId: UUID,
     version: Long,
   ): ConnectorBuilderProjectVersionedManifest
 
-  @Throws(IOException::class)
   fun getConnectorBuilderProjectsByWorkspace(workspaceId: UUID): Stream<ConnectorBuilderProject>
 
-  @Throws(IOException::class)
+  fun getConnectorBuilderProjectsByWorkspace(
+    workspaceId: UUID,
+    includeDeleted: Boolean,
+  ): Stream<ConnectorBuilderProject>
+
   fun deleteBuilderProject(builderProjectId: UUID): Boolean
 
-  @Throws(IOException::class)
+  /**
+   * Moves every builder project of one workspace to another.
+   *
+   * @return the number of projects moved
+   */
+  fun reassignWorkspaceBuilderProjects(
+    fromWorkspaceId: UUID,
+    toWorkspaceId: UUID,
+  ): Int
+
   fun updateBuilderProjectTestingValues(
     projectId: UUID,
     testingValues: JsonNode,
   )
 
-  @Throws(IOException::class)
   fun writeBuilderProjectDraft(
     projectId: UUID,
     workspaceId: UUID,
@@ -59,16 +70,13 @@ interface ConnectorBuilderService {
     contributionActorDefinitionId: UUID?,
   )
 
-  @Throws(IOException::class)
   fun deleteBuilderProjectDraft(projectId: UUID)
 
-  @Throws(IOException::class)
   fun deleteManifestDraftForActorDefinition(
     actorDefinitionId: UUID,
     workspaceId: UUID,
   )
 
-  @Throws(IOException::class)
   fun updateBuilderProjectAndActorDefinition(
     projectId: UUID,
     workspaceId: UUID,
@@ -81,53 +89,44 @@ interface ConnectorBuilderService {
     actorDefinitionId: UUID,
   )
 
-  @Throws(IOException::class)
   fun assignActorDefinitionToConnectorBuilderProject(
     builderProjectId: UUID,
     actorDefinitionId: UUID,
   )
 
-  @Throws(IOException::class)
   fun createDeclarativeManifestAsActiveVersion(
     declarativeManifest: DeclarativeManifest,
     configInjections: List<ActorDefinitionConfigInjection>,
     connectorSpecification: ConnectorSpecification,
     cdkVersion: String,
+    supportsFileTransfer: Boolean = false,
   )
 
-  @Throws(IOException::class)
   fun setDeclarativeSourceActiveVersion(
     sourceDefinitionId: UUID,
     version: Long,
     configInjections: List<ActorDefinitionConfigInjection>,
     connectorSpecification: ConnectorSpecification,
     cdkVersion: String,
+    supportsFileTransfer: Boolean = false,
   )
 
-  @Throws(IOException::class)
   fun getActorDefinitionConfigInjections(actorDefinitionId: UUID): Stream<ActorDefinitionConfigInjection>
 
-  @Throws(IOException::class)
   fun writeActorDefinitionConfigInjectionsForPath(actorDefinitionConfigInjection: List<ActorDefinitionConfigInjection>)
 
-  @Throws(IOException::class)
   fun writeActorDefinitionConfigInjectionForPath(actorDefinitionConfigInjection: ActorDefinitionConfigInjection)
 
-  @Throws(IOException::class)
   fun insertDeclarativeManifest(declarativeManifest: DeclarativeManifest)
 
-  @Throws(IOException::class)
   fun insertActiveDeclarativeManifest(declarativeManifest: DeclarativeManifest)
 
-  @Throws(IOException::class)
   fun getDeclarativeManifestsByActorDefinitionId(actorDefinitionId: UUID): Stream<DeclarativeManifest>
 
-  @Throws(IOException::class, ConfigNotFoundException::class)
   fun getDeclarativeManifestByActorDefinitionIdAndVersion(
     actorDefinitionId: UUID,
     version: Long,
   ): DeclarativeManifest
 
-  @Throws(IOException::class, ConfigNotFoundException::class)
   fun getCurrentlyActiveDeclarativeManifestsByActorDefinitionId(actorDefinitionId: UUID): DeclarativeManifest
 }

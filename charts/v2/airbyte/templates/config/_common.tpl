@@ -92,7 +92,7 @@ Renders the common.cluster.name environment variable
 Renders the global.airbyteUrl value
 */}}
 {{- define "airbyte.common.airbyteUrl" }}
-    {{- .Values.global.airbyteUrl }}
+    {{- .Values.global.airbyteUrl | default "http://localhost:8080" }}
 {{- end }}
 
 {{/*
@@ -104,6 +104,60 @@ Renders the common.airbyteUrl environment variable
     configMapKeyRef:
       name: {{ .Release.Name }}-airbyte-env
       key: AIRBYTE_URL
+{{- end }}
+
+{{/*
+Renders the global.airbyteAgentsUrl value
+*/}}
+{{- define "airbyte.common.airbyteAgentsUrl" }}
+    {{- .Values.global.airbyteAgentsUrl | default "" }}
+{{- end }}
+
+{{/*
+Renders the common.airbyteAgentsUrl environment variable
+*/}}
+{{- define "airbyte.common.airbyteAgentsUrl.env" }}
+- name: AIRBYTE_AGENTS_URL
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: AIRBYTE_AGENTS_URL
+{{- end }}
+
+{{/*
+Renders the global.airbyteAgentsValidRedirectUris value
+*/}}
+{{- define "airbyte.common.airbyteAgentsValidRedirectUris" }}
+    {{- join "," .Values.global.airbyteAgentsValidRedirectUris }}
+{{- end }}
+
+{{/*
+Renders the common.airbyteAgentsValidRedirectUris environment variable
+*/}}
+{{- define "airbyte.common.airbyteAgentsValidRedirectUris.env" }}
+- name: AIRBYTE_AGENTS_VALID_REDIRECT_URIS
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: AIRBYTE_AGENTS_VALID_REDIRECT_URIS
+{{- end }}
+
+{{/*
+Renders the global.airbyteAgentsWebOrigins value
+*/}}
+{{- define "airbyte.common.airbyteAgentsWebOrigins" }}
+    {{- join "," .Values.global.airbyteAgentsWebOrigins }}
+{{- end }}
+
+{{/*
+Renders the common.airbyteAgentsWebOrigins environment variable
+*/}}
+{{- define "airbyte.common.airbyteAgentsWebOrigins.env" }}
+- name: AIRBYTE_AGENTS_WEB_ORIGINS
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: AIRBYTE_AGENTS_WEB_ORIGINS
 {{- end }}
 
 {{/*
@@ -128,7 +182,7 @@ Renders the common.api.host environment variable
 Renders the global.server.host value
 */}}
 {{- define "airbyte.common.server.host" }}
-    {{- (printf "%s-airbyte-server-svc.%s:%d" .Release.Name .Release.Namespace (int .Values.server.service.port)) }}
+    {{- (printf "%s-airbyte-server-svc.%s:%d" .Release.Name (include "airbyte.namespace" .) (int .Values.server.service.port)) }}
 {{- end }}
 
 {{/*
@@ -147,7 +201,7 @@ Renders the global.auth.enabled value
 */}}
 {{- define "airbyte.common.auth.enabled" }}
 	{{- if eq .Values.global.auth.enabled nil }}
-    	{{- true }}
+    	{{- false }}
 	{{- else }}
     	{{- .Values.global.auth.enabled }}
 	{{- end }}
@@ -165,21 +219,21 @@ Renders the common.auth.enabled environment variable
 {{- end }}
 
 {{/*
-Renders the global.connectorBuilderServer.apiHost value
+Renders the global.manifestServer.apiHost value
 */}}
-{{- define "airbyte.common.connectorBuilderServer.apiHost" }}
-    {{- (printf "http://%s-airbyte-connector-builder-server-svc.%s:%d" .Release.Name .Release.Namespace (int .Values.connectorBuilderServer.service.port)) }}
+{{- define "airbyte.common.manifestServer.apiHost" }}
+    {{- (printf "http://%s-airbyte-manifest-server-svc.%s:%d" .Release.Name (include "airbyte.manifestServer.namespace" .) (int .Values.manifestServer.service.port)) }}
 {{- end }}
 
 {{/*
-Renders the common.connectorBuilderServer.apiHost environment variable
+Renders the common.manifestServer.apiHost environment variable
 */}}
-{{- define "airbyte.common.connectorBuilderServer.apiHost.env" }}
-- name: CONNECTOR_BUILDER_SERVER_API_HOST
+{{- define "airbyte.common.manifestServer.apiHost.env" }}
+- name: MANIFEST_SERVER_API_HOST
   valueFrom:
     configMapKeyRef:
       name: {{ .Release.Name }}-airbyte-env
-      key: CONNECTOR_BUILDER_SERVER_API_HOST
+      key: MANIFEST_SERVER_API_HOST
 {{- end }}
 
 {{/*
@@ -204,7 +258,7 @@ Renders the common.deploymentEnv environment variable
 Renders the global.api.internalHost value
 */}}
 {{- define "airbyte.common.api.internalHost" }}
-    {{- ternary (include "airbyte.common.airbyteUrl" .) (printf "http://%s-airbyte-server-svc.%s:%d" .Release.Name .Release.Namespace (int .Values.server.service.port)) (eq (include "airbyte.common.cluster.type" .) "data-plane") }}
+    {{- ternary (include "airbyte.common.airbyteUrl" .) (printf "http://%s-airbyte-server-svc.%s:%d" .Release.Name (include "airbyte.namespace" .) (int .Values.server.service.port)) (eq (include "airbyte.common.cluster.type" .) "data-plane") }}
 {{- end }}
 
 {{/*
@@ -241,24 +295,6 @@ Renders the common.local environment variable
 {{- end }}
 
 {{/*
-Renders the global.webapp.url value
-*/}}
-{{- define "airbyte.common.webapp.url" }}
-    {{- (include "airbyte.common.airbyteUrl" .) }}
-{{- end }}
-
-{{/*
-Renders the common.webapp.url environment variable
-*/}}
-{{- define "airbyte.common.webapp.url.env" }}
-- name: WEBAPP_URL
-  valueFrom:
-    configMapKeyRef:
-      name: {{ .Release.Name }}-airbyte-env
-      key: WEBAPP_URL
-{{- end }}
-
-{{/*
 Renders the global.dummySecret value
 */}}
 {{- define "airbyte.common.dummySecret" }}
@@ -292,14 +328,16 @@ Renders the set of all common environment variables
 {{- include "airbyte.common.cluster.type.env" . }}
 {{- include "airbyte.common.cluster.name.env" . }}
 {{- include "airbyte.common.airbyteUrl.env" . }}
+{{- include "airbyte.common.airbyteAgentsUrl.env" . }}
+{{- include "airbyte.common.airbyteAgentsValidRedirectUris.env" . }}
+{{- include "airbyte.common.airbyteAgentsWebOrigins.env" . }}
 {{- include "airbyte.common.api.host.env" . }}
 {{- include "airbyte.common.server.host.env" . }}
 {{- include "airbyte.common.auth.enabled.env" . }}
-{{- include "airbyte.common.connectorBuilderServer.apiHost.env" . }}
+{{- include "airbyte.common.manifestServer.apiHost.env" . }}
 {{- include "airbyte.common.deploymentEnv.env" . }}
 {{- include "airbyte.common.api.internalHost.env" . }}
 {{- include "airbyte.common.local.env" . }}
-{{- include "airbyte.common.webapp.url.env" . }}
 {{- include "airbyte.common.dummySecret.env" . }}
 {{- end }}
 
@@ -312,14 +350,16 @@ AIRBYTE_VERSION: {{ include "airbyte.common.version" . | quote }}
 AIRBYTE_CLUSTER_TYPE: {{ include "airbyte.common.cluster.type" . | quote }}
 AIRBYTE_CLUSTER_NAME: {{ include "airbyte.common.cluster.name" . | quote }}
 AIRBYTE_URL: {{ include "airbyte.common.airbyteUrl" . | quote }}
+AIRBYTE_AGENTS_URL: {{ include "airbyte.common.airbyteAgentsUrl" . | quote }}
+AIRBYTE_AGENTS_VALID_REDIRECT_URIS: {{ include "airbyte.common.airbyteAgentsValidRedirectUris" . | quote }}
+AIRBYTE_AGENTS_WEB_ORIGINS: {{ include "airbyte.common.airbyteAgentsWebOrigins" . | quote }}
 AIRBYTE_API_HOST: {{ include "airbyte.common.api.host" . | quote }}
 AIRBYTE_SERVER_HOST: {{ include "airbyte.common.server.host" . | quote }}
 API_AUTHORIZATION_ENABLED: {{ include "airbyte.common.auth.enabled" . | quote }}
-CONNECTOR_BUILDER_SERVER_API_HOST: {{ include "airbyte.common.connectorBuilderServer.apiHost" . | quote }}
+MANIFEST_SERVER_API_HOST: {{ include "airbyte.common.manifestServer.apiHost" . | quote }}
 DEPLOYMENT_ENV: {{ include "airbyte.common.deploymentEnv" . | quote }}
 INTERNAL_API_HOST: {{ include "airbyte.common.api.internalHost" . | quote }}
 LOCAL: {{ include "airbyte.common.local" . | quote }}
-WEBAPP_URL: {{ include "airbyte.common.webapp.url" . | quote }}
 {{- end }}
 
 {{/*

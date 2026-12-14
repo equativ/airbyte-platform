@@ -9,7 +9,7 @@
 Renders the workloadLauncher.controlPlane.tokenEndpoint value
 */}}
 {{- define "airbyte.workloadLauncher.controlPlane.tokenEndpoint" }}
-    {{- (printf "%s/api/v1/dataplanes/token" (ternary (include "airbyte.common.airbyteUrl" .) (printf "http://%s-airbyte-server-svc.%s:%d" .Release.Name .Release.Namespace (int .Values.server.service.port)) (eq (include "airbyte.common.cluster.type" .) "data-plane"))) }}
+    {{- (printf "%s/api/v1/dataplanes/token" (ternary (include "airbyte.common.airbyteUrl" .) (printf "http://%s-airbyte-server-svc.%s:%d" .Release.Name (include "airbyte.namespace" .) (int .Values.server.service.port)) (eq (include "airbyte.common.cluster.type" .) "data-plane"))) }}
 {{- end }}
 
 {{/*
@@ -64,12 +64,31 @@ Renders the workloadLauncher.parallelism environment variable
 {{- end }}
 
 {{/*
+Renders the workloadLauncher.directJobRunnerUrl value
+*/}}
+{{- define "airbyte.workloadLauncher.directJobRunnerUrl" }}
+    {{- ternary (printf "http://%s-airbyte-direct-job-runner-svc.%s.svc:%d" .Release.Name (include "airbyte.directJobRunner.namespace" .) (int .Values.directJobRunner.service.port)) "" .Values.directJobRunner.enabled }}
+{{- end }}
+
+{{/*
+Renders the workloadLauncher.directJobRunnerUrl environment variable
+*/}}
+{{- define "airbyte.workloadLauncher.directJobRunnerUrl.env" }}
+- name: DIRECT_JOB_RUNNER_URL
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: DIRECT_JOB_RUNNER_URL
+{{- end }}
+
+{{/*
 Renders the set of all workloadLauncher environment variables
 */}}
 {{- define "airbyte.workloadLauncher.envs" }}
 {{- include "airbyte.workloadLauncher.controlPlane.tokenEndpoint.env" . }}
 {{- include "airbyte.workloadLauncher.enabled.env" . }}
 {{- include "airbyte.workloadLauncher.parallelism.env" . }}
+{{- include "airbyte.workloadLauncher.directJobRunnerUrl.env" . }}
 {{- end }}
 
 {{/*
@@ -79,6 +98,7 @@ Renders the set of all workloadLauncher config map variables
 CONTROL_PLANE_TOKEN_ENDPOINT: {{ include "airbyte.workloadLauncher.controlPlane.tokenEndpoint" . | quote }}
 WORKLOAD_LAUNCHER_ENABLED: {{ include "airbyte.workloadLauncher.enabled" . | quote }}
 WORKLOAD_LAUNCHER_PARALLELISM: {{ include "airbyte.workloadLauncher.parallelism" . | quote }}
+DIRECT_JOB_RUNNER_URL: {{ include "airbyte.workloadLauncher.directJobRunnerUrl" . | quote }}
 {{- end }}
 
 {{/*
@@ -139,7 +159,7 @@ Renders the workloadLauncher.dataPlane.clientIdSecretName environment variable
 Renders the workloadLauncher.dataPlane.clientIdSecretKey value
 */}}
 {{- define "airbyte.workloadLauncher.dataPlane.clientIdSecretKey" }}
-    {{- .Values.workloadLauncher.dataPlane.clientIdSecretKey | default (include "airbyte.auth.bootstrap.dataPlane.clientIdSecretKey" .) }}
+    {{- .Values.workloadLauncher.dataPlane.clientIdSecretKey }}
 {{- end }}
 
 {{/*
@@ -200,7 +220,7 @@ Renders the workloadLauncher.dataPlane.clientSecretSecretName environment variab
 Renders the workloadLauncher.dataPlane.clientSecretSecretKey value
 */}}
 {{- define "airbyte.workloadLauncher.dataPlane.clientSecretSecretKey" }}
-    {{- .Values.workloadLauncher.dataPlane.clientSecretSecretKey | default (include "airbyte.auth.bootstrap.dataPlane.clientSecretSecretKey" .) }}
+    {{- .Values.workloadLauncher.dataPlane.clientSecretSecretKey }}
 {{- end }}
 
 {{/*
@@ -231,9 +251,7 @@ Renders the set of all workloadLauncher.dataPlane config map variables
 */}}
 {{- define "airbyte.workloadLauncher.dataPlane.configVars" }}
 DATAPLANE_CLIENT_ID_SECRET_NAME: {{ include "airbyte.workloadLauncher.dataPlane.clientIdSecretName" . | quote }}
-DATAPLANE_CLIENT_ID_SECRET_KEY: {{ include "airbyte.workloadLauncher.dataPlane.clientIdSecretKey" . | quote }}
 DATAPLANE_CLIENT_SECRET_SECRET_NAME: {{ include "airbyte.workloadLauncher.dataPlane.clientSecretSecretName" . | quote }}
-DATAPLANE_CLIENT_SECRET_SECRET_KEY: {{ include "airbyte.workloadLauncher.dataPlane.clientSecretSecretKey" . | quote }}
 {{- end }}
 
 {{/*
@@ -245,16 +263,16 @@ DATAPLANE_CLIENT_SECRET: {{ include "airbyte.workloadLauncher.dataPlane.clientSe
 {{- end }}
 
 {{/*
-Renders the global.image.registry value
+Renders the workloadLauncher.connector.image.registry value
 */}}
-{{- define "airbyte.workloadLauncher.images.registry" }}
-    {{- .Values.global.image.registry }}
+{{- define "airbyte.workloadLauncher.images.connector.image.registry" }}
+    {{- ternary (dig "connector" "image" "registry" "" .Values.workloadLauncher) .Values.global.image.registry (hasKey (dig "connector" "image" dict .Values.workloadLauncher) "registry") }}
 {{- end }}
 
 {{/*
-Renders the workloadLauncher.images.registry environment variable
+Renders the workloadLauncher.images.connector.image.registry environment variable
 */}}
-{{- define "airbyte.workloadLauncher.images.registry.env" }}
+{{- define "airbyte.workloadLauncher.images.connector.image.registry.env" }}
 - name: JOB_KUBE_CONNECTOR_IMAGE_REGISTRY
   valueFrom:
     configMapKeyRef:
@@ -356,7 +374,7 @@ Renders the workloadLauncher.images.workloadInit.image environment variable
 Renders the set of all workloadLauncher.images environment variables
 */}}
 {{- define "airbyte.workloadLauncher.images.envs" }}
-{{- include "airbyte.workloadLauncher.images.registry.env" . }}
+{{- include "airbyte.workloadLauncher.images.connector.image.registry.env" . }}
 {{- include "airbyte.workloadLauncher.images.connectorProfiler.image.env" . }}
 {{- include "airbyte.workloadLauncher.images.connectorSidecar.image.env" . }}
 {{- include "airbyte.workloadLauncher.images.containerOrchestrator.enabled.env" . }}
@@ -368,7 +386,7 @@ Renders the set of all workloadLauncher.images environment variables
 Renders the set of all workloadLauncher.images config map variables
 */}}
 {{- define "airbyte.workloadLauncher.images.configVars" }}
-JOB_KUBE_CONNECTOR_IMAGE_REGISTRY: {{ include "airbyte.workloadLauncher.images.registry" . | quote }}
+JOB_KUBE_CONNECTOR_IMAGE_REGISTRY: {{ include "airbyte.workloadLauncher.images.connector.image.registry" . | quote }}
 CONNECTOR_PROFILER_IMAGE: {{ include "airbyte.workloadLauncher.images.connectorProfiler.image" . | quote }}
 CONNECTOR_SIDECAR_IMAGE: {{ include "airbyte.workloadLauncher.images.connectorSidecar.image" . | quote }}
 CONTAINER_ORCHESTRATOR_ENABLED: {{ include "airbyte.workloadLauncher.images.containerOrchestrator.enabled" . | quote }}

@@ -1,12 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.json
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
-import com.google.api.client.util.Preconditions
 import com.jayway.jsonpath.Configuration
 import com.jayway.jsonpath.JsonPath
 import com.jayway.jsonpath.Option
@@ -17,7 +16,6 @@ import com.jayway.jsonpath.spi.mapper.JacksonMappingProvider
 import com.jayway.jsonpath.spi.mapper.MappingProvider
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
-import java.util.EnumSet
 import java.util.Optional
 import java.util.function.BiFunction
 import java.util.function.Function
@@ -61,13 +59,13 @@ object JsonPaths {
 
         override fun mappingProvider(): MappingProvider = mappingProvider
 
-        override fun options(): MutableSet<Option?> {
+        override fun options(): Set<Option?> {
                 /*
                  * All JsonPath queries will return a list of values. This makes parsing the outputs much easier. In
                  * cases where it is not a list, helpers in this class can assert that. See
                  * https://github.com/json-path/JsonPath in the JsonPath documentation.
                  */
-          return EnumSet.of(Option.ALWAYS_RETURN_LIST)
+          return setOf(Option.ALWAYS_RETURN_LIST)
         }
       },
     )
@@ -116,20 +114,17 @@ object JsonPaths {
    * @param jsonPath - path to validate
    */
   private fun assertIsJsonPath(jsonPath: String) {
-    Preconditions.checkArgument(jsonPath.startsWith("$"))
+    require(jsonPath.startsWith("$"))
   }
 
   /**
    * Attempt to detect if a JSONPath query could return more than 1 value. This assertion does NOT
-   * handle all cases, but at least a common on. We can add to it as we detect others.
+   * handle all cases) { but at least a common on. We can add to it as we detect others.
    *
    * @param jsonPath - path to validate
    */
   private fun assertIsSingleReturnQuery(jsonPath: String) {
-    Preconditions.checkArgument(
-      JsonPath.isPathDefinite(jsonPath),
-      "Cannot accept paths with wildcards because they may return more than one item.",
-    )
+    require(JsonPath.isPathDefinite(jsonPath)) { "Cannot accept paths with wildcards because they may return more than one item." }
   }
 
   /**
@@ -196,8 +191,8 @@ object JsonPaths {
 
     val jsonNodes = getValues(json, jsonPath)
 
-    Preconditions.checkState(jsonNodes.size <= 1, String.format("Path returned more than one item. path: %s items: %s", jsonPath, jsonNodes))
-    return if (jsonNodes.isEmpty()) Optional.empty<JsonNode>() else Optional.of<JsonNode>(jsonNodes.get(0)!!)
+    check(jsonNodes.size <= 1) { "Path returned more than one item. path: $jsonPath items: $jsonNodes" }
+    return if (jsonNodes.isEmpty()) Optional.empty<JsonNode>() else Optional.of<JsonNode>(jsonNodes[0])
   }
 
   /**
@@ -222,7 +217,7 @@ object JsonPaths {
    * dots, the method splits the string by dots and returns the last segment. If the input string does
    * not contain any dots, the method returns the input string itself.
    *
-   * @param string the input string to process
+   * @param jsonPath the input string to process
    * @return the final segment of the dot-separated string, or the input string if no dots are present
    */
   @JvmStatic
@@ -339,7 +334,7 @@ object JsonPaths {
         .parse(json)
         .read(jsonPath, ArrayNode::class.java)
         .toList()
-    } catch (e: PathNotFoundException) {
+    } catch (_: PathNotFoundException) {
       listOf()
     }
   }

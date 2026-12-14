@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.errors.problems
@@ -28,7 +28,7 @@ class AbstractThrowableProblemHandler : ExceptionHandler<AbstractThrowableProble
     exception: AbstractThrowableProblem?,
   ): HttpResponse<*>? {
     if (exception != null) {
-      log.error("Throwable Problem Handler caught exception: ", exception)
+      log.error(exception) { "Throwable Problem Handler caught exception: " }
       val problem: ProblemResponse = exception.problem
 
       val status: HttpStatus = HttpStatus.valueOf(problem.getStatus()!!)

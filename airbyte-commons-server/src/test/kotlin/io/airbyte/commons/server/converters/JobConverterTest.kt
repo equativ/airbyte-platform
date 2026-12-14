@@ -1,30 +1,28 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.converters
 
-import io.airbyte.api.model.generated.AttemptFailureSummary
-import io.airbyte.api.model.generated.AttemptInfoRead
-import io.airbyte.api.model.generated.AttemptInfoReadLogs
-import io.airbyte.api.model.generated.AttemptRead
-import io.airbyte.api.model.generated.AttemptStats
-import io.airbyte.api.model.generated.AttemptStreamStats
-import io.airbyte.api.model.generated.DestinationDefinitionRead
-import io.airbyte.api.model.generated.FailureOrigin
-import io.airbyte.api.model.generated.FailureType
-import io.airbyte.api.model.generated.JobConfigType
-import io.airbyte.api.model.generated.JobDebugRead
-import io.airbyte.api.model.generated.JobInfoLightRead
-import io.airbyte.api.model.generated.JobInfoRead
-import io.airbyte.api.model.generated.JobRead
-import io.airbyte.api.model.generated.JobRefreshConfig
-import io.airbyte.api.model.generated.JobWithAttemptsRead
-import io.airbyte.api.model.generated.LogFormatType
-import io.airbyte.api.model.generated.ResetConfig
-import io.airbyte.api.model.generated.SourceDefinitionRead
-import io.airbyte.api.model.generated.SynchronousJobRead
+import io.airbyte.api.server.generated.models.AttemptFailureSummary
+import io.airbyte.api.server.generated.models.AttemptInfoRead
+import io.airbyte.api.server.generated.models.AttemptRead
+import io.airbyte.api.server.generated.models.AttemptStats
+import io.airbyte.api.server.generated.models.AttemptStreamStats
+import io.airbyte.api.server.generated.models.FailureOrigin
+import io.airbyte.api.server.generated.models.FailureType
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.JobDebugRead
+import io.airbyte.api.server.generated.models.JobInfoLightRead
+import io.airbyte.api.server.generated.models.JobInfoRead
+import io.airbyte.api.server.generated.models.JobRead
+import io.airbyte.api.server.generated.models.JobRefreshConfig
+import io.airbyte.api.server.generated.models.JobWithAttemptsRead
+import io.airbyte.api.server.generated.models.LogFormatType
+import io.airbyte.api.server.generated.models.ResetConfig
+import io.airbyte.api.server.generated.models.SynchronousJobRead
 import io.airbyte.commons.enums.isCompatible
+import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.json.Jsons.emptyObject
 import io.airbyte.commons.logging.LogClientManager
 import io.airbyte.commons.logging.LogEvent
@@ -58,7 +56,8 @@ import io.airbyte.config.StreamDescriptor
 import io.airbyte.config.StreamSyncStats
 import io.airbyte.config.SyncMode
 import io.airbyte.config.SyncStats
-import jakarta.validation.Valid
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
@@ -66,14 +65,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
-import org.mockito.ArgumentMatchers
-import org.mockito.Mockito
+import java.net.URI
 import java.nio.file.Path
-import java.util.List
 import java.util.Optional
 import java.util.UUID
-import java.util.stream.Collectors
-import java.util.stream.Stream
 
 internal class JobConverterTest {
   private lateinit var jobConverter: JobConverter
@@ -147,109 +142,117 @@ internal class JobConverterTest {
       )
 
   private val jobInfoUnstructuredLogs: JobInfoRead =
-    JobInfoRead()
-      .job(
-        JobRead()
-          .id(jobId)
-          .configId(jobConfigId)
-          .status(io.airbyte.api.model.generated.JobStatus.RUNNING)
-          .configType(JobConfigType.SYNC)
-          .enabledStreams(
+    JobInfoRead(
+      job =
+        JobRead(
+          id = jobId,
+          configId = jobConfigId,
+          status = io.airbyte.api.server.generated.models.JobStatus.RUNNING,
+          configType = JobConfigType.SYNC,
+          enabledStreams =
             listOf(
-              io.airbyte.api.model.generated.StreamDescriptor().name(
-                USERS,
-              ),
-              io.airbyte.api.model.generated
-                .StreamDescriptor()
-                .name(ACCOUNTS),
+              io.airbyte.api.server.generated.models
+                .StreamDescriptor(name = USERS),
+              io.airbyte.api.server.generated.models
+                .StreamDescriptor(name = ACCOUNTS),
             ),
-          ).createdAt(CREATED_AT)
-          .updatedAt(CREATED_AT)
-          .startedAt(CREATED_AT),
-      ).attempts(
-        List.of<@Valid AttemptInfoRead?>(
-          AttemptInfoRead()
-            .attempt(
-              AttemptRead()
-                .id(attemptNumber.toLong())
-                .status(io.airbyte.api.model.generated.AttemptStatus.RUNNING)
-                .recordsSynced(recordsEmitted)
-                .bytesSynced(bytesEmitted)
-                .totalStats(
-                  AttemptStats()
-                    .recordsEmitted(recordsEmitted)
-                    .bytesEmitted(bytesEmitted)
-                    .stateMessagesEmitted(stateMessagesEmitted)
-                    .recordsCommitted(recordsCommitted),
-                ).streamStats(
-                  List.of<@Valid AttemptStreamStats?>(
-                    AttemptStreamStats()
-                      .streamName(streamName)
-                      .stats(
-                        AttemptStats()
-                          .recordsEmitted(recordsEmitted)
-                          .bytesEmitted(bytesEmitted)
-                          .stateMessagesEmitted(stateMessagesEmitted)
-                          .recordsCommitted(recordsCommitted),
-                      ),
-                  ),
-                ).updatedAt(CREATED_AT)
-                .createdAt(CREATED_AT)
-                .endedAt(CREATED_AT)
-                .failureSummary(
-                  AttemptFailureSummary()
-                    .failures(
-                      List.of<@Valid io.airbyte.api.model.generated.FailureReason?>(
-                        io.airbyte.api.model.generated
-                          .FailureReason()
-                          .failureOrigin(FailureOrigin.SOURCE)
-                          .failureType(FailureType.SYSTEM_ERROR)
-                          .externalMessage(FAILURE_EXTERNAL_MESSAGE)
-                          .stacktrace(FAILURE_STACKTRACE)
-                          .timestamp(FAILURE_TIMESTAMP),
-                      ),
-                    ).partialSuccess(partialSuccess),
-                ),
-            ).logType(LogFormatType.FORMATTED)
-            .logs(AttemptInfoReadLogs().logLines(mutableListOf<String?>())),
+          createdAt = CREATED_AT,
+          updatedAt = CREATED_AT,
+          startedAt = CREATED_AT,
         ),
-      )
+      attempts =
+        listOf(
+          AttemptInfoRead(
+            attempt =
+              AttemptRead(
+                id = attemptNumber.toLong(),
+                status = io.airbyte.api.server.generated.models.AttemptStatus.RUNNING,
+                recordsSynced = recordsEmitted,
+                bytesSynced = bytesEmitted,
+                totalStats =
+                  AttemptStats(
+                    recordsEmitted = recordsEmitted,
+                    bytesEmitted = bytesEmitted,
+                    stateMessagesEmitted = stateMessagesEmitted,
+                    recordsCommitted = recordsCommitted,
+                  ),
+                streamStats =
+                  listOf(
+                    AttemptStreamStats(
+                      streamName = streamName,
+                      stats =
+                        AttemptStats(
+                          recordsEmitted = recordsEmitted,
+                          bytesEmitted = bytesEmitted,
+                          stateMessagesEmitted = stateMessagesEmitted,
+                          recordsCommitted = recordsCommitted,
+                        ),
+                    ),
+                  ),
+                updatedAt = CREATED_AT,
+                createdAt = CREATED_AT,
+                endedAt = CREATED_AT,
+                failureSummary =
+                  AttemptFailureSummary(
+                    failures = listOf(apiFailureReason()),
+                    partialSuccess = partialSuccess,
+                  ),
+              ),
+            logType = LogFormatType.FORMATTED,
+            logs = AttemptLogs(),
+          ),
+        ),
+    )
 
   private val version = "0.33.4"
   private val airbyteVersion = AirbyteVersion(version)
-  private val sourceDefinitionRead: SourceDefinitionRead? = SourceDefinitionRead().sourceDefinitionId(UUID.randomUUID())
-  private val destinationDefinitionRead: DestinationDefinitionRead? = DestinationDefinitionRead().destinationDefinitionId(UUID.randomUUID())
+  private val sourceDefinitionId = UUID.randomUUID()
+  private val destinationDefinitionId = UUID.randomUUID()
+  private val sourceDefinitionRead =
+    io.airbyte.api.server.generated.models.SourceDefinitionRead(
+      sourceDefinitionId = sourceDefinitionId,
+      name = "source",
+      dockerRepository = "airbyte/source",
+      dockerImageTag = "1.0.0",
+      documentationUrl = URI.create("https://docs.airbyte.com/source"),
+    )
+  private val destinationDefinitionRead =
+    io.airbyte.api.server.generated.models.DestinationDefinitionRead(
+      destinationDefinitionId = destinationDefinitionId,
+      name = "destination",
+      dockerRepository = "airbyte/destination",
+      dockerImageTag = "1.0.0",
+      documentationUrl = URI.create("https://docs.airbyte.com/destination"),
+    )
 
-  private val jobDebugInfo: JobDebugRead? =
-    JobDebugRead()
-      .id(jobId)
-      .configId(jobConfigId)
-      .status(io.airbyte.api.model.generated.JobStatus.RUNNING)
-      .configType(JobConfigType.SYNC)
-      .airbyteVersion(airbyteVersion.serialize())
-      .sourceDefinition(sourceDefinitionRead)
-      .destinationDefinition(destinationDefinitionRead)
+  private val jobDebugInfo: JobDebugRead =
+    JobDebugRead(
+      id = jobId,
+      configId = jobConfigId,
+      status = io.airbyte.api.server.generated.models.JobStatus.RUNNING,
+      configType = JobConfigType.SYNC,
+      airbyteVersion = airbyteVersion.serialize(),
+      sourceDefinition = sourceDefinitionRead,
+      destinationDefinition = destinationDefinitionRead,
+    )
 
   private val jobWithAttemptsReadUnstructuredLogs: JobWithAttemptsRead? =
-    JobWithAttemptsRead()
-      .job(jobInfoUnstructuredLogs.getJob())
-      .attempts(
-        jobInfoUnstructuredLogs.getAttempts().stream().map<AttemptRead?> { obj: AttemptInfoRead? -> obj!!.getAttempt() }.collect(
-          Collectors.toList(),
-        ),
-      )
+    JobWithAttemptsRead(
+      job = jobInfoUnstructuredLogs.job,
+      attempts = jobInfoUnstructuredLogs.attempts.map { obj: AttemptInfoRead? -> obj!!.attempt },
+    )
 
   private val failureSummary: io.airbyte.config.AttemptFailureSummary? =
     io.airbyte.config
       .AttemptFailureSummary()
-      .withFailures(List.of<FailureReason?>(FAILURE_REASON))
+      .withFailures(listOf(FAILURE_REASON))
       .withPartialSuccess(partialSuccess)
 
   @Test
   fun testEnumCompatibility() {
     Assertions.assertTrue(isCompatible<ConfigType, JobConfigType>())
-    Assertions.assertTrue(isCompatible<JobStatus, io.airbyte.api.model.generated.JobStatus>())
-    Assertions.assertTrue(isCompatible<AttemptStatus, io.airbyte.api.model.generated.AttemptStatus>())
+    Assertions.assertTrue(isCompatible<JobStatus, io.airbyte.api.server.generated.models.JobStatus>())
+    Assertions.assertTrue(isCompatible<AttemptStatus, io.airbyte.api.server.generated.models.AttemptStatus>())
     Assertions.assertTrue(isCompatible<FailureReason.FailureOrigin, FailureOrigin>())
     Assertions.assertTrue(isCompatible<FailureReason.FailureType, FailureType>())
   }
@@ -271,8 +274,10 @@ internal class JobConverterTest {
 
     @BeforeEach
     fun setUp() {
-      logClientManager = Mockito.mock<LogClientManager>(LogClientManager::class.java)
-      logUtils = Mockito.mock<LogUtils>(LogUtils::class.java)
+      logClientManager = mockk<LogClientManager>()
+      logUtils = mockk<LogUtils>()
+      every { logClientManager.getJobLogFile(any()) } returns emptyList()
+      every { logUtils.convertThrowableToStackTrace(any()) } returns null
       jobConverter = JobConverter(logClientManager, logUtils)
       val attempt =
         Attempt(
@@ -291,7 +296,7 @@ internal class JobConverterTest {
       job =
         Job(
           jobId,
-          jobConfig.getConfigType(),
+          jobConfig.configType,
           jobConfigId,
           jobConfig,
           listOf(attempt),
@@ -305,15 +310,13 @@ internal class JobConverterTest {
 
     @Test
     fun testGetJobInfoRead() {
-      Mockito
-        .`when`(logClientManager.getLogs(ArgumentMatchers.any<Path?>()))
-        .thenReturn(LogEvents(mutableListOf<LogEvent>(), "1"))
+      every { logClientManager.getLogs(any<Path>()) } returns LogEvents(mutableListOf(), "1")
       Assertions.assertEquals(jobInfoUnstructuredLogs, jobConverter.getJobInfoRead(job!!))
     }
 
     @Test
     fun testGetJobInfoLightRead() {
-      val expected = JobInfoLightRead().job(jobInfoUnstructuredLogs.getJob())
+      val expected = JobInfoLightRead(job = jobInfoUnstructuredLogs.job)
       Assertions.assertEquals(expected, jobConverter.getJobInfoLightRead(job!!))
     }
 
@@ -333,28 +336,27 @@ internal class JobConverterTest {
     @Test
     fun testGetJobWithAttemptsReadStructuredLogs() {
       val logEventVersion = "1"
-      Mockito.`when`(logClientManager.getLogs(ArgumentMatchers.any<Path?>())).thenReturn(
-        LogEvents(listOf(LogEvent(System.currentTimeMillis(), "message", "INFO", LogSource.PLATFORM, null, null)), logEventVersion),
-      )
+      every { logClientManager.getLogs(any<Path>()) } returns
+        LogEvents(listOf(LogEvent(System.currentTimeMillis(), "message", "INFO", LogSource.PLATFORM, null, null)), logEventVersion)
       val jobInfoRead = jobConverter.getJobInfoRead(job!!)
-      Assertions.assertEquals(LogFormatType.STRUCTURED, jobInfoRead.getAttempts().first().getLogType())
-      Assertions.assertEquals(
-        logEventVersion,
-        jobInfoRead
-          .getAttempts()
-          .first()
-          .getLogs()
-          .getVersion(),
-      )
-      Assertions.assertEquals(
-        1,
-        jobInfoRead
-          .getAttempts()
-          .first()
-          .getLogs()
-          .getEvents()
-          .size,
-      )
+      Assertions.assertEquals(LogFormatType.STRUCTURED, jobInfoRead.attempts.first().logType)
+      val logs = jobInfoRead.attempts.first().logs as AttemptLogs
+      Assertions.assertEquals(logEventVersion, logs.version)
+      Assertions.assertEquals(1, logs.events.size)
+    }
+
+    @Test
+    fun testAttemptLogsAlwaysSerializeBothLogLists() {
+      // the generated API client reads the logs as one class that requires both lists
+      val formatted = Jsons.jsonNode(AttemptLogs(logLines = listOf("line")))
+      Assertions.assertTrue(formatted.get("events").isArray)
+      Assertions.assertEquals(0, formatted.get("events").size())
+      Assertions.assertEquals("line", formatted.get("logLines").get(0).asText())
+      Assertions.assertFalse(formatted.has("version"))
+
+      val structured = Jsons.jsonNode(AttemptLogs(version = "1"))
+      Assertions.assertTrue(structured.get("logLines").isArray)
+      Assertions.assertEquals("1", structured.get("version").asText())
     }
 
     // this test intentionally only looks at the reset config as the rest is the same here.
@@ -379,7 +381,7 @@ internal class JobConverterTest {
           ConfigType.RESET_CONNECTION,
           jobConfigId,
           resetConfig,
-          mutableListOf<Attempt>(),
+          mutableListOf(),
           JobStatus.SUCCEEDED,
           CREATED_AT,
           CREATED_AT,
@@ -388,17 +390,16 @@ internal class JobConverterTest {
         )
 
       val expectedResetConfig =
-        ResetConfig().streamsToReset(
-          listOf(
-            io.airbyte.api.model.generated
-              .StreamDescriptor()
-              .name(USERS),
-            io.airbyte.api.model.generated
-              .StreamDescriptor()
-              .name(ACCOUNTS),
-          ),
+        ResetConfig(
+          streamsToReset =
+            listOf(
+              io.airbyte.api.server.generated.models
+                .StreamDescriptor(name = USERS),
+              io.airbyte.api.server.generated.models
+                .StreamDescriptor(name = ACCOUNTS),
+            ),
         )
-      Assertions.assertEquals(expectedResetConfig, jobConverter.getJobInfoRead(resetJob).getJob().getResetConfig())
+      Assertions.assertEquals(expectedResetConfig, jobConverter.getJobInfoRead(resetJob).job.resetConfig)
     }
 
     @Test
@@ -413,7 +414,7 @@ internal class JobConverterTest {
           ConfigType.RESET_CONNECTION,
           jobConfigId,
           resetConfig,
-          mutableListOf<Attempt>(),
+          mutableListOf(),
           JobStatus.SUCCEEDED,
           CREATED_AT,
           CREATED_AT,
@@ -421,7 +422,7 @@ internal class JobConverterTest {
           true,
         )
 
-      Assertions.assertNull(jobConverter.getJobInfoRead(resetJob).getJob().getResetConfig())
+      Assertions.assertNull(jobConverter.getJobInfoRead(resetJob).job.resetConfig)
     }
   }
 
@@ -434,30 +435,31 @@ internal class JobConverterTest {
     private val jobSucceeded = false
     private val connectorConfigUpdated = false
     private val synchronousJobInfoUnstructuredLogs: SynchronousJobRead? =
-      SynchronousJobRead()
-        .id(jobId)
-        .configType(JobConfigType.DISCOVER_SCHEMA)
-        .configId(configId.toString())
-        .createdAt(CREATED_AT)
-        .endedAt(CREATED_AT)
-        .succeeded(jobSucceeded)
-        .connectorConfigurationUpdated(connectorConfigUpdated)
-        .logType(LogFormatType.FORMATTED)
-        .logs(AttemptInfoReadLogs().logLines(ArrayList<String?>()))
-        .failureReason(
-          io.airbyte.api.model.generated
-            .FailureReason()
-            .failureOrigin(FailureOrigin.SOURCE)
-            .failureType(FailureType.SYSTEM_ERROR)
-            .externalMessage(FAILURE_EXTERNAL_MESSAGE)
-            .stacktrace(FAILURE_STACKTRACE)
-            .timestamp(FAILURE_TIMESTAMP),
-        )
+      SynchronousJobRead(
+        id = jobId,
+        configType = io.airbyte.api.server.generated.models.JobConfigType.DISCOVER_SCHEMA,
+        configId = configId.toString(),
+        createdAt = CREATED_AT,
+        endedAt = CREATED_AT,
+        succeeded = jobSucceeded,
+        connectorConfigurationUpdated = connectorConfigUpdated,
+        logType = io.airbyte.api.server.generated.models.LogFormatType.FORMATTED,
+        logs = AttemptLogs(),
+        failureReason =
+          io.airbyte.api.server.generated.models.FailureReason(
+            failureOrigin = io.airbyte.api.server.generated.models.FailureOrigin.SOURCE,
+            failureType = io.airbyte.api.server.generated.models.FailureType.SYSTEM_ERROR,
+            externalMessage = FAILURE_EXTERNAL_MESSAGE,
+            stacktrace = FAILURE_STACKTRACE,
+            timestamp = FAILURE_TIMESTAMP,
+          ),
+      )
 
     @BeforeEach
     fun setUp() {
-      logClientManager = Mockito.mock<LogClientManager>(LogClientManager::class.java)
-      jobConverter = JobConverter(logClientManager, Mockito.mock<LogUtils?>())
+      logClientManager = mockk<LogClientManager>()
+      every { logClientManager.getJobLogFile(any()) } returns emptyList()
+      jobConverter = JobConverter(logClientManager, mockk())
       metadata =
         SynchronousJobMetadata(
           jobId,
@@ -474,9 +476,7 @@ internal class JobConverterTest {
 
     @Test
     fun testSynchronousJobRead() {
-      Mockito
-        .`when`(logClientManager.getLogs(ArgumentMatchers.any<Path?>()))
-        .thenReturn(LogEvents(mutableListOf<LogEvent>(), "1"))
+      every { logClientManager.getLogs(any<Path>()) } returns LogEvents(mutableListOf(), "1")
       Assertions.assertEquals(synchronousJobInfoUnstructuredLogs, jobConverter.getSynchronousJobRead(metadata!!))
     }
   }
@@ -489,6 +489,16 @@ internal class JobConverterTest {
     private const val FAILURE_STACKTRACE = "stacktrace"
     private const val USERS = "users"
     private const val ACCOUNTS = "accounts"
+
+    private fun apiFailureReason() =
+      io.airbyte.api.server.generated.models.FailureReason(
+        timestamp = FAILURE_TIMESTAMP,
+        failureOrigin = FailureOrigin.SOURCE,
+        failureType = FailureType.SYSTEM_ERROR,
+        externalMessage = FAILURE_EXTERNAL_MESSAGE,
+        stacktrace = FAILURE_STACKTRACE,
+      )
+
     private val FAILURE_REASON: FailureReason =
       FailureReason()
         .withFailureOrigin(FailureReason.FailureOrigin.SOURCE)
@@ -498,8 +508,8 @@ internal class JobConverterTest {
         .withTimestamp(FAILURE_TIMESTAMP)
 
     @JvmStatic
-    private fun getExtractRefreshScenarios(): Stream<Arguments> =
-      Stream.of<Arguments>(
+    private fun getExtractRefreshScenarios(): List<Arguments> =
+      listOf(
         Arguments.of(
           Job(
             1,
@@ -538,7 +548,7 @@ internal class JobConverterTest {
             JobConfig()
               .withRefresh(
                 RefreshConfig().withStreamsToRefresh(
-                  List.of<RefreshStream?>(
+                  listOf(
                     RefreshStream().withStreamDescriptor(
                       StreamDescriptor().withName("test"),
                     ),
@@ -553,12 +563,12 @@ internal class JobConverterTest {
             true,
           ),
           Optional.of<JobRefreshConfig?>(
-            JobRefreshConfig().streamsToRefresh(
-              listOf(
-                io.airbyte.api.model.generated
-                  .StreamDescriptor()
-                  .name("test"),
-              ),
+            JobRefreshConfig(
+              streamsToRefresh =
+                listOf(
+                  io.airbyte.api.server.generated.models
+                    .StreamDescriptor(name = "test"),
+                ),
             ),
           ),
         ),
@@ -570,7 +580,7 @@ internal class JobConverterTest {
             JobConfig()
               .withRefresh(
                 RefreshConfig().withStreamsToRefresh(
-                  List.of<RefreshStream?>(RefreshStream().withStreamDescriptor(null)),
+                  listOf(RefreshStream().withStreamDescriptor(null)),
                 ),
               ),
             mutableListOf<Attempt>(),

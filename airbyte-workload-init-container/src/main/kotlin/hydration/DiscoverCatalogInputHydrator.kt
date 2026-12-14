@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.initContainer.hydration
@@ -34,6 +34,7 @@ class DiscoverCatalogInputHydrator(
       .withConfigHash(rawInput.configHash)
       .withConnectorVersion(rawInput.connectorVersion)
       .withSourceId(rawInput.sourceId)
+      .withManual(rawInput.manual)
       .withConnectionConfiguration(fullConfig)
   }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -29,7 +29,6 @@ class ConfigInjector(
    * definition id
    * @throws IOException exception while interacting with db
    */
-  @Throws(IOException::class)
   fun injectConfig(
     configuration: JsonNode,
     actorDefinitionId: UUID,

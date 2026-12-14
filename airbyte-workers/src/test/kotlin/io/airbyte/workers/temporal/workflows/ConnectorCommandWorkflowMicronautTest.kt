@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.workflows
@@ -7,13 +7,11 @@ package io.airbyte.workers.temporal.workflows
 import io.airbyte.api.client.AirbyteApiClient
 import io.airbyte.commons.logging.LogClientManager
 import io.airbyte.commons.storage.StorageClientFactory
-import io.airbyte.config.ConfiguredAirbyteCatalog
 import io.airbyte.workers.commands.CheckCommand
-import io.airbyte.workers.commands.CheckCommandThroughApi
+import io.airbyte.workers.commands.CheckCommandV2
 import io.airbyte.workers.commands.DiscoverCommand
 import io.airbyte.workers.commands.DiscoverCommandV2
 import io.airbyte.workers.commands.ReplicationCommand
-import io.airbyte.workers.storage.activities.OutputStorageClient
 import io.airbyte.workers.sync.WorkloadClient
 import io.airbyte.workers.workload.WorkloadIdGenerator
 import io.micronaut.context.annotation.Bean
@@ -28,7 +26,9 @@ import java.nio.file.Path
 
 @MicronautTest
 @Property(name = "STORAGE_TYPE", value = "yo")
+@Property(name = "JOB_ERROR_REPORTING_SENTRY_DSN", value = "yo")
 @Property(name = "micronaut.http.services.workload-api.url", value = "http://localhost")
+@Property(name = "INTERNAL_API_HOST", value = "http://localhost:8080")
 class ConnectorCommandWorkflowMicronautTest {
   @Named("workspaceRoot")
   @Bean
@@ -55,16 +55,11 @@ class ConnectorCommandWorkflowMicronautTest {
   @Replaces(StorageClientFactory::class)
   var storageClientFactory: StorageClientFactory = mockk()
 
-  @Bean
-  @Replaces(OutputStorageClient::class)
-  @Named("outputCatalogClient")
-  var outputStorageClient: OutputStorageClient<ConfiguredAirbyteCatalog> = mockk()
-
   @Inject
   lateinit var checkCommand: CheckCommand
 
   @Inject
-  lateinit var checkCommandThroughApi: CheckCommandThroughApi
+  lateinit var checkCommandThroughApi: CheckCommandV2
 
   @Inject
   lateinit var discoverCommand: DiscoverCommand

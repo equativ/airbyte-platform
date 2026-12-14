@@ -1,12 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
 import io.airbyte.api.client.WebUrlHelper
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.ConnectionRead
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.ConnectionRead
 import io.airbyte.config.Notification
 import io.airbyte.config.NotificationItem
 import io.airbyte.config.NotificationSettings
@@ -44,7 +44,6 @@ class NotificationHelper(
         return null
       }
       if (diff.transforms.isEmpty()) {
-        log.info { "No diff to report for connection: '$connection.connectionId'; skipping notification." }
         return null
       }
       if (java.lang.Boolean.TRUE !== connection.notifySchemaChanges) {

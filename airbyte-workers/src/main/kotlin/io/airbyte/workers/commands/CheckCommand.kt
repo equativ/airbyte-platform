@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.commands
@@ -61,7 +61,6 @@ class CheckCommand(
     val organizationId = input.checkConnectionInput.actorContext.organizationId
     val dataplaneGroup =
       dataplaneGroupResolver.resolveForCheck(
-        organizationId = organizationId,
         workspaceId = workspaceId,
         actorId = input.checkConnectionInput.actorContext.actorId,
       )
@@ -82,7 +81,7 @@ class CheckCommand(
       organizationId = organizationId,
       logPath = logClientManager.fullLogPath(TemporalUtils.getJobRoot(workspaceRoot, jobId, attemptNumber.toLong())),
       type = WorkloadType.CHECK,
-      priority = WorkloadPriority.fromValue(input.launcherConfig.priority.toString())!!,
+      priority = WorkloadPriority.fromValue(input.launcherConfig.priority.toString()),
       signalInput = signalPayload,
       dataplaneGroup = dataplaneGroup,
     )

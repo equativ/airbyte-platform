@@ -699,7 +699,6 @@ worker:
 
   debug:
     enabled: false
-    remoteDebugPort:
 
   ## Container Orchestrator
   ## enabled -- Enable or disable Orchestrator
@@ -966,9 +965,9 @@ temporal:
   ##  temporal.image.pullPolicy The pull policy for the temporal image
   ##  temporal.image.tag The temporal image tag to use
   image:
-    repository: temporalio/auto-setup
+    repository: temporalio/server
     pullPolicy: IfNotPresent
-    tag: "1.27.2"
+    tag: "1.30.8"
 
   ##  temporal.service.type The Kubernetes Service Type
   ##  temporal.service.port The temporal port and exposed kubernetes port
@@ -993,18 +992,6 @@ temporal:
   containerSecurityContext: {}
 
   ##  temporal.extraInitContainers Additional InitContainers to initialize the pod
-  ## Examples (when using `temporal.containerSecurityContext.readOnlyRootFilesystem=true`):
-  ## extraInitContainers:
-  ##   - name: config-loader
-  ##     image: temporalio/auto-setup:1.23
-  ##     command:
-  ##       - /bin/sh
-  ##       - -c
-  ##       - >-
-  ##         find /etc/temporal/config/ -maxdepth 1 -mindepth 1 -exec cp -ar {} /config/ \;
-  ##     volumeMounts:
-  ##       - name: config
-  ##         mountPath: /config
   extraInitContainers: []
 
   ## Configure extra options for the temporal containers' liveness and readiness probes
@@ -1053,23 +1040,9 @@ temporal:
   extraEnv: []
 
   ##  temporal.extraVolumeMounts [array] Additional volumeMounts for temporal container(s).
-  ## Examples (when using `temporal.containerSecurityContext.readOnlyRootFilesystem=true`):
-  ## extraVolumeMounts:
-  ##   - name: tmpdir
-  ##     mountPath: /tmp
-  ##   - name: config
-  ##     mountPath: /etc/temporal/config
-  ##
   extraVolumeMounts: []
 
   ##  temporal.extraVolumes [array] Additional volumes for temporal pod(s).
-  ## Examples (when using `temporal.containerSecurityContext.readOnlyRootFilesystem=true`):
-  ## extraVolumes:
-  ##   - name: tmpdir
-  ##     emptyDir: {}
-  ##  - name: config
-  ##    emptyDir: {}
-  ##
   extraVolumes: []
 
   ## Temporal resource requests and limits
@@ -1138,7 +1111,7 @@ minio:
   ## image.repository Minio image used by Minio helm chart
   ## image.tag Minio tag image
   image:
-    repository: minio/minio
+    repository: airbyte/minio
     tag: RELEASE.2023-11-20T22-40-07Z
 
   auth:
@@ -1332,79 +1305,6 @@ cron:
   ##   DATABASE_HOST: airbyte-db
   ##   DATABASE_PORT: 5432
   env_vars: {}
-
-connector-builder-server:
-  enabled: true
-  ##  connector-builder-server.replicaCount Number of connector-builder-server replicas
-  replicaCount: 1
-
-  ##  connector-builder-server.image.repository The repository to use for the airbyte connector-builder-server image.
-  ##  connector-builder-server.image.pullPolicy the pull policy to use for the airbyte connector-builder-server image
-  ##  connector-builder-server.image.tag The airbyte connector-builder-server image tag. Defaults to the chart's AppVersion
-  image:
-    repository: airbyte/connector-builder-server
-    pullPolicy: IfNotPresent
-
-  ## Configure extra options for the server containers' liveness and readiness probes
-  ## ref: https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-probes/#configure-probes
-  ##  server.livenessProbe.enabled Enable livenessProbe on the server
-  ##  server.livenessProbe.initialDelaySeconds Initial delay seconds for livenessProbe
-  ##  server.livenessProbe.periodSeconds Period seconds for livenessProbe
-  ##  server.livenessProbe.timeoutSeconds Timeout seconds for livenessProbe
-  ##  server.livenessProbe.failureThreshold Failure threshold for livenessProbe
-  ##  server.livenessProbe.successThreshold Success threshold for livenessProbe
-  ##
-  livenessProbe:
-    enabled: true
-    initialDelaySeconds: 30
-    periodSeconds: 10
-    timeoutSeconds: 1
-    failureThreshold: 3
-    successThreshold: 1
-
-  ##  server.readinessProbe.enabled Enable readinessProbe on the server
-  ##  server.readinessProbe.initialDelaySeconds Initial delay seconds for readinessProbe
-  ##  server.readinessProbe.periodSeconds Period seconds for readinessProbe
-  ##  server.readinessProbe.timeoutSeconds Timeout seconds for readinessProbe
-  ##  server.readinessProbe.failureThreshold Failure threshold for readinessProbe
-  ##  server.readinessProbe.successThreshold Success threshold for readinessProbe
-  ##
-  readinessProbe:
-    enabled: true
-    initialDelaySeconds: 10
-    periodSeconds: 10
-    timeoutSeconds: 1
-    failureThreshold: 3
-    successThreshold: 1
-
-  ## connector-builder-server resource requests and limits
-  ## ref: http://kubernetes.io/docs/user-guide/compute-resources/
-  ## We usually recommend not to specify default resources and to leave this as a conscious
-  ## choice for the user. This also increases chances charts run on environments with little
-  ## resources, such as Minikube. If you do want to specify resources, uncomment the following
-  ## lines, adjust them as necessary, and remove the curly braces after 'resources:'.
-  ##  connector-builder-server.resources.limits [object] The resources limits for the connector-builder-server container
-  ##  connector-builder-server.resources.requests [object] The requested resources for the connector-builder-server container
-  resources:
-    ## Example:
-    ## limits:
-    ##    cpu: 200m
-    ##    memory: 1Gi
-    limits: {}
-    ## Examples:
-    ## requests:
-    ##    memory: 256Mi
-    ##    cpu: 250m
-    requests: {}
-
-
-  ##  connector-builder-server.log.level The log level to log at.
-  log:
-    level: "INFO"
-
-  env_vars: {}
-  service:
-    port: 80
 
 keycloak:
   enabled: false

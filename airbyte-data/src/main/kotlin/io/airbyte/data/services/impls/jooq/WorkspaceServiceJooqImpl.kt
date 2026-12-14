@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
+import com.fasterxml.jackson.databind.node.ObjectNode
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.resources.Resources
 import io.airbyte.commons.yaml.Yamls
@@ -14,8 +15,11 @@ import io.airbyte.config.SourceConnection
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
-import io.airbyte.config.secrets.persistence.RuntimeSecretPersistence
+import io.airbyte.config.secrets.persistence.RuntimeSecretPersistenceFactory
+import io.airbyte.config.secrets.persistence.SecretPersistence
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.repositories.WebhookConfigNotFoundException
+import io.airbyte.data.repositories.WorkspaceWebhookConfigRepository
 import io.airbyte.data.services.SecretPersistenceConfigService
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.data.services.shared.ResourcesQueryPaginated
@@ -32,7 +36,8 @@ import io.airbyte.featureflag.Organization
 import io.airbyte.featureflag.UseRuntimeSecretPersistence
 import io.airbyte.metrics.MetricClient
 import io.airbyte.validation.json.JsonValidationException
-import io.github.oshai.kotlinlogging.KotlinLogging
+import io.micronaut.transaction.TransactionOperations
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.jooq.Condition
@@ -46,17 +51,16 @@ import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
 import org.jooq.impl.SQLDataType
 import java.io.IOException
+import java.sql.Connection
 import java.time.OffsetDateTime
 import java.util.Optional
 import java.util.UUID
 import java.util.stream.Collectors
 import java.util.stream.Stream
 
-private val log = KotlinLogging.logger {}
-
 @Singleton
 class WorkspaceServiceJooqImpl
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     @Named("configDatabase") database: Database?,
     private val featureFlagClient: FeatureFlagClient,
@@ -64,9 +68,10 @@ class WorkspaceServiceJooqImpl
     private val secretsRepositoryWriter: SecretsRepositoryWriter,
     private val secretPersistenceConfigService: SecretPersistenceConfigService,
     private val metricClient: MetricClient,
+    @Named("config") private val transactions: TransactionOperations<Connection>,
   ) : WorkspaceService {
     private val database = ExceptionWrappingDatabase(database)
-    private val connectionService = ConnectionServiceJooqImpl(database)
+    private val connectionService = ConnectionServiceJooqImpl(database, transactions)
 
     /**
      * Get workspace.
@@ -78,12 +83,12 @@ class WorkspaceServiceJooqImpl
      * @throws IOException - you never know when you IO
      * @throws ConfigNotFoundException - throws if no source with that id can be found.
      */
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+    @WithSpan
     override fun getStandardWorkspaceNoSecrets(
       workspaceId: UUID,
       includeTombstone: Boolean,
     ): StandardWorkspace =
-      listWorkspaceQuery(Optional.of(java.util.List.of(workspaceId)), includeTombstone)
+      listWorkspaceQuery(Optional.of(listOf(workspaceId)), includeTombstone)
         .findFirst()
         .orElseThrow {
           ConfigNotFoundException(
@@ -100,7 +105,6 @@ class WorkspaceServiceJooqImpl
      * @return workspace, if present.
      * @throws IOException - you never know when you IO
      */
-    @Throws(IOException::class)
     override fun getWorkspaceBySlugOptional(
       slug: String,
       includeTombstone: Boolean,
@@ -137,7 +141,6 @@ class WorkspaceServiceJooqImpl
      * @throws IOException - you never know when you IO
      * @throws ConfigNotFoundException - throws if no source with that id can be found.
      */
-    @Throws(IOException::class, ConfigNotFoundException::class)
     override fun getWorkspaceBySlug(
       slug: String,
       includeTombstone: Boolean,
@@ -157,11 +160,9 @@ class WorkspaceServiceJooqImpl
      * @return workspaces
      * @throws IOException - you never know when you IO
      */
-    @Throws(IOException::class)
     override fun listStandardWorkspaces(includeTombstone: Boolean): List<StandardWorkspace> =
       listWorkspaceQuery(Optional.empty(), includeTombstone).toList()
 
-    @Throws(IOException::class)
     override fun listWorkspaceQuery(
       workspaceIds: Optional<List<UUID>>,
       includeTombstone: Boolean,
@@ -197,7 +198,6 @@ class WorkspaceServiceJooqImpl
      * @return A List of StandardWorkspace objects
      * @throws IOException you never know when you IO
      */
-    @Throws(IOException::class)
     override fun listStandardWorkspacesPaginated(resourcesQueryPaginated: ResourcesQueryPaginated): List<StandardWorkspace> =
       database
         .query { ctx: DSLContext ->
@@ -227,7 +227,6 @@ class WorkspaceServiceJooqImpl
      * @param isTombstone include tombstoned workspaces
      * @return workspace to which the connection belongs
      */
-    @Throws(ConfigNotFoundException::class)
     override fun getStandardWorkspaceFromConnection(
       connectionId: UUID,
       isTombstone: Boolean,
@@ -253,120 +252,162 @@ class WorkspaceServiceJooqImpl
      * @throws JsonValidationException - throws is the workspace is invalid
      * @throws IOException - you never know when you IO
      */
-    @Throws(JsonValidationException::class, IOException::class)
     override fun writeStandardWorkspaceNoSecrets(workspace: StandardWorkspace) {
-      database.transaction<Any?> { ctx: DSLContext ->
-        val timestamp = OffsetDateTime.now()
-        val isExistingConfig =
-          ctx.fetchExists(
-            DSL
-              .select()
-              .from(Tables.WORKSPACE)
-              .where(Tables.WORKSPACE.ID.eq(workspace.workspaceId)),
-          )
+      writeStandardWorkspaceNoSecrets(workspace, workspace.organizationId)
+    }
 
-        if (isExistingConfig) {
-          ctx
-            .update(Tables.WORKSPACE)
-            .set(Tables.WORKSPACE.ID, workspace.workspaceId)
-            .set(Tables.WORKSPACE.CUSTOMER_ID, workspace.customerId)
-            .set(Tables.WORKSPACE.NAME, workspace.name)
-            .set(Tables.WORKSPACE.SLUG, workspace.slug)
-            .set(Tables.WORKSPACE.EMAIL, workspace.email)
-            .set(
-              Tables.WORKSPACE.INITIAL_SETUP_COMPLETE,
-              workspace.initialSetupComplete,
-            ).set(
-              Tables.WORKSPACE.ANONYMOUS_DATA_COLLECTION,
-              workspace.anonymousDataCollection,
-            ).set(Tables.WORKSPACE.SEND_NEWSLETTER, workspace.news)
-            .set(
-              Tables.WORKSPACE.SEND_SECURITY_UPDATES,
-              workspace.securityUpdates,
-            ).set(
-              Tables.WORKSPACE.DISPLAY_SETUP_WIZARD,
-              workspace.displaySetupWizard,
-            ).set(
-              Tables.WORKSPACE.TOMBSTONE,
-              workspace.tombstone != null && workspace.tombstone,
-            ).set(
-              Tables.WORKSPACE.NOTIFICATIONS,
-              JSONB.valueOf(
-                Jsons.serialize(workspace.notifications),
-              ),
-            ).set(
-              Tables.WORKSPACE.NOTIFICATION_SETTINGS,
-              JSONB.valueOf(Jsons.serialize(workspace.notificationSettings)),
-            ).set(
-              Tables.WORKSPACE.FIRST_SYNC_COMPLETE,
-              workspace.firstCompletedSync,
-            ).set(Tables.WORKSPACE.FEEDBACK_COMPLETE, workspace.feedbackDone)
-            .set(
-              Tables.WORKSPACE.DATAPLANE_GROUP_ID,
-              workspace.dataplaneGroupId,
-            ).set(Tables.WORKSPACE.UPDATED_AT, timestamp)
-            .set(
-              Tables.WORKSPACE.WEBHOOK_OPERATION_CONFIGS,
-              if (workspace.webhookOperationConfigs == null) {
-                null
-              } else {
-                JSONB.valueOf(Jsons.serialize(workspace.webhookOperationConfigs))
-              },
-            ).set(Tables.WORKSPACE.ORGANIZATION_ID, workspace.organizationId)
+    override fun writeStandardWorkspaceNoSecrets(
+      workspace: StandardWorkspace,
+      currentOrganizationId: UUID,
+    ) {
+      transactions.executeWrite { status ->
+        writeStandardWorkspaceNoSecrets(DSL.using(status.connection, org.jooq.SQLDialect.POSTGRES), workspace, currentOrganizationId)
+      }
+    }
+
+    override fun writeStandardWorkspaceNoSecrets(
+      ctx: DSLContext,
+      workspace: StandardWorkspace,
+    ) {
+      writeStandardWorkspaceNoSecrets(ctx, workspace, workspace.organizationId)
+    }
+
+    override fun writeWorkspacePreservingWebhookConfigs(
+      workspace: StandardWorkspace,
+      currentOrganizationId: UUID,
+    ) {
+      transactions.executeWrite { status ->
+        writeStandardWorkspaceNoSecrets(
+          DSL.using(status.connection, org.jooq.SQLDialect.POSTGRES),
+          workspace,
+          currentOrganizationId,
+          preserveWebhookConfigs = true,
+        )
+      }
+    }
+
+    private fun writeStandardWorkspaceNoSecrets(
+      ctx: DSLContext,
+      workspace: StandardWorkspace,
+      currentOrganizationId: UUID,
+      preserveWebhookConfigs: Boolean = false,
+    ) {
+      val timestamp = OffsetDateTime.now()
+      val isExistingConfig =
+        ctx.fetchExists(
+          DSL
+            .select()
+            .from(Tables.WORKSPACE)
             .where(Tables.WORKSPACE.ID.eq(workspace.workspaceId))
-            .execute()
-        } else {
-          ctx
-            .insertInto(Tables.WORKSPACE)
-            .set(Tables.WORKSPACE.ID, workspace.workspaceId)
-            .set(Tables.WORKSPACE.CUSTOMER_ID, workspace.customerId)
-            .set(Tables.WORKSPACE.NAME, workspace.name)
-            .set(Tables.WORKSPACE.SLUG, workspace.slug)
-            .set(Tables.WORKSPACE.EMAIL, workspace.email)
-            .set(
-              Tables.WORKSPACE.INITIAL_SETUP_COMPLETE,
-              workspace.initialSetupComplete,
-            ).set(
-              Tables.WORKSPACE.ANONYMOUS_DATA_COLLECTION,
-              workspace.anonymousDataCollection,
-            ).set(Tables.WORKSPACE.SEND_NEWSLETTER, workspace.news)
-            .set(
-              Tables.WORKSPACE.SEND_SECURITY_UPDATES,
-              workspace.securityUpdates,
-            ).set(
-              Tables.WORKSPACE.DISPLAY_SETUP_WIZARD,
-              workspace.displaySetupWizard,
-            ).set(
-              Tables.WORKSPACE.TOMBSTONE,
-              workspace.tombstone != null && workspace.tombstone,
-            ).set(
-              Tables.WORKSPACE.NOTIFICATIONS,
-              JSONB.valueOf(
-                Jsons.serialize(workspace.notifications),
-              ),
-            ).set(
-              Tables.WORKSPACE.NOTIFICATION_SETTINGS,
-              JSONB.valueOf(Jsons.serialize(workspace.notificationSettings)),
-            ).set(
-              Tables.WORKSPACE.FIRST_SYNC_COMPLETE,
-              workspace.firstCompletedSync,
-            ).set(Tables.WORKSPACE.FEEDBACK_COMPLETE, workspace.feedbackDone)
-            .set(Tables.WORKSPACE.CREATED_AT, timestamp)
-            .set(Tables.WORKSPACE.UPDATED_AT, timestamp)
-            .set(
-              Tables.WORKSPACE.DATAPLANE_GROUP_ID,
-              workspace.dataplaneGroupId,
-            ).set(Tables.WORKSPACE.ORGANIZATION_ID, workspace.organizationId)
-            .set(
-              Tables.WORKSPACE.WEBHOOK_OPERATION_CONFIGS,
-              if (workspace.webhookOperationConfigs == null) {
-                null
-              } else {
-                JSONB.valueOf(Jsons.serialize(workspace.webhookOperationConfigs))
-              },
-            ).execute()
+            .and(Tables.WORKSPACE.ORGANIZATION_ID.eq(currentOrganizationId)),
+        )
+
+      if (isExistingConfig) {
+        val currentWorkspace = StandardWorkspace().withWorkspaceId(workspace.workspaceId).withOrganizationId(currentOrganizationId)
+        val previousConfigs = WorkspaceWebhookConfigRepository.getForUpdate(ctx, currentWorkspace)
+        if (!preserveWebhookConfigs) {
+          WorkspaceWebhookConfigRepository.validateRemoval(ctx, workspace, previousConfigs)
         }
-        null
+        ctx
+          .update(Tables.WORKSPACE)
+          .set(Tables.WORKSPACE.ID, workspace.workspaceId)
+          .set(Tables.WORKSPACE.CUSTOMER_ID, workspace.customerId)
+          .set(Tables.WORKSPACE.NAME, workspace.name)
+          .set(Tables.WORKSPACE.SLUG, workspace.slug)
+          .set(Tables.WORKSPACE.EMAIL, workspace.email)
+          .set(
+            Tables.WORKSPACE.INITIAL_SETUP_COMPLETE,
+            workspace.initialSetupComplete,
+          ).set(
+            Tables.WORKSPACE.ANONYMOUS_DATA_COLLECTION,
+            workspace.anonymousDataCollection,
+          ).set(Tables.WORKSPACE.SEND_NEWSLETTER, workspace.news)
+          .set(
+            Tables.WORKSPACE.SEND_SECURITY_UPDATES,
+            workspace.securityUpdates,
+          ).set(
+            Tables.WORKSPACE.DISPLAY_SETUP_WIZARD,
+            workspace.displaySetupWizard,
+          ).set(
+            Tables.WORKSPACE.TOMBSTONE,
+            workspace.tombstone != null && workspace.tombstone,
+          ).set(
+            Tables.WORKSPACE.NOTIFICATIONS,
+            JSONB.valueOf(
+              Jsons.serialize(workspace.notifications),
+            ),
+          ).set(
+            Tables.WORKSPACE.NOTIFICATION_SETTINGS,
+            JSONB.valueOf(Jsons.serialize(workspace.notificationSettings)),
+          ).set(
+            Tables.WORKSPACE.FIRST_SYNC_COMPLETE,
+            workspace.firstCompletedSync,
+          ).set(Tables.WORKSPACE.FEEDBACK_COMPLETE, workspace.feedbackDone)
+          .set(
+            Tables.WORKSPACE.DATAPLANE_GROUP_ID,
+            workspace.dataplaneGroupId,
+          ).set(Tables.WORKSPACE.UPDATED_AT, timestamp)
+          .set(
+            Tables.WORKSPACE.WEBHOOK_OPERATION_CONFIGS,
+            if (preserveWebhookConfigs) {
+              Tables.WORKSPACE.WEBHOOK_OPERATION_CONFIGS
+            } else {
+              DSL.value(workspace.webhookOperationConfigs?.let { JSONB.valueOf(Jsons.serialize(it)) }, Tables.WORKSPACE.WEBHOOK_OPERATION_CONFIGS)
+            },
+          ).set(Tables.WORKSPACE.ORGANIZATION_ID, workspace.organizationId)
+          .where(Tables.WORKSPACE.ID.eq(workspace.workspaceId))
+          .and(Tables.WORKSPACE.ORGANIZATION_ID.eq(currentOrganizationId))
+          .execute()
+      } else {
+        ctx
+          .insertInto(Tables.WORKSPACE)
+          .set(Tables.WORKSPACE.ID, workspace.workspaceId)
+          .set(Tables.WORKSPACE.CUSTOMER_ID, workspace.customerId)
+          .set(Tables.WORKSPACE.NAME, workspace.name)
+          .set(Tables.WORKSPACE.SLUG, workspace.slug)
+          .set(Tables.WORKSPACE.EMAIL, workspace.email)
+          .set(
+            Tables.WORKSPACE.INITIAL_SETUP_COMPLETE,
+            workspace.initialSetupComplete,
+          ).set(
+            Tables.WORKSPACE.ANONYMOUS_DATA_COLLECTION,
+            workspace.anonymousDataCollection,
+          ).set(Tables.WORKSPACE.SEND_NEWSLETTER, workspace.news)
+          .set(
+            Tables.WORKSPACE.SEND_SECURITY_UPDATES,
+            workspace.securityUpdates,
+          ).set(
+            Tables.WORKSPACE.DISPLAY_SETUP_WIZARD,
+            workspace.displaySetupWizard,
+          ).set(
+            Tables.WORKSPACE.TOMBSTONE,
+            workspace.tombstone != null && workspace.tombstone,
+          ).set(
+            Tables.WORKSPACE.NOTIFICATIONS,
+            JSONB.valueOf(
+              Jsons.serialize(workspace.notifications),
+            ),
+          ).set(
+            Tables.WORKSPACE.NOTIFICATION_SETTINGS,
+            JSONB.valueOf(Jsons.serialize(workspace.notificationSettings)),
+          ).set(
+            Tables.WORKSPACE.FIRST_SYNC_COMPLETE,
+            workspace.firstCompletedSync,
+          ).set(Tables.WORKSPACE.FEEDBACK_COMPLETE, workspace.feedbackDone)
+          .set(Tables.WORKSPACE.CREATED_AT, timestamp)
+          .set(Tables.WORKSPACE.UPDATED_AT, timestamp)
+          .set(
+            Tables.WORKSPACE.DATAPLANE_GROUP_ID,
+            workspace.dataplaneGroupId,
+          ).set(Tables.WORKSPACE.ORGANIZATION_ID, workspace.organizationId)
+          .set(
+            Tables.WORKSPACE.WEBHOOK_OPERATION_CONFIGS,
+            if (workspace.webhookOperationConfigs == null) {
+              null
+            } else {
+              JSONB.valueOf(Jsons.serialize(workspace.webhookOperationConfigs))
+            },
+          ).execute()
       }
     }
 
@@ -376,7 +417,6 @@ class WorkspaceServiceJooqImpl
      * @param workspaceId workspace id.
      * @throws IOException - you never know when you IO
      */
-    @Throws(IOException::class, ConfigNotFoundException::class)
     override fun setFeedback(workspaceId: UUID) {
       try {
         database.query { ctx: DSLContext ->
@@ -399,7 +439,6 @@ class WorkspaceServiceJooqImpl
      * @return true, if the workspace has access. otherwise, false.
      * @throws IOException - you never know when you IO
      */
-    @Throws(IOException::class)
     override fun workspaceCanUseDefinition(
       actorDefinitionId: UUID,
       workspaceId: UUID,
@@ -413,7 +452,6 @@ class WorkspaceServiceJooqImpl
      * @return true, if the workspace has access. otherwise, false.
      * @throws IOException - you never know when you IO
      */
-    @Throws(IOException::class)
     override fun workspaceCanUseCustomDefinition(
       actorDefinitionId: UUID,
       workspaceId: UUID,
@@ -436,7 +474,6 @@ class WorkspaceServiceJooqImpl
      * @return list of workspace IDs
      * @throws IOException - failed to query data
      */
-    @Throws(IOException::class)
     override fun listActiveWorkspacesByMostRecentlyRunningJobs(timeWindowInHours: Int): List<UUID> {
       val records =
         database.query { ctx: DSLContext ->
@@ -469,7 +506,6 @@ class WorkspaceServiceJooqImpl
      * @return number of connections in workspace
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun countConnectionsForWorkspace(workspaceId: UUID): Int =
       database
         .query { ctx: DSLContext ->
@@ -491,7 +527,6 @@ class WorkspaceServiceJooqImpl
      * @return number of sources in workspace
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun countSourcesForWorkspace(workspaceId: UUID): Int =
       database
         .query { ctx: DSLContext ->
@@ -511,7 +546,6 @@ class WorkspaceServiceJooqImpl
      * @return number of destinations in workspace
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun countDestinationsForWorkspace(workspaceId: UUID): Int =
       database
         .query { ctx: DSLContext ->
@@ -538,7 +572,6 @@ class WorkspaceServiceJooqImpl
      * @param workspaceId ID of the workspace to check connectors for
      * @return boolean indicating if an alpha or beta connector exists within the workspace
      */
-    @Throws(IOException::class)
     override fun getWorkspaceHasAlphaOrBetaConnector(workspaceId: UUID): Boolean {
       val releaseStageAlphaOrBeta =
         Tables.ACTOR_DEFINITION_VERSION.RELEASE_STAGE
@@ -570,7 +603,6 @@ class WorkspaceServiceJooqImpl
      * @return list of connection IDs
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class)
     override fun listWorkspaceActiveSyncIds(standardSyncQuery: StandardSyncQuery): List<UUID> =
       database
         .query { ctx: DSLContext ->
@@ -607,7 +639,6 @@ class WorkspaceServiceJooqImpl
      * @return workspaces
      * @throws IOException - you never know when you IO
      */
-    @Throws(IOException::class)
     override fun listStandardWorkspacesWithIds(
       workspaceIds: List<UUID>,
       includeTombstone: Boolean,
@@ -623,12 +654,7 @@ class WorkspaceServiceJooqImpl
      * @throws IOException - you never know when you IO
      * @throws ConfigNotFoundException - throws if no source with that id can be found.
      */
-    @VisibleForTesting
-    @Throws(
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      IOException::class,
-    )
+    @InternalForTesting
     fun getSourceConnection(sourceId: UUID): SourceConnection =
       listSourceQuery(Optional.of(sourceId))
         .findFirst()
@@ -648,7 +674,6 @@ class WorkspaceServiceJooqImpl
      * @return true, if the workspace or organization has access. otherwise, false.
      * @throws IOException - you never know when you IO
      */
-    @Throws(IOException::class)
     private fun scopeCanUseDefinition(
       actorDefinitionId: UUID,
       scopeId: UUID,
@@ -667,7 +692,6 @@ class WorkspaceServiceJooqImpl
       return records.isNotEmpty
     }
 
-    @Throws(IOException::class)
     private fun listSourceQuery(configId: Optional<UUID>): Stream<SourceConnection> {
       val result =
         database.query { ctx: DSLContext ->
@@ -687,7 +711,6 @@ class WorkspaceServiceJooqImpl
       return result.map { record: Record -> DbConverter.buildSourceConnection(record) }.stream()
     }
 
-    @Throws(IOException::class)
     private fun actorDefinitionsJoinedWithGrants(
       scopeId: UUID,
       scopeType: ScopeType,
@@ -727,7 +750,6 @@ class WorkspaceServiceJooqImpl
       }
     }
 
-    @Throws(IOException::class)
     override fun getOrganizationIdFromWorkspaceId(scopeId: UUID?): Optional<UUID> {
       if (scopeId == null) {
         return Optional.empty()
@@ -753,7 +775,6 @@ class WorkspaceServiceJooqImpl
      * @throws ConfigNotFoundException if the config does not exist
      * @throws IOException if there is an issue while interacting with the secrets store or db.
      */
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     override fun getWorkspaceWithSecrets(
       workspaceId: UUID,
       includeTombstone: Boolean,
@@ -767,7 +788,7 @@ class WorkspaceServiceJooqImpl
         webhookConfigs =
           secretsRepositoryReader.hydrateConfigFromRuntimeSecretPersistence(
             workspace.webhookOperationConfigs,
-            RuntimeSecretPersistence(secretPersistenceConfig, metricClient),
+            RuntimeSecretPersistenceFactory(metricClient).create(secretPersistenceConfig),
           )
       } else {
         webhookConfigs = secretsRepositoryReader.hydrateConfigFromDefaultSecretPersistence(workspace.webhookOperationConfigs)
@@ -776,42 +797,90 @@ class WorkspaceServiceJooqImpl
       return workspace
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     override fun writeWorkspaceWithSecrets(workspace: StandardWorkspace) {
+      writeWorkspaceWithSecrets(workspace, emptySet())
+    }
+
+    override fun writeWorkspaceWithSecrets(
+      workspace: StandardWorkspace,
+      expectedWebhookConfigIds: Set<UUID>,
+    ) {
+      transactions.executeWrite { status ->
+        writeWorkspaceWithSecrets(DSL.using(status.connection, org.jooq.SQLDialect.POSTGRES), workspace, expectedWebhookConfigIds)
+      }
+    }
+
+    override fun writeWorkspaceWithSecrets(
+      ctx: DSLContext,
+      workspace: StandardWorkspace,
+    ) {
+      writeWorkspaceWithSecrets(ctx, workspace, emptySet())
+    }
+
+    private fun writeWorkspaceWithSecrets(
+      ctx: DSLContext,
+      workspace: StandardWorkspace,
+      expectedWebhookConfigIds: Set<UUID>,
+    ) {
+      val previousWebhookConfigs =
+        if (
+          ctx.fetchExists(
+            Tables.WORKSPACE,
+            Tables.WORKSPACE.ID
+              .eq(workspace.workspaceId)
+              .and(Tables.WORKSPACE.ORGANIZATION_ID.eq(workspace.organizationId)),
+          )
+        ) {
+          val previousConfigs = WorkspaceWebhookConfigRepository.getForUpdate(ctx, workspace)
+          WorkspaceWebhookConfigRepository.validateRemoval(ctx, workspace, previousConfigs)
+          Optional.of(previousConfigs)
+        } else {
+          Optional.empty()
+        }
+      val currentIds =
+        previousWebhookConfigs
+          .orElse(
+            Jsons.emptyObject(),
+          ).path("webhookConfigs")
+          .map { UUID.fromString(it.path("id").asText()) }
+          .toSet()
+      if (!currentIds.containsAll(expectedWebhookConfigIds)) throw WebhookConfigNotFoundException()
+
+      writeStandardWorkspaceNoSecrets(ctx, workspaceWithSecretCoordinates(workspace, previousWebhookConfigs))
+    }
+
+    private fun workspaceWithSecretCoordinates(
+      workspace: StandardWorkspace,
+      previousWebhookConfigs: Optional<JsonNode>,
+    ): StandardWorkspace {
       // Get the schema for the webhook config, so we can split out any secret fields.
       val webhookConfigSchema = Yamls.deserialize(Resources.read("types/WebhookOperationConfigs.yaml"))
-      // Check if there's an existing config, so we can re-use the secret coordinates.
-      val previousWorkspace = getWorkspaceIfExists(workspace.workspaceId)
-      var previousWebhookConfigs: Optional<JsonNode> = Optional.empty()
-
-      if (previousWorkspace.isPresent && previousWorkspace.get().webhookOperationConfigs != null) {
-        previousWebhookConfigs = Optional.of(previousWorkspace.get().webhookOperationConfigs)
-      }
-
       val partialWorkspace = Jsons.clone(workspace)
 
-      if (workspace.webhookOperationConfigs != null) {
+      if (partialWorkspace.webhookOperationConfigs != null) {
+        val configs = partialWorkspace.webhookOperationConfigs
+        resolveWebhookTokenReferences(configs, previousWebhookConfigs.orElse(Jsons.emptyObject()))
         val organizationId = workspace.organizationId
-        var secretPersistence: RuntimeSecretPersistence? = null
+        var secretPersistence: SecretPersistence? = null
 
         if (organizationId != null && featureFlagClient.boolVariation(UseRuntimeSecretPersistence, Organization(organizationId))) {
           val secretPersistenceConfig =
             secretPersistenceConfigService.get(io.airbyte.config.ScopeType.ORGANIZATION, organizationId)
-          secretPersistence = RuntimeSecretPersistence(secretPersistenceConfig, metricClient)
+          secretPersistence = RuntimeSecretPersistenceFactory(metricClient).create(secretPersistenceConfig)
         }
         val partialConfig =
           if (previousWebhookConfigs.isPresent) {
             secretsRepositoryWriter.updateFromConfigLegacy(
               workspace.workspaceId,
               previousWebhookConfigs.get(),
-              workspace.webhookOperationConfigs,
+              configs,
               webhookConfigSchema,
               secretPersistence,
             )
           } else {
             secretsRepositoryWriter.createFromConfigLegacy(
               workspace.workspaceId,
-              workspace.webhookOperationConfigs,
+              configs,
               webhookConfigSchema,
               secretPersistence,
             )
@@ -819,21 +888,22 @@ class WorkspaceServiceJooqImpl
         partialWorkspace.withWebhookOperationConfigs(partialConfig)
       }
 
-      writeStandardWorkspaceNoSecrets(partialWorkspace)
+      return partialWorkspace
     }
 
-    private fun getWorkspaceIfExists(workspaceId: UUID): Optional<StandardWorkspace> {
-      try {
-        return Optional.of(getStandardWorkspaceNoSecrets(workspaceId, false))
-      } catch (e: ConfigNotFoundException) {
-        log.warn("Unable to find workspace with ID {}", workspaceId)
-        return Optional.empty()
-      } catch (e: JsonValidationException) {
-        log.warn("Unable to find workspace with ID {}", workspaceId)
-        return Optional.empty()
-      } catch (e: IOException) {
-        log.warn("Unable to find workspace with ID {}", workspaceId)
-        return Optional.empty()
+    private fun resolveWebhookTokenReferences(
+      configs: JsonNode,
+      currentConfigs: JsonNode,
+    ) {
+      val currentConfigsById = currentConfigs.path("webhookConfigs").associateBy { it.path("id").asText() }
+      for (config in configs.path("webhookConfigs")) {
+        if (!config.path("authToken").isObject) continue
+
+        // Omitted tokens were copied before the transaction; use the locked configuration's reference.
+        val currentToken =
+          currentConfigsById[config.path("id").asText()]?.get("authToken")
+            ?: throw WebhookConfigNotFoundException()
+        (config as ObjectNode).set<JsonNode>("authToken", currentToken)
       }
     }
   }

@@ -16,13 +16,12 @@ var apps = []struct {
 	kind string
 }{
 	{name: "bootloader", kind: "Pod"},
-	{name: "connector-builder-server", kind: "Deployment"},
+	{name: "manifest-server", kind: "Deployment"},
 	{name: "connector-rollout-worker", kind: "Deployment"},
 	{name: "cron", kind: "Deployment"},
 	{name: "featureflag-server", kind: "Deployment"},
 	{name: "featureflag-server", kind: "Deployment"},
 	{name: "keycloak", kind: "StatefulSet"},
-	{name: "keycloak-setup", kind: "Job"},
 	{name: "metrics", kind: "Deployment"},
 	{name: "server", kind: "Deployment"},
 	{name: "temporal", kind: "Deployment"},

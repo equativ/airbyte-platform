@@ -1,7 +1,7 @@
 global:
   # -- Service Account name override
   serviceAccountName: &service-account-name airbyte-admin
-  # -- Edition; "community" or "enterprise"
+  # -- Edition; "community" or "cloud"
   edition: community
 
   secretName: ""
@@ -22,14 +22,20 @@ global:
     dataPlane:
       controlPlaneAuthEndpoint: ""
 
-  enterprise:
-    # -- Secret name where an Airbyte license key is stored
-    secretName: ""
-    # -- The key within `licenseKeySecretName` where the Airbyte license key is stored
-    licenseKeySecretKey: ""
-
   # -- The URL where Airbyte will be reached; This should match your Ingress host
   airbyteUrl: ""
+
+  # -- Optional URL for the Airbyte Agents web app (e.g. https://app.airbyte.ai). Used to build
+  # accept-invite links for organizations flagged isAgentic. Falls back to airbyteUrl when empty.
+  airbyteAgentsUrl: ""
+
+  # -- Valid redirect URIs for the Airbyte Agents web app Keycloak client in newly created SSO realms.
+  # Set per deployment in deploy/envs/*/values.yaml.
+  airbyteAgentsValidRedirectUris: []
+
+  # -- Web origins for the Airbyte Agents web app Keycloak client in newly created SSO realms.
+  # Set per deployment in deploy/envs/*/values.yaml.
+  airbyteAgentsWebOrigins: []
 
   # Docker image config that will apply to all images.
   image:
@@ -45,7 +51,7 @@ global:
   # -- Auth configuration
   auth:
     # -- Whether auth is enabled
-    enabled: false
+    enabled: true
 
     # -- Admin user configuration
     instanceAdmin:
@@ -58,7 +64,7 @@ global:
       # -- The key within `passwordSecretName` where the initial user's password is stored
       passwordSecretKey: ""
 
-    # -- SSO Identify Provider configuration; (requires Enterprise)
+    # -- SSO Identify Provider configuration
     identityProvider:
       # -- Secret name where the OIDC configuration is stored
       secretName: ""
@@ -71,6 +77,8 @@ global:
       #  domain: ""
       #  # -- OIDC application name
       #  appName: ""
+      #  # -- OIDC application display name
+      #  displayName: ""
       #  # -- The key within `clientIdSecretName` where the OIDC client id is stored
       #  clientIdSecretKey: ""
       #  # -- The key within `clientSecretSecretName` where the OIDC client secret is stored
@@ -81,6 +89,7 @@ global:
       #  clientId: ""
       #  audience: ""
       #  issuer: ""
+      #  extraScopes: ""
       #  endpoints:
       #    authorizationServerEndpoint: ""
       #    jwksEndpoint: ""
@@ -102,7 +111,9 @@ global:
       jwtSignatureSecretKey: ""
 
     dataPlane:
+      # -- Secret key for the data-plane client ID; overridden by workloadLauncher.dataPlane.clientIdSecretKey when set
       clientIdSecretKey: ""
+      # -- Secret key for the data-plane client secret; overridden by workloadLauncher.dataPlane.clientSecretSecretKey when set
       clientSecretSecretKey: ""
 
   api: {}
@@ -111,7 +122,7 @@ global:
     assumeRole:
       accessKeyId: ""
       accessKeyIdSecretKey: ""
-      secretAcessKey: ""
+      secretAccessKey: ""
       secretAccessKeySecretKey: ""
 
   # -- Environment variables
@@ -127,6 +138,8 @@ global:
 
   # -- Database configuration
   database:
+    # -- Whether Airbyte uses its own internal Postgres database or an external one.
+    # External databases require Postgres 13 or later. Airbyte tests through Postgres 17.
     type: internal # "external"
 
     # -- Secret name where database credentials are stored
@@ -150,6 +163,16 @@ global:
     password: ""
     # -- The key within `secretName` where the password is stored
     #passwordSecretKey: "" # e.g."database-password"
+
+    # -- Replica database configuration (optional)
+    # If not configured, falls back to primary database values
+    replica: {}
+    #  url: "" # e.g. "jdbc:postgresql://replica-host:5432/db-airbyte"
+    #  user: ""
+    #  password: ""
+
+  dataplaneGroups:
+    defaultDataplaneGroupName: AUTO
 
   migrations:
     runAtStartup: true
@@ -213,6 +236,7 @@ global:
 
     #googleSecretManager:
     #  projectId: <project-id>
+    #  region: "" ## e.g. us-central1
     #  credentialsSecretKey: gcp.json
 
     #azureKeyVault:
@@ -254,6 +278,8 @@ global:
 
     containerOrchestrator:
       secretName: ""
+      secretMountPath: ""
+
       dataPlane:
         secretName: ""
         secretMountPath: ""
@@ -336,6 +362,9 @@ global:
   # resources, such as Minikube.
   jobs:
     resources:
+      # Deprecated: set global.workloads.resources.mainContainer.{cpu,memory}.{request,limit} instead.
+      # Fallback applies per key to main-container resources only; replication is not consumed (#72833).
+      # Empty new values do not suppress legacy values; remove legacy values to stop the fallback.
       ## Example:
       ## requests:
       ##    memory: 256Mi
@@ -434,41 +463,21 @@ global:
         longPollTimeout: 140s
         queryTimeout: 20s
 
+  stigg:
+    secretName: ""
+    apiKeySecretKey: ""
+
+  debug:
+    enabled: false
+
   datadog:
     enabled: false
+    debug: false
     env: dev
     traceAgentPort: 8126
 
     statsd:
       port: 8125
-
-    integrations:
-      dbm:
-        enabled: false
-        propagationMode: full
-
-      grpc:
-        enabled: false
-        clientEnabled: false
-        serverEnabled: false
-
-      googleHttpClient:
-        enabled: false
-
-      httpUrlConnection:
-        enabled: false
-
-      kotlinCoroutineExperimental:
-        enabled: false
-
-      urlConnection:
-        enabled: false
-
-      netty:
-        enabled: false
-
-      netty41:
-        enabled: false
 
   customerio:
     secretName: ""
@@ -496,6 +505,8 @@ global:
 nameOverride: ""
 # -- String to fully override airbyte.fullname template with a string
 fullnameOverride: ""
+# -- Namespace to use for namespaced resources and service discovery.
+namespaceOverride: ""
 
 # Pods Service Account, see https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/
 serviceAccount:
@@ -509,6 +520,33 @@ serviceAccount:
 # -- Sets the AIRBYTE_VERSION environment variable. Defaults to Chart.AppVersion.
 ## If changing the image tags below, you should probably also update this.
 version: ""
+
+## @section Ingress Parameters
+
+# Configure the main ingress resource that allows you to access Airbyte installation.
+# This ingress can route to multiple services including airbyte-server
+ingress:
+  # -- Set to true to enable ingress record generation
+  enabled: false
+  # -- Specifies ingressClassName for clusters >= 1.18+
+  className: ""
+  # -- Ingress annotations done as key:value pairs
+  annotations: {}
+    # kubernetes.io/ingress.class: nginx
+    # kubernetes.io/tls-acme: "true"
+  # -- The list of hostnames to be covered with this ingress record.
+  # Each host can have multiple paths routing to different services
+  hosts: []
+    # - host: chart-example.local
+    #   paths:
+    #     - path: /api
+    #       pathType: ImplementationSpecific
+    #       backend: server  # Routes to airbyte-server
+  # -- Custom ingress TLS configuration
+  tls: []
+    # - secretName: chart-example-tls
+    #   hosts:
+    #     - chart-example.local
 
 ## @section Webapp Parameters
 
@@ -746,7 +784,8 @@ server:
   # -- Number of server replicas
   replicaCount: 1
 
-  auditLoggingEnabled: false
+  datadog:
+    serviceName: airbyte-server
 
   serviceAccountName:
 
@@ -759,6 +798,11 @@ server:
   openai:
     syncAssistantApiKey: ""
     syncAssistantApiKeySecretKey: ""
+
+  connectorBuilder:
+    aiAssistUrlBase: ""
+    githubToken: ""
+    githubTokenSecretKey: ""
 
   publicApiExecutor:
     numThreads: ""
@@ -786,6 +830,8 @@ server:
   service:
     type: ClusterIP
     port: 8001
+    # -- Optional: specify a NodePort when type is NodePort or LoadBalancer
+    nodePort: ""
     annotations: {}
 
   annotations: {}
@@ -961,7 +1007,9 @@ server:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
+
+  management:
+    port: 8085
 
   webapp:
     datadogApplicationId: ""
@@ -972,8 +1020,6 @@ server:
     hockeystackApiKey: ""
     launchdarklyKey: ""
     osanoKey: ""
-    posthogApiKey: ""
-    posthogHost: ""
     segmentToken: ""
     sonarApiUrl: ""
     zendeskKey: ""
@@ -994,6 +1040,8 @@ worker:
     pullPolicy: IfNotPresent
 
   annotations: {}
+  datadog:
+    serviceName: airbyte-worker
 
   # -- Add extra annotations to the worker pods
   podAnnotations: {}
@@ -1111,7 +1159,9 @@ worker:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
+
+  management:
+    port: 8085
 
   ## current no exist documentations
   activityMaxAttempt: ""
@@ -1154,6 +1204,9 @@ workloadLauncher:
     clientSecretSecretKey: ""
 
   env_vars: {}
+
+  datadog:
+    serviceName: airbyte-workload-launcher
 
   annotations: {}
 
@@ -1273,7 +1326,9 @@ workloadLauncher:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
+
+  management:
+    port: 8085
 
   containerOrchestrator:
     # -- Enable or disable Orchestrator
@@ -1321,6 +1376,9 @@ connectorRolloutWorker:
     repository: airbyte/connector-rollout-worker
     # -- The pull policy to use for the airbyte connector rollout worker image
     pullPolicy: IfNotPresent
+
+  datadog:
+    serviceName: airbyte-connector-rollout-worker
 
   annotations: {}
 
@@ -1442,7 +1500,9 @@ connectorRolloutWorker:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
+
+  management:
+    port: 8085
 
   containerOrchestrator:
     # -- Enable or disable Orchestrator
@@ -1473,6 +1533,9 @@ metrics:
     repository: airbyte/metrics-reporter
     # -- The pull policy to use for the airbyte metrics-reporter image
     pullPolicy: IfNotPresent
+
+  datadog:
+    serviceName: airbyte-metrics
 
   annotations: {}
 
@@ -1559,6 +1622,12 @@ metrics:
 
   env_vars: {}
 
+  debug:
+    enabled: false
+
+  management:
+    port: 8085
+
 ## @section Bootloader Parameters
 
 airbyteBootloader:
@@ -1572,6 +1641,8 @@ airbyteBootloader:
     # -- The pull policy to use for the airbyte bootloader image
     pullPolicy: IfNotPresent
 
+  datadog:
+    serviceName: airbyte-bootloader
   annotations: {}
 
   # -- Add extra annotations to the bootloader pod
@@ -1713,6 +1784,12 @@ airbyteBootloader:
   # -- Additional volumes for server pods
   extraVolumes: []
 
+  debug:
+    enabled: false
+
+  management:
+    port: 8085
+
 ## @section Temporal parameters
 
 temporal:
@@ -1724,11 +1801,27 @@ temporal:
 
   image:
     # -- The temporal image repository to use
-    repository: temporalio/auto-setup
+    repository: temporalio/server
     # -- The pull policy for the temporal image
     pullPolicy: IfNotPresent
     # -- The temporal image tag to use
-    tag: "1.27.2"
+    tag: "1.30.8"
+
+  adminTools:
+    image:
+      # -- The admin-tools image repository to use
+      repository: temporalio/admin-tools
+      # -- The pull policy for the admin-tools image
+      pullPolicy: IfNotPresent
+      # -- The admin-tools image tag. Defaults to temporal.image.tag; must match the server version since it runs the schema migrations.
+      tag: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
 
   secretName: ""
 
@@ -1789,18 +1882,6 @@ temporal:
     seccompProfile:
       type: RuntimeDefault
 
-  ## Examples (when using `temporal.containerSecurityContext.readOnlyRootFilesystem=true`):
-  ## extraInitContainers:
-  ##   - name: config-loader
-  ##     image: temporalio/auto-setup:1.27.2
-  ##     command:
-  ##       - /bin/sh
-  ##       - -c
-  ##       - >-
-  ##         find /etc/temporal/config/ -maxdepth 1 -mindepth 1 -exec cp -ar {} /config/ \;
-  ##     volumeMounts:
-  ##       - name: config
-  ##         mountPath: /config
   # -- Additional InitContainers to initialize the pod
   extraInitContainers: []
 
@@ -1830,21 +1911,9 @@ temporal:
   # -- Additional env vars for temporal pod(s).
   extraEnv: []
 
-  ## Examples (when using `temporal.containerSecurityContext.readOnlyRootFilesystem=true`):
-  ## extraVolumeMounts:
-  ##   - name: tmpdir
-  ##     mountPath: /tmp
-  ##   - name: config
-  ##     mountPath: /etc/temporal/config
   # -- Additional volumeMounts for temporal containers
   extraVolumeMounts: []
 
-  ## Examples (when using `temporal.containerSecurityContext.readOnlyRootFilesystem=true`):
-  ## extraVolumes:
-  ##   - name: tmpdir
-  ##     emptyDir: {}
-  ##  - name: config
-  ##    emptyDir: {}
   # -- Additional volumes for temporal pods
   extraVolumes: []
 
@@ -2003,9 +2072,9 @@ temporalUi:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
 
-
+  management:
+    port: 8085
 
 ## @section Airbyte Database parameters
 
@@ -2060,13 +2129,18 @@ postgresql:
   # https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#affinity-and-anti-affinity
   affinity: {}
 
+  storage:
+    # -- Size of the PersistentVolumeClaim for the bundled PostgreSQL database
+    # Install-time only; expand existing PVCs directly on existing installs.
+    volumeClaimValue: 500Mi
+
 minio:
   enabled: true
   secretName: ""
 
   image:
     # -- Minio image used by Minio helm chart
-    repository: minio/minio
+    repository: airbyte/minio
     # -- Minio tag image
     tag: RELEASE.2023-11-20T22-40-07Z
 
@@ -2074,7 +2148,11 @@ minio:
   rootPassword: ""
 
   storage:
+    # Install-time only; expand existing PVCs directly on existing installs.
     volumeClaimValue: 500Mi
+    # -- Optional storage class for the MinIO PersistentVolumeClaim
+    # Unset omits the field; "" disables dynamic provisioning (PVC stays Pending without a static PV); a name selects that class.
+    storageClassName: null
 
   # -- Node labels for pod assignment, see https://kubernetes.io/docs/user-guide/node-selection/
   ##
@@ -2120,6 +2198,8 @@ cron:
   ##   bearerTokenSecretKey: workload-api-bearer-token-key kubernetes secret key where bearer token is stored
   workloadApi: {}
 
+  datadog:
+    serviceName: airbyte-cron
   annotations: {}
 
   # -- Add extra annotations to the cron pods
@@ -2288,119 +2368,11 @@ cron:
   # -- Supply extra env variables to main container using simplified notation
   env_vars: {}
 
-connectorBuilderServer:
-  enabled: true
-  # -- Number of connector-builder-server replicas
-  replicaCount: 1
-
-  serviceAccountName:
-
-  image:
-    # -- The repository to use for the airbyte connector-builder-server image.
-    repository: airbyte/connector-builder-server
-    # -- The pull policy to use for the airbyte connector-builder-server image
-    pullPolicy: IfNotPresent
-
-  annotations: {}
-
-  # -- Security context for the container
-  podSecurityContext:
-    # gid=1000(airbyte)
-    fsGroup: 1000
-
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    runAsNonRoot: true
-    # uid=1000(airbyte)
-    runAsUser: 1000
-    # gid=1000(airbyte)
-    runAsGroup: 1000
-    readOnlyRootFilesystem: false
-    capabilities:
-      drop: ["ALL"]
-    seccompProfile:
-      type: RuntimeDefault
-
-  livenessProbe:
-    # -- Enable livenessProbe on the server
-    enabled: true
-    # -- Initial delay seconds for livenessProbe
-    initialDelaySeconds: 30
-    # -- Period seconds for livenessProbe
-    periodSeconds: 10
-    # -- Timeout seconds for livenessProbe
-    timeoutSeconds: 10
-    # -- Failure threshold for livenessProbe
-    failureThreshold: 3
-    # -- Success threshold for livenessProbe
-    successThreshold: 1
-
-  readinessProbe:
-    # -- Enable readinessProbe on the server
-    enabled: true
-    # -- Initial delay seconds for readinessProbe
-    initialDelaySeconds: 10
-    # -- Period seconds for readinessProbe
-    periodSeconds: 10
-    # -- Timeout seconds for readinessProbe
-    timeoutSeconds: 10
-    # -- Failure threshold for readinessProbe
-    failureThreshold: 3
-    # -- Success threshold for readinessProbe
-    successThreshold: 1
-
-  ## connector-builder-server resource requests and limits
-  ## ref: http://kubernetes.io/docs/user-guide/compute-resources/
-  ## We usually recommend not to specify default resources and to leave this as a conscious
-  ## choice for the user. This also increases chances charts run on environments with little
-  ## resources, such as Minikube. If you do want to specify resources, uncomment the following
-  ## lines, adjust them as necessary, and remove the curly braces after 'resources:'.
-  resources:
-    ## Example:
-    ## limits:
-    ##    cpu: 200m
-    ##    memory: 1Gi
-    # -- The resources limits for the connector-builder-server container
-    limits: {}
-    ## Examples:
-    ## requests:
-    ##    memory: 256Mi
-    ##    cpu: 250m
-    # -- The requested resources for the connector-builder-server container
-    requests: {}
-
-  log:
-    # -- The log level to log at.
-    level: INFO
-
-  env_vars: {}
-
-  service:
-    type: NodePort
-    port: 80
-    annotations: {}
-
-  # -- Node labels for pod assignment, see https://kubernetes.io/docs/user-guide/node-selection/
-  nodeSelector: {}
-
-  # -- Tolerations for webapp pod assignment, see https://kubernetes.io/docs/concepts/configuration/taint-and-toleration/
-  tolerations: []
-
-  # -- Affinity and anti-affinity for webapp pod assignment, see
-  # https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#affinity-and-anti-affinity
-  affinity: {}
-
-  extraInitContainers: []
-  extraContainers: []
-
   debug:
     enabled: false
-    remoteDebugPort: 5005
 
-  aiAssistUrlBase: ""
-
-  githubToken: ""
-  githubTokenSecretKey: ""
+  management:
+    port: 8085
 
 keycloak:
   enabled: false
@@ -2538,33 +2510,33 @@ keycloak:
   extraInitContainers: []
   extraContainers: []
 
-keycloakSetup:
-  enabled: false
-  env_vars: {}
+manifestServer:
+  enabled: true
 
-  serviceAccountName:
+  # -- Run the manifest server in the jobs namespace (global.jobs.kube.namespace), next to the direct job runner, so the
+  # jobs namespace's network policies also cover the calls it makes from customer config. Its JWT signature secret then
+  # comes from directJobRunner.manifestServerSecretName, the copy the runner signs its calls with.
+  runInJobsNamespace: false
+
+  # -- Number of manifest-server replicas
+  replicaCount: 1
+
+  # -- An existing ServiceAccount to run as. When empty, the chart creates <release>-manifest-server. Either way, the
+  # pod mounts no API token because the manifest server never calls the Kubernetes API.
+  serviceAccountName: ""
 
   image:
-    repository: airbyte/keycloak-setup
+    repository: airbyte/manifest-server
+    tag: 7.50.1
     pullPolicy: IfNotPresent
 
+  datadog:
+    serviceName: airbyte-manifest-server
   annotations: {}
 
-  # -- Security context for the container
   podSecurityContext:
     # gid=1000(airbyte)
     fsGroup: 1000
-
-  initContainerSecurityContext:
-    allowPrivilegeEscalation: false
-    runAsNonRoot: true
-    runAsUser: 1000
-    runAsGroup: 1000
-    readOnlyRootFilesystem: false
-    capabilities:
-      drop: ["ALL"]
-    seccompProfile:
-      type: RuntimeDefault
 
   containerSecurityContext:
     allowPrivilegeEscalation: false
@@ -2575,29 +2547,101 @@ keycloakSetup:
     runAsGroup: 1000
     readOnlyRootFilesystem: false
     capabilities:
-      drop: ["ALL"]
+      drop: [ "ALL" ]
     seccompProfile:
       type: RuntimeDefault
 
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 10
+    failureThreshold: 3
+    successThreshold: 1
+
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 10
+    failureThreshold: 3
+    successThreshold: 1
+
+  deploymentStrategyType: RollingUpdate
+
+  ## Configure the ingress resource that allows you to access the manifest runner, see http://kubernetes.io/docs/user-guide/ingress/
+  ingress:
+    # -- Set to true to enable ingress record generation
+    enabled: false
+    # -- Specifies ingressClassName for clusters >= 1.18+
+    className: ""
+    # -- Ingress annotations done as key:value pairs
+    annotations: {}
+    # -- The list of hostnames to be covered with this ingress record
+    hosts: []
+    # -- Ingress TLS configuration
+    tls: []
+
+  ## manifest-server resource requests and limits
+  ## ref: http://kubernetes.io/docs/user-guide/compute-resources/
+  ## We usually recommend not to specify default resources and to leave this as a conscious
+  ## choice for the user. This also increases chances charts run on environments with little
+  ## resources, such as Minikube. If you do want to specify resources, uncomment the following
+  ## lines, adjust them as necessary, and remove the curly braces after 'resources:'.
+  resources:
+    ## Example:
+    ## limits:
+    ##    cpu: 200m
+    ##    memory: 1Gi
+    # -- The resources limits for the airbyte-manifest-server container
+    limits: {}
+    ## Examples:
+    ## requests:
+    ##    memory: 256Mi
+    ##    cpu: 250m
+    # -- The requested resources for the airbyte-manifest-server container
+    requests: {}
+
+  service:
+    type: ClusterIP
+    port: 8080
+    annotations: {}
+
   # -- Node labels for pod assignment, see https://kubernetes.io/docs/user-guide/node-selection/
-  nodeSelector: {}
+  nodeSelector: { }
 
   # -- Tolerations for webapp pod assignment, see https://kubernetes.io/docs/concepts/configuration/taint-and-toleration/
-  tolerations: []
+  tolerations: [ ]
 
   # -- Affinity and anti-affinity for webapp pod assignment, see
   # https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#affinity-and-anti-affinity
-  affinity: {}
+  affinity: { }
 
-  debug:
-    enabled: false
-    remoteDebugPort: 5005
+  ## Example:
+  ## secrets:
+  ##   DATABASE_PASSWORD: strong-password
+  ##   DATABASE_USER: my-db-user
+  # -- Supply additional secrets to container
+  secrets: {}
+  ## Example:
+  ## env_vars:
+  ##   DATABASE_HOST: airbyte-db
+  ##   DATABASE_PORT: 5432
+  # -- Supply extra env variables to main container using simplified notation
+  env_vars: {}
 
-  extraInitContainers: []
+  extraVolumes: []
+  extraVolumeMounts: []
   extraContainers: []
+  extraInitContainers: []
+  extraSelectorLabels: {}
+  podLabels: {}
+  podAnnotations: {}
 
 workloadApiServer:
   enabled: true
+  datadog:
+    serviceName: airbyte-workload-api
 
   bearerToken: token
   bearerTokenSecretName: ""
@@ -2726,12 +2770,159 @@ workloadApiServer:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
+
+  management:
+    port: 8085
 
   extraInitContainers: []
   extraContainers: []
 
   workloadApi: {}
+
+directJobRunner:
+  # -- Run connect tests (and other direct jobs) in a long-lived Deployment instead of a pod per job. Requires a node
+  # pool for it in data planes that isolate it with nodeSelector/tolerations.
+  enabled: false
+
+  # -- Replicas when autoscaling is disabled
+  replicaCount: 2
+
+  # -- An existing ServiceAccount to run as. When empty, the chart creates <release>-direct-job-runner with no API
+  # token: the runner never calls the Kubernetes API.
+  serviceAccountName: ""
+
+  image:
+    # -- The repository to use for the airbyte-direct-job-runner image.
+    repository: airbyte/direct-job-runner
+    # -- The pull policy to use for the airbyte-direct-job-runner image
+    pullPolicy: IfNotPresent
+
+  datadog:
+    serviceName: airbyte-direct-job-runner
+
+  # -- Threads for direct jobs other than checks (CONNECT). Extra jobs queue briefly.
+  maxConcurrent: 50
+
+  # -- Threads for checks, a separate pool. Each check is a connector JVM (heap capped at 512m, ~300MB RSS), so raise
+  # this only with resources.limits.memory. Extra checks queue.
+  checkThreads: 6
+
+  # -- On shutdown the runner waits up to 80s for running jobs to finish, so this must be longer.
+  terminationGracePeriodSeconds: 90
+
+  connect:
+    # -- Block loopback, private, link-local and other internal ranges. Only enable on data planes Airbyte runs:
+    # elsewhere internal addresses are the user's own databases.
+    blockInternalAddresses: false
+    # -- Extra CIDRs to block when blockInternalAddresses is on, such as the cluster's pod and service ranges.
+    blockedCidrs: []
+
+  # -- Secret holding the storage credentials, when global.storage.secretName only exists in the airbyte namespace.
+  # The runner runs in the jobs namespace.
+  storageSecretName: ""
+
+  # -- Secret in the runner's (jobs) namespace holding the JWT signature secret the manifest server checks calls against
+  # (key: global.auth.security.jwtSignatureSecretSecretKey). With manifestServer.enabled, setting it lets the runner send
+  # manifest-only connector checks to the manifest server; unset, the runner sends it nothing.
+  manifestServerSecretName: ""
+  # -- Secret holding the LaunchDarkly key, when global.featureFlags.secretName only exists in the airbyte namespace.
+  # The runner reads platform.direct-check-images to decide which connectors' checks it takes.
+  featureFlagsSecretName: ""
+
+  annotations: {}
+
+  podSecurityContext:
+    # gid=1000(airbyte)
+    fsGroup: 1000
+
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    runAsNonRoot: true
+    # uid=1000(airbyte)
+    runAsUser: 1000
+    # gid=1000(airbyte)
+    runAsGroup: 1000
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
+
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 10
+    failureThreshold: 3
+    successThreshold: 1
+
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 10
+    failureThreshold: 3
+    successThreshold: 1
+
+  # One check's connector JVM uses 1-2 cores while it runs. A request below that makes CPU-based autoscaling add a
+  # runner pod for every check.
+  # 2 cores also spreads runner pods over more nodes as they scale, and still fits a 4-vCPU EKS node.
+  # Memory covers the runner (~450Mi) plus up to checkThreads connector JVMs (~250-300MB each). Going over the limit
+  # OOM-kills the pod and every check running on it, so raise it together with checkThreads.
+  # The ephemeral-storage request defaults to jarCache.sizeLimit, reserving node disk for the connector jar cache.
+  resources:
+    requests:
+      cpu: 2
+      memory: 2Gi
+    limits:
+      memory: 3Gi
+
+  # -- Connector fat jars the runner downloads to run checks, kept in an emptyDir at mountPath (passed to the runner as
+  # its cache dir). A jar is ~100MB, so 5Gi holds a 15-jar cache plus jars still downloading or waiting to be deleted
+  # after eviction. Over the limit the kubelet evicts the pod. sizeLimit is also the pod's ephemeral-storage request.
+  jarCache:
+    mountPath: /tmp/airbyte-connector-jars
+    sizeLimit: 5Gi
+
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+
+  podDisruptionBudget:
+    minAvailable: 1
+
+  # -- Node labels for pod assignment, see https://kubernetes.io/docs/user-guide/node-selection/
+  nodeSelector: {}
+
+  # -- Tolerations for pod assignment, see https://kubernetes.io/docs/concepts/configuration/taint-and-toleration/
+  tolerations: []
+
+  # -- At most one runner pod per node. Checks are CPU-bound connector JVMs, so pods sharing a node slow every check on
+  # it; with one per node, scaling up adds nodes. maxReplicas matches the direct-jobs node pools' max (5); pods past it stay Pending.
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: direct-job-runner
+              app.kubernetes.io/instance: '{{ .Release.Name }}'
+          topologyKey: kubernetes.io/hostname
+
+  env_vars: {}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+
+  service:
+    port: 8080
+
+  debug:
+    enabled: false
+
+  management:
+    port: 8085
 
 featureflagServer:
   enabled: false
@@ -2746,6 +2937,9 @@ featureflagServer:
     repository: airbyte/featureflag-server
     # -- The pull policy to use for the airbyte-workload-api-server image
     pullPolicy: IfNotPresent
+
+  datadog:
+    serviceName: airbyte-featureflag-server
 
   annotations: {}
 
@@ -2860,10 +3054,105 @@ featureflagServer:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
+
+  management:
+    port: 8085
 
 testWebapp:
   image:
     repository: airbyte/utils
   # -- Node labels for pod assignment, see https://kubernetes.io/docs/user-guide/node-selection/
   nodeSelector: {}
+
+stiggSidecar:
+  enabled: false
+  replicaCount: 1
+
+  serviceAccountName:
+
+  image:
+    repository: public.ecr.aws/stigg/sidecar
+    pullPolicy: IfNotPresent
+    tag: 10.1.1
+
+  service:
+    type: ClusterIP
+    port: 8800
+    annotations: {}
+
+  annotations: {}
+
+  podAnnotations: {}
+
+  podLabels: {}
+
+  # -- Security context for the container
+  podSecurityContext:
+    # gid=1000(airbyte)
+    fsGroup: 1000
+
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    runAsNonRoot: true
+    # uid=1000(airbyte)
+    runAsUser: 1000
+    # gid=1000(airbyte)
+    runAsGroup: 1000
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
+
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 0
+    periodSeconds: 10
+    timeoutSeconds: 1
+    failureThreshold: 3
+    successThreshold: 1
+
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 0
+    periodSeconds: 10
+    timeoutSeconds: 1
+    failureThreshold: 3
+    successThreshold: 1
+
+  resources:
+    ## Example:
+    ## limits:
+    ##    cpu: 200m
+    ##    memory: 1Gi
+    limits: {}
+    ## Examples:
+    ## requests:
+    ##    memory: 256Mi
+    ##    cpu: 250m
+    requests: {}
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  log:
+    level: INFO
+
+  extraEnv: []
+
+  extraVolumeMounts: []
+  extraVolumes: []
+  extraInitContainers: []
+  extraContainers: []
+
+  env_vars: {}
+
+  hpa:
+    enabled: false
+
+  debug:
+    enabled: false
+
+  management:
+    port: 8085

@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.metrics.reporter
 
 import io.airbyte.db.factory.DSLContextFactory.create
-import io.airbyte.db.init.DatabaseInitializationException
 import io.airbyte.db.instance.configs.jooq.generated.Keys
 import io.airbyte.db.instance.configs.jooq.generated.Tables
 import io.airbyte.db.instance.configs.jooq.generated.enums.ActorType
@@ -16,12 +15,10 @@ import org.jooq.JSONB
 import org.jooq.SQLDialect
 import org.junit.jupiter.api.BeforeAll
 import org.testcontainers.containers.PostgreSQLContainer
-import java.io.IOException
 import java.util.UUID
 
 object MetricRepositoryTestPostgres14 : MetricRepositoryTest() {
   @BeforeAll
-  @Throws(DatabaseInitializationException::class, IOException::class)
   @JvmStatic
   fun setUpAll() {
     val psqlContainer =

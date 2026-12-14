@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.ActiveDeclarativeManifest
 import io.airbyte.config.ActorDefinitionConfigInjection
@@ -15,6 +15,7 @@ import io.airbyte.config.ConnectorBuilderProjectVersionedManifest
 import io.airbyte.config.DeclarativeManifest
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ConnectorBuilderService
+import io.airbyte.data.services.shared.ConnectorBuilderProjectMetadata
 import io.airbyte.db.Database
 import io.airbyte.db.ExceptionWrappingDatabase
 import io.airbyte.db.instance.configs.jooq.generated.Tables
@@ -32,18 +33,54 @@ import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
 import java.io.IOException
 import java.time.OffsetDateTime
-import java.util.Arrays
 import java.util.Optional
 import java.util.UUID
 import java.util.stream.Stream
 
 @Singleton
 class ConnectorBuilderServiceJooqImpl
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     @Named("configDatabase") database: Database?,
   ) : ConnectorBuilderService {
     private val database = ExceptionWrappingDatabase(database)
+
+    override fun getConnectorBuilderProjectMetadata(builderProjectId: UUID): ConnectorBuilderProjectMetadata {
+      val record: Record? =
+        database.query { ctx ->
+          ctx
+            .select(AUTHORIZATION_PROJECT_COLUMNS)
+            .from(Tables.CONNECTOR_BUILDER_PROJECT)
+            .where(
+              Tables.CONNECTOR_BUILDER_PROJECT.ID
+                .eq(builderProjectId)
+                .andNot(Tables.CONNECTOR_BUILDER_PROJECT.TOMBSTONE),
+            ).fetchOne()
+        }
+      return record?.let(::authorizationProject) ?: throw ConfigNotFoundException(ConfigNotFoundType.CONNECTOR_BUILDER_PROJECT, builderProjectId)
+    }
+
+    override fun listConnectorBuilderProjectMetadata(workspaceId: UUID): List<ConnectorBuilderProjectMetadata> =
+      database.query { ctx ->
+        ctx
+          .select(AUTHORIZATION_PROJECT_COLUMNS)
+          .from(Tables.CONNECTOR_BUILDER_PROJECT)
+          .where(
+            Tables.CONNECTOR_BUILDER_PROJECT.WORKSPACE_ID
+              .eq(workspaceId)
+              .andNot(Tables.CONNECTOR_BUILDER_PROJECT.TOMBSTONE),
+          ).fetch()
+          .map(::authorizationProject)
+      }
+
+    private fun authorizationProject(row: Record): ConnectorBuilderProjectMetadata =
+      ConnectorBuilderProjectMetadata(
+        requireNotNull(row.get(Tables.CONNECTOR_BUILDER_PROJECT.ID)),
+        Optional.ofNullable(row.get(Tables.CONNECTOR_BUILDER_PROJECT.WORKSPACE_ID)),
+        Optional.ofNullable(row.get(Tables.CONNECTOR_BUILDER_PROJECT.ACTOR_DEFINITION_ID)),
+        Optional.ofNullable(row.get(Tables.CONNECTOR_BUILDER_PROJECT.BASE_ACTOR_DEFINITION_VERSION_ID)),
+        requireNotNull(row.get("hasDraft", Boolean::class.java)),
+      )
 
     /**
      * Get connector builder project.
@@ -54,7 +91,6 @@ class ConnectorBuilderServiceJooqImpl
      * @throws IOException exception while interacting with db
      * @throws ConfigNotFoundException if build project is not found
      */
-    @Throws(IOException::class, ConfigNotFoundException::class)
     override fun getConnectorBuilderProject(
       builderProjectId: UUID,
       fetchManifestDraft: Boolean,
@@ -96,7 +132,6 @@ class ConnectorBuilderServiceJooqImpl
       }
     }
 
-    @Throws(IOException::class)
     override fun getConnectorBuilderProjectIdForActorDefinitionId(actorDefinitionId: UUID): Optional<UUID> =
       database.query { ctx: DSLContext ->
         ctx
@@ -121,7 +156,6 @@ class ConnectorBuilderServiceJooqImpl
      * true, this error is thrown
      * @throws IOException exception while interacting with db
      */
-    @Throws(ConfigNotFoundException::class, IOException::class)
     override fun getVersionedConnectorBuilderProject(
       builderProjectId: UUID,
       version: Long,
@@ -177,9 +211,20 @@ class ConnectorBuilderServiceJooqImpl
      * @return builder project
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
-    override fun getConnectorBuilderProjectsByWorkspace(workspaceId: UUID): Stream<ConnectorBuilderProject> {
+    override fun getConnectorBuilderProjectsByWorkspace(workspaceId: UUID): Stream<ConnectorBuilderProject> =
+      getConnectorBuilderProjectsByWorkspace(workspaceId, includeDeleted = false)
+
+    override fun getConnectorBuilderProjectsByWorkspace(
+      workspaceId: UUID,
+      includeDeleted: Boolean,
+    ): Stream<ConnectorBuilderProject> {
       val matchByWorkspace = Tables.CONNECTOR_BUILDER_PROJECT.WORKSPACE_ID.eq(workspaceId)
+      val deletedCondition =
+        if (includeDeleted) {
+          DSL.trueCondition()
+        } else {
+          Tables.CONNECTOR_BUILDER_PROJECT.TOMBSTONE.notEqual(true)
+        }
 
       return database
         .query { ctx: DSLContext ->
@@ -189,7 +234,7 @@ class ConnectorBuilderServiceJooqImpl
             .from(Tables.CONNECTOR_BUILDER_PROJECT)
             .leftJoin(Tables.ACTIVE_DECLARATIVE_MANIFEST)
             .on(Tables.CONNECTOR_BUILDER_PROJECT.ACTOR_DEFINITION_ID.eq(Tables.ACTIVE_DECLARATIVE_MANIFEST.ACTOR_DEFINITION_ID))
-            .where(matchByWorkspace.andNot(Tables.CONNECTOR_BUILDER_PROJECT.TOMBSTONE))
+            .where(matchByWorkspace.and(deletedCondition))
             .orderBy(Tables.CONNECTOR_BUILDER_PROJECT.NAME.asc())
             .fetch()
         }.map { record: Record -> DbConverter.buildConnectorBuilderProjectWithoutManifestDraft(record) }
@@ -203,7 +248,6 @@ class ConnectorBuilderServiceJooqImpl
      * @return true if successful
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun deleteBuilderProject(builderProjectId: UUID): Boolean =
       database.transaction { ctx: DSLContext ->
         ctx
@@ -227,7 +271,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param componentsFileContent the content of the components file (can be null)
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun writeBuilderProjectDraft(
       projectId: UUID,
       workspaceId: UUID,
@@ -254,13 +297,25 @@ class ConnectorBuilderServiceJooqImpl
       }
     }
 
+    override fun reassignWorkspaceBuilderProjects(
+      fromWorkspaceId: UUID,
+      toWorkspaceId: UUID,
+    ): Int =
+      database.transaction { ctx: DSLContext ->
+        ctx
+          .update(Tables.CONNECTOR_BUILDER_PROJECT)
+          .set(Tables.CONNECTOR_BUILDER_PROJECT.WORKSPACE_ID, toWorkspaceId)
+          .set(Tables.CONNECTOR_BUILDER_PROJECT.UPDATED_AT, OffsetDateTime.now())
+          .where(Tables.CONNECTOR_BUILDER_PROJECT.WORKSPACE_ID.eq(fromWorkspaceId))
+          .execute()
+      }
+
     /**
      * Nullify the manifest draft of a builder project.
      *
      * @param projectId the id of the project
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun deleteBuilderProjectDraft(projectId: UUID) {
       database.transaction<Any?> { ctx: DSLContext ->
         ctx
@@ -284,7 +339,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param workspaceId the id of the workspace containing the project
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun deleteManifestDraftForActorDefinition(
       actorDefinitionId: UUID,
       workspaceId: UUID,
@@ -325,7 +379,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param actorDefinitionId the id of the associated actor definition
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun updateBuilderProjectAndActorDefinition(
       projectId: UUID,
       workspaceId: UUID,
@@ -371,7 +424,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param actorDefinitionId the actor definition id associated with the connector builder project
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun assignActorDefinitionToConnectorBuilderProject(
       builderProjectId: UUID,
       actorDefinitionId: UUID,
@@ -445,12 +497,12 @@ class ConnectorBuilderServiceJooqImpl
      * @throws IOException exception while interacting with db
      * @throws IllegalArgumentException if there is a mismatch between the different arguments
      */
-    @Throws(IOException::class)
     override fun createDeclarativeManifestAsActiveVersion(
       declarativeManifest: DeclarativeManifest,
       configInjections: List<ActorDefinitionConfigInjection>,
       connectorSpecification: ConnectorSpecification,
       cdkVersion: String,
+      supportsFileTransfer: Boolean,
     ) {
       // find one manifest config injection
 
@@ -474,7 +526,13 @@ class ConnectorBuilderServiceJooqImpl
 
       database.transaction<Any?> { ctx: DSLContext ->
         // Set new version of the actor definition
-        updateDeclarativeActorDefinitionVersion(manifestConfigInjection.get().actorDefinitionId, connectorSpecification, cdkVersion, ctx)
+        updateDeclarativeActorDefinitionVersion(
+          manifestConfigInjection.get().actorDefinitionId,
+          connectorSpecification,
+          cdkVersion,
+          supportsFileTransfer,
+          ctx,
+        )
 
         // Replace all existing config injections
         upsertActorDefinitionConfigInjections(configInjections, ctx)
@@ -523,16 +581,16 @@ class ConnectorBuilderServiceJooqImpl
      * being made active
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun setDeclarativeSourceActiveVersion(
       sourceDefinitionId: UUID,
       version: Long,
       configInjections: List<ActorDefinitionConfigInjection>,
       connectorSpecification: ConnectorSpecification,
       cdkVersion: String,
+      supportsFileTransfer: Boolean,
     ) {
       database.transaction<Any?> { ctx: DSLContext ->
-        updateDeclarativeActorDefinitionVersion(sourceDefinitionId, connectorSpecification, cdkVersion, ctx)
+        updateDeclarativeActorDefinitionVersion(sourceDefinitionId, connectorSpecification, cdkVersion, supportsFileTransfer, ctx)
         upsertActorDefinitionConfigInjections(configInjections, ctx)
         upsertActiveDeclarativeManifest(
           ActiveDeclarativeManifest().withActorDefinitionId(sourceDefinitionId).withVersion(version),
@@ -549,7 +607,6 @@ class ConnectorBuilderServiceJooqImpl
      * @return stream of config injection objects
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun getActorDefinitionConfigInjections(actorDefinitionId: UUID): Stream<ActorDefinitionConfigInjection> =
       database
         .query { ctx: DSLContext ->
@@ -569,7 +626,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param actorDefinitionConfigInjection the config injection object to write to the database
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun writeActorDefinitionConfigInjectionForPath(actorDefinitionConfigInjection: ActorDefinitionConfigInjection) {
       database.transaction<Any?> { ctx: DSLContext ->
         writeActorDefinitionConfigInjectionForPath(actorDefinitionConfigInjection, ctx)
@@ -585,7 +641,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param actorDefinitionConfigInjections the config injections to write to the database
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun writeActorDefinitionConfigInjectionsForPath(actorDefinitionConfigInjections: List<ActorDefinitionConfigInjection>) {
       database.transaction<Any?> { ctx: DSLContext ->
         writeActorDefinitionConfigInjectionsForPath(actorDefinitionConfigInjections, ctx)
@@ -658,7 +713,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param declarativeManifest declarative manifest to insert
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun insertDeclarativeManifest(declarativeManifest: DeclarativeManifest) {
       database.transaction<Any?> { ctx: DSLContext ->
         insertDeclarativeManifest(declarativeManifest, ctx)
@@ -674,7 +728,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param declarativeManifest declarative manifest to insert
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun insertActiveDeclarativeManifest(declarativeManifest: DeclarativeManifest) {
       database.transaction<Any?> { ctx: DSLContext ->
         insertDeclarativeManifest(declarativeManifest, ctx)
@@ -694,7 +747,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param actorDefinitionId actor definition id
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun getDeclarativeManifestsByActorDefinitionId(actorDefinitionId: UUID): Stream<DeclarativeManifest> =
       database
         .query { ctx: DSLContext ->
@@ -721,7 +773,6 @@ class ConnectorBuilderServiceJooqImpl
      * @throws ConfigNotFoundException exception if no match on DECLARATIVE_MANIFEST.ACTOR_DEFINITION_ID
      * and DECLARATIVE_MANIFEST.VERSION
      */
-    @Throws(IOException::class, ConfigNotFoundException::class)
     override fun getDeclarativeManifestByActorDefinitionIdAndVersion(
       actorDefinitionId: UUID,
       version: Long,
@@ -757,7 +808,6 @@ class ConnectorBuilderServiceJooqImpl
      * @throws ConfigNotFoundException exception if no match on DECLARATIVE_MANIFEST.ACTOR_DEFINITION_ID
      * that matches the version of an active manifest
      */
-    @Throws(IOException::class, ConfigNotFoundException::class)
     override fun getCurrentlyActiveDeclarativeManifestsByActorDefinitionId(actorDefinitionId: UUID): DeclarativeManifest {
       val declarativeManifest =
         database
@@ -792,7 +842,6 @@ class ConnectorBuilderServiceJooqImpl
      * @param testingValues testing values to set on the project
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     override fun updateBuilderProjectTestingValues(
       projectId: UUID,
       testingValues: JsonNode,
@@ -884,6 +933,7 @@ class ConnectorBuilderServiceJooqImpl
       actorDefinitionId: UUID,
       spec: ConnectorSpecification,
       cdkVersion: String,
+      supportsFileTransfer: Boolean,
       ctx: DSLContext,
     ) {
       // We are updating the same version since connector builder projects have a different concept of
@@ -893,6 +943,7 @@ class ConnectorBuilderServiceJooqImpl
         .set(Tables.ACTOR_DEFINITION_VERSION.UPDATED_AT, OffsetDateTime.now())
         .set(Tables.ACTOR_DEFINITION_VERSION.SPEC, JSONB.valueOf(Jsons.serialize(spec)))
         .set(Tables.ACTOR_DEFINITION_VERSION.DOCKER_IMAGE_TAG, cdkVersion)
+        .set(Tables.ACTOR_DEFINITION_VERSION.SUPPORTS_FILE_TRANSFER, supportsFileTransfer)
         .where(Tables.ACTOR_DEFINITION_VERSION.ACTOR_DEFINITION_ID.eq(actorDefinitionId))
         .execute()
     }
@@ -972,8 +1023,17 @@ class ConnectorBuilderServiceJooqImpl
     companion object {
       private const val INJECTED_DECLARATIVE_MANIFEST_KEY = "__injected_declarative_manifest"
 
+      private val AUTHORIZATION_PROJECT_COLUMNS: List<Field<*>> =
+        listOf(
+          Tables.CONNECTOR_BUILDER_PROJECT.ID,
+          Tables.CONNECTOR_BUILDER_PROJECT.WORKSPACE_ID,
+          Tables.CONNECTOR_BUILDER_PROJECT.ACTOR_DEFINITION_ID,
+          Tables.CONNECTOR_BUILDER_PROJECT.BASE_ACTOR_DEFINITION_VERSION_ID,
+          DSL.field(Tables.CONNECTOR_BUILDER_PROJECT.MANIFEST_DRAFT.isNotNull()).`as`("hasDraft"),
+        )
+
       private val BASE_CONNECTOR_BUILDER_PROJECT_COLUMNS: List<Field<*>> =
-        Arrays.asList<Field<*>>(
+        listOf<Field<*>>(
           Tables.CONNECTOR_BUILDER_PROJECT.ID,
           Tables.CONNECTOR_BUILDER_PROJECT.WORKSPACE_ID,
           Tables.CONNECTOR_BUILDER_PROJECT.NAME,

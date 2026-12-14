@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import React, { useEffect, useState } from "react";
-import { Controller, FormProvider, useForm } from "react-hook-form";
+import { Controller, FormProvider, Resolver, useForm } from "react-hook-form";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useNavigate } from "react-router-dom";
 import { z } from "zod";
@@ -74,7 +74,10 @@ export const OnboardingSurvey: React.FC = () => {
   const currentFields = getSurveyFieldsByStep(currentStep);
 
   const form = useForm<OnboardingSurveyFormValues>({
-    resolver: zodResolver(createValidationSchema(currentStep, formatMessage)),
+    // The schema checks only the current step's fields, so its type cannot match the full form values.
+    resolver: zodResolver(
+      createValidationSchema(currentStep, formatMessage)
+    ) as unknown as Resolver<OnboardingSurveyFormValues>,
     mode: "onChange",
     defaultValues: {
       [SURVEY_FIELD_IDS.OCCUPATION]: "",
@@ -244,20 +247,24 @@ export const OnboardingSurvey: React.FC = () => {
 
             <FlexContainer justifyContent="space-between" className={styles.navigationButtons}>
               <FlexContainer gap="md">
-                <Button type="button" variant="secondary" onClick={handleBack} disabled={currentStep === 1}>
-                  <FormattedMessage id="onboarding.survey.back" />
-                </Button>
+                {currentStep > 1 && (
+                  <Button type="button" variant="secondary" onClick={handleBack}>
+                    <FormattedMessage id="onboarding.survey.back" />
+                  </Button>
+                )}
+              </FlexContainer>
+              <FlexContainer gap="md">
                 <Button type="button" variant="clear" onClick={handleSkip}>
                   <FormattedMessage id="onboarding.survey.skip" />
                 </Button>
+                <Button type="button" onClick={handleNext} disabled={!isStepComplete}>
+                  {currentStep === totalSteps ? (
+                    <FormattedMessage id="onboarding.survey.complete" />
+                  ) : (
+                    <FormattedMessage id="onboarding.survey.next" />
+                  )}
+                </Button>
               </FlexContainer>
-              <Button type="button" onClick={handleNext} disabled={!isStepComplete}>
-                {currentStep === totalSteps ? (
-                  <FormattedMessage id="onboarding.survey.complete" />
-                ) : (
-                  <FormattedMessage id="onboarding.survey.next" />
-                )}
-              </Button>
             </FlexContainer>
           </form>
         </FormProvider>

@@ -1,0 +1,5 @@
+@use "scss/variables";
+
+.row {
+  gap: variables.$spacing-lg;
+}

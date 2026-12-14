@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.input
 
 import io.airbyte.config.ActorContext
 import io.airbyte.config.ActorType
+import io.airbyte.config.ConnectInput
 import io.airbyte.config.ConnectionContext
 import io.airbyte.featureflag.Connection
 import io.airbyte.featureflag.Context
@@ -32,7 +33,7 @@ import io.airbyte.workers.models.SpecInput
  */
 fun ActorContext.toFeatureFlagContext(): Context {
   val childContexts =
-    buildList<Context> {
+    buildList {
       workspaceId?.let { add(Workspace(it)) }
       organizationId?.let { add(Organization(it)) }
 
@@ -56,7 +57,7 @@ fun ActorContext.toFeatureFlagContext(): Context {
 
 fun IntegrationLauncherConfig.toFeatureFlagContext(): Context {
   val childContexts =
-    buildList<Context> {
+    buildList {
       connectionId?.let { add(Connection(it)) }
       workspaceId?.let { add(Workspace(it)) }
     }
@@ -66,7 +67,7 @@ fun IntegrationLauncherConfig.toFeatureFlagContext(): Context {
 
 fun ConnectionContext.toFeatureFlagContext(): Context {
   val childContexts =
-    buildList<Context> {
+    buildList {
       connectionId?.let { add(Connection(it)) }
       workspaceId?.let { add(Workspace(it)) }
       organizationId?.let { add(Organization(it)) }
@@ -94,3 +95,5 @@ fun DiscoverCatalogInput.toFeatureFlagContext(): Context {
 fun SpecInput.toFeatureFlagContext(): Context = this.launcherConfig.toFeatureFlagContext()
 
 fun ReplicationInput.toFeatureFlagContext(): Context = this.connectionContext?.toFeatureFlagContext() ?: Empty
+
+fun ConnectInput.toFeatureFlagContext(): Context = Multi(listOf(Workspace(workspaceId), Organization(organizationId)))

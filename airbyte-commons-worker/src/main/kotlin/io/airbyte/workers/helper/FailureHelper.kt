@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.helper
 
 import com.fasterxml.jackson.annotation.JsonValue
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.temporal.exception.SizeLimitException
 import io.airbyte.commons.temporal.scheduling.SyncWorkflow
 import io.airbyte.config.AttemptFailureSummary
@@ -34,6 +34,14 @@ private const val CONNECTOR_COMMAND_METADATA_KEY = "connector_command"
  * Failure helpers. Repository for all failures that happen in the worker.
  */
 object FailureHelper {
+  fun truncationNotice(internalMessage: String): FailureReason =
+    FailureReason()
+      .withFailureType(FailureReason.FailureType.SYSTEM_ERROR)
+      .withFailureOrigin(FailureReason.FailureOrigin.AIRBYTE_PLATFORM)
+      .withInternalMessage(internalMessage)
+      .withExternalMessage("Additional failures were truncated for performance reasons. Check logs for complete failure details.")
+      .withTimestamp(System.currentTimeMillis())
+
   /**
    * Create generic failure.
    *
@@ -484,7 +492,7 @@ object FailureHelper {
   @JvmStatic
   fun orderedFailures(failures: Collection<FailureReason>): List<FailureReason> = failures.sortedBy { it.timestamp }
 
-  @VisibleForTesting
+  @InternalForTesting
   @JvmStatic
   fun exceptionChainContains(
     t: Throwable?,

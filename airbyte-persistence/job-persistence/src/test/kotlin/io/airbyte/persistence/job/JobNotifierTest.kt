@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job
 
-import com.google.common.collect.ImmutableMap
 import io.airbyte.analytics.TrackingClient
 import io.airbyte.api.client.WebUrlHelper
 import io.airbyte.config.ActorDefinitionVersion
@@ -24,24 +23,28 @@ import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.StandardSync
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.metrics.MetricClient
+import io.airbyte.micronaut.runtime.AirbyteConfig
 import io.airbyte.notification.NotificationClient
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.ArgumentMatchers
-import org.mockito.Mockito
-import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 
 internal class JobNotifierTest {
-  private val webUrlHelper = WebUrlHelper(WEBAPP_URL)
+  private val airbyteConfig = AirbyteConfig(airbyteUrl = WEBAPP_URL)
+  private val webUrlHelper = WebUrlHelper(airbyteConfig)
 
   private lateinit var jobNotifier: JobNotifier
   private lateinit var notificationClient: NotificationClient
@@ -58,19 +61,18 @@ internal class JobNotifierTest {
   private lateinit var workspaceService: WorkspaceService
 
   @BeforeEach
-  @Throws(Exception::class)
   fun setup() {
-    trackingClient = Mockito.mock(TrackingClient::class.java)
-    connectionService = Mockito.mock(ConnectionService::class.java)
-    sourceService = Mockito.mock(SourceService::class.java)
-    destinationService = Mockito.mock(DestinationService::class.java)
-    workspaceService = Mockito.mock(WorkspaceService::class.java)
+    trackingClient = mockk<TrackingClient>(relaxed = true)
+    connectionService = mockk<ConnectionService>()
+    sourceService = mockk<SourceService>()
+    destinationService = mockk<DestinationService>()
+    workspaceService = mockk<WorkspaceService>()
 
-    val actorDefinitionVersionHelper = Mockito.mock(ActorDefinitionVersionHelper::class.java)
-    val workspaceHelper = Mockito.mock(WorkspaceHelper::class.java)
-    val metricClient = Mockito.mock(MetricClient::class.java)
+    val actorDefinitionVersionHelper = mockk<ActorDefinitionVersionHelper>()
+    val workspaceHelper = mockk<WorkspaceHelper>()
+    val metricClient = mockk<MetricClient>(relaxed = true)
     jobNotifier =
-      Mockito.spy(
+      spyk(
         JobNotifier(
           webUrlHelper,
           connectionService,
@@ -83,18 +85,14 @@ internal class JobNotifierTest {
           metricClient,
         ),
       )
-    notificationClient = Mockito.mock(NotificationClient::class.java)
-    customerIoNotificationClient = Mockito.mock(NotificationClient::class.java)
-    Mockito
-      .`when`(jobNotifier.getNotificationClientsFromNotificationItem(slackNotificationItem()))
-      .thenReturn(java.util.List.of(notificationClient))
-    Mockito
-      .`when`(jobNotifier.getNotificationClientsFromNotificationItem(customerioAndSlackNotificationItem()))
-      .thenReturn(java.util.List.of(notificationClient, customerIoNotificationClient))
-    Mockito
-      .`when`(jobNotifier.getNotificationClientsFromNotificationItem(customerioNotificationItem()))
-      .thenReturn(java.util.List.of(customerIoNotificationClient))
-    Mockito.`when`(jobNotifier.getNotificationClientsFromNotificationItem(noNotificationItem())).thenReturn(listOf())
+    notificationClient = mockk<NotificationClient>(relaxed = true)
+    customerIoNotificationClient = mockk<NotificationClient>(relaxed = true)
+    every { jobNotifier.getNotificationClientsFromNotificationItem(slackNotificationItem()) } returns listOf(notificationClient)
+    every {
+      jobNotifier.getNotificationClientsFromNotificationItem(customerioAndSlackNotificationItem())
+    } returns listOf(notificationClient, customerIoNotificationClient)
+    every { jobNotifier.getNotificationClientsFromNotificationItem(customerioNotificationItem()) } returns listOf(customerIoNotificationClient)
+    every { jobNotifier.getNotificationClientsFromNotificationItem(noNotificationItem()) } returns listOf()
 
     job = createJob()
     sourceDefinition =
@@ -109,57 +107,54 @@ internal class JobNotifierTest {
       ActorDefinitionVersion()
         .withDockerImageTag(TEST_DOCKER_TAG)
         .withDockerRepository(TEST_DOCKER_REPO)
-    Mockito
-      .`when`(connectionService.getStandardSync(UUID.fromString(job.scope)))
-      .thenReturn(
-        StandardSync()
-          .withName(
-            "connection",
-          ).withConnectionId(UUID.fromString(job.scope))
-          .withSourceId(SOURCE_ID)
-          .withDestinationId(DESTINATION_ID),
-      )
-    Mockito
-      .`when`(sourceService.getSourceConnection(SOURCE_ID))
-      .thenReturn(SourceConnection().withWorkspaceId(WORKSPACE_ID).withSourceId(SOURCE_ID).withName(SOURCE_NAME))
-    Mockito
-      .`when`(destinationService.getDestinationConnection(DESTINATION_ID))
-      .thenReturn(DestinationConnection().withWorkspaceId(WORKSPACE_ID).withDestinationId(DESTINATION_ID).withName(DESTINATION_NAME))
-    Mockito.`when`(sourceService.getSourceDefinitionFromConnection(org.mockito.kotlin.anyOrNull())).thenReturn(sourceDefinition)
-    Mockito.`when`(destinationService.getDestinationDefinitionFromConnection(org.mockito.kotlin.anyOrNull())).thenReturn(destinationDefinition)
-    Mockito.`when`(sourceService.getStandardSourceDefinition(org.mockito.kotlin.anyOrNull())).thenReturn(sourceDefinition)
-    Mockito.`when`(destinationService.getStandardDestinationDefinition(org.mockito.kotlin.anyOrNull())).thenReturn(destinationDefinition)
-    Mockito.`when`(workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true)).thenReturn(
-      workspace,
-    )
-    Mockito.`when`(workspaceHelper.getWorkspaceForJobIdIgnoreExceptions(job.id)).thenReturn(WORKSPACE_ID)
-    Mockito.`when`(notificationClient.notifyJobFailure(org.mockito.kotlin.anyOrNull(), ArgumentMatchers.anyString())).thenReturn(true)
-    Mockito.`when`(notificationClient.getNotificationClientType()).thenReturn("client")
-    Mockito.`when`(actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID)).thenReturn(actorDefinitionVersion)
-    Mockito
-      .`when`(actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, WORKSPACE_ID, DESTINATION_ID))
-      .thenReturn(actorDefinitionVersion)
+    every { connectionService.getStandardSync(UUID.fromString(job.scope)) } returns
+      StandardSync()
+        .withName(
+          "connection",
+        ).withConnectionId(UUID.fromString(job.scope))
+        .withSourceId(SOURCE_ID)
+        .withDestinationId(DESTINATION_ID)
+    every { sourceService.getSourceConnection(SOURCE_ID) } returns
+      SourceConnection().withWorkspaceId(WORKSPACE_ID).withSourceId(SOURCE_ID).withName(SOURCE_NAME)
+    every { destinationService.getDestinationConnection(DESTINATION_ID) } returns
+      DestinationConnection().withWorkspaceId(WORKSPACE_ID).withDestinationId(DESTINATION_ID).withName(DESTINATION_NAME)
+    every { sourceService.getSourceDefinitionFromConnection(any()) } returns sourceDefinition
+    every { destinationService.getDestinationDefinitionFromConnection(any()) } returns destinationDefinition
+    every { sourceService.getStandardSourceDefinition(any()) } returns sourceDefinition
+    every { destinationService.getStandardDestinationDefinition(any()) } returns destinationDefinition
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns workspace
+    every { workspaceHelper.getWorkspaceForJobIdIgnoreExceptions(job.id) } returns WORKSPACE_ID
+    every { notificationClient.notifyJobFailure(any(), any<String>()) } returns true
+    every { notificationClient.notifyJobQueued(any(), any<String>()) } returns true
+    every { customerIoNotificationClient.notifyJobQueued(any(), any<String>()) } returns true
+    every { notificationClient.getNotificationClientType() } returns "client"
+    every { customerIoNotificationClient.getNotificationClientType() } returns "customerio"
+    every { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID) } returns actorDefinitionVersion
+    every {
+      actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, WORKSPACE_ID, DESTINATION_ID)
+    } returns actorDefinitionVersion
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testFailJob() {
     val attemptStats: List<JobPersistence.AttemptStats> = ArrayList()
     jobNotifier.failJob(job, attemptStats)
-    Mockito.verify(notificationClient).notifyJobFailure(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull())
+    verify { notificationClient.notifyJobFailure(any(), any()) }
 
-    val metadata = ImmutableMap.builder<String, Any?>()
-    metadata.put("connection_id", UUID.fromString(job.scope))
-    metadata.put("connector_source_definition_id", sourceDefinition.sourceDefinitionId)
-    metadata.put("connector_source", "source-test")
-    metadata.put("connector_source_version", TEST_DOCKER_TAG)
-    metadata.put("connector_source_docker_repository", actorDefinitionVersion.dockerRepository)
-    metadata.put("connector_destination_definition_id", destinationDefinition.destinationDefinitionId)
-    metadata.put("connector_destination", "destination-test")
-    metadata.put("connector_destination_version", TEST_DOCKER_TAG)
-    metadata.put("connector_destination_docker_repository", actorDefinitionVersion.dockerRepository)
-    metadata.put("notification_type", java.util.List.of(Notification.NotificationType.SLACK.toString()))
-    Mockito.verify(trackingClient).track(WORKSPACE_ID, ScopeType.WORKSPACE, JobNotifier.FAILURE_NOTIFICATION, metadata.build())
+    val metadata =
+      mapOf(
+        "connection_id" to UUID.fromString(job.scope),
+        "connector_source_definition_id" to sourceDefinition.sourceDefinitionId,
+        "connector_source" to "source-test",
+        "connector_source_version" to TEST_DOCKER_TAG,
+        "connector_source_docker_repository" to actorDefinitionVersion.dockerRepository,
+        "connector_destination_definition_id" to destinationDefinition.destinationDefinitionId,
+        "connector_destination" to "destination-test",
+        "connector_destination_version" to TEST_DOCKER_TAG,
+        "connector_destination_docker_repository" to actorDefinitionVersion.dockerRepository,
+        "notification_type" to listOf(Notification.NotificationType.SLACK.toString()),
+      )
+    verify { trackingClient.track(WORKSPACE_ID, ScopeType.WORKSPACE, JobNotifier.FAILURE_NOTIFICATION, metadata) }
   }
 
   @Test
@@ -169,11 +164,10 @@ internal class JobNotifierTest {
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testSuccessfulJobSendNotification() {
     val item =
       NotificationItem()
-        .withNotificationType(java.util.List.of(Notification.NotificationType.SLACK))
+        .withNotificationType(listOf(Notification.NotificationType.SLACK))
         .withSlackConfiguration(
           SlackNotificationConfiguration()
             .withWebhook("http://webhook"),
@@ -183,46 +177,48 @@ internal class JobNotifierTest {
       NotificationSettings()
         .withSendOnSuccess(item)
     workspace.notificationSettings = sendNotificationOnSuccessSetting
-    Mockito.`when`(jobNotifier.getNotificationClientsFromNotificationItem(item)).thenReturn(java.util.List.of(notificationClient))
+    every { jobNotifier.getNotificationClientsFromNotificationItem(item) } returns listOf(notificationClient)
 
-    Mockito.`when`(workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true)).thenReturn(workspace)
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns workspace
     val attemptStats: List<JobPersistence.AttemptStats> = ArrayList()
     jobNotifier.successJob(job, attemptStats)
-    Mockito.verify(notificationClient).notifyJobSuccess(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull())
+    verify { notificationClient.notifyJobSuccess(any(), any()) }
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
+  fun testQueuedJobSendNotification() {
+    jobNotifier.queuedJob(job)
+
+    verify { notificationClient.notifyJobQueued(any(), any()) }
+    verify { customerIoNotificationClient.notifyJobQueued(any(), any()) }
+  }
+
+  @Test
   fun testSendOnSyncDisabledWarning() {
     val attemptStats: List<JobPersistence.AttemptStats> = ArrayList()
     jobNotifier.autoDisableConnectionWarning(job, attemptStats)
-    Mockito
-      .verify(
-        notificationClient,
-        Mockito.never(),
-      ).notifyConnectionDisableWarning(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull())
-    Mockito.verify(customerIoNotificationClient).notifyConnectionDisableWarning(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull())
+    verify(exactly = 0) { notificationClient.notifyConnectionDisableWarning(any(), any()) }
+    verify { customerIoNotificationClient.notifyConnectionDisableWarning(any(), any()) }
   }
 
   @Test
-  @Throws(IOException::class, InterruptedException::class)
   fun testSendOnSyncDisabled() {
     val attemptStats: List<JobPersistence.AttemptStats> = ArrayList()
     jobNotifier.autoDisableConnection(job, attemptStats)
-    Mockito.verify(notificationClient).notifyConnectionDisabled(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull())
-    Mockito.verify(customerIoNotificationClient).notifyConnectionDisabled(org.mockito.kotlin.anyOrNull(), org.mockito.kotlin.anyOrNull())
+    verify { notificationClient.notifyConnectionDisabled(any(), any()) }
+    verify { customerIoNotificationClient.notifyConnectionDisabled(any(), any()) }
   }
 
   @Test
   fun testBuildNotificationMetadata() {
     val notificationItem =
       NotificationItem()
-        .withNotificationType(java.util.List.of(Notification.NotificationType.SLACK, Notification.NotificationType.CUSTOMERIO))
+        .withNotificationType(listOf(Notification.NotificationType.SLACK, Notification.NotificationType.CUSTOMERIO))
         .withSlackConfiguration(SlackNotificationConfiguration().withWebhook("http://someurl"))
     val connectionId = UUID.randomUUID()
     val metadata = jobNotifier.buildNotificationMetadata(connectionId, notificationItem)
-    assert(metadata["connection_id"].toString() == connectionId.toString())
-    assert(metadata.containsKey("notification_type"))
+    assertEquals(connectionId.toString(), metadata["connection_id"].toString())
+    assertTrue(metadata.containsKey("notification_type"))
   }
 
   companion object {
@@ -243,7 +239,7 @@ internal class JobNotifierTest {
         StandardWorkspace()
           .withWorkspaceId(WORKSPACE_ID)
           .withCustomerId(UUID.randomUUID())
-          .withNotifications(java.util.List.of(slackNotification))
+          .withNotifications(listOf(slackNotification))
           .withEmail("")
           .withNotificationSettings(
             NotificationSettings()
@@ -252,12 +248,13 @@ internal class JobNotifierTest {
               .withSendOnConnectionUpdate(noNotificationItem())
               .withSendOnSyncDisabled(customerioAndSlackNotificationItem())
               .withSendOnSyncDisabledWarning(customerioNotificationItem())
-              .withSendOnConnectionUpdateActionRequired(noNotificationItem()),
+              .withSendOnConnectionUpdateActionRequired(noNotificationItem())
+              .withSendOnConnectionSyncQueued(customerioAndSlackNotificationItem()),
           )
 
     private fun slackNotificationItem(): NotificationItem =
       NotificationItem()
-        .withNotificationType(java.util.List.of(Notification.NotificationType.SLACK))
+        .withNotificationType(listOf(Notification.NotificationType.SLACK))
         .withSlackConfiguration(
           SlackNotificationConfiguration()
             .withWebhook("http://random.webhook.url/hooks.slack.com/"),
@@ -269,11 +266,11 @@ internal class JobNotifierTest {
 
     private fun customerioNotificationItem(): NotificationItem =
       NotificationItem()
-        .withNotificationType(java.util.List.of(Notification.NotificationType.CUSTOMERIO))
+        .withNotificationType(listOf(Notification.NotificationType.CUSTOMERIO))
 
     private fun customerioAndSlackNotificationItem(): NotificationItem =
       NotificationItem()
-        .withNotificationType(java.util.List.of(Notification.NotificationType.SLACK, Notification.NotificationType.CUSTOMERIO))
+        .withNotificationType(listOf(Notification.NotificationType.SLACK, Notification.NotificationType.CUSTOMERIO))
         .withSlackConfiguration(
           SlackNotificationConfiguration()
             .withWebhook("http://random.webhook.url/hooks.slack.com/"),

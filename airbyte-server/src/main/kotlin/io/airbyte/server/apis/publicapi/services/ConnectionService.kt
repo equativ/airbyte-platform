@@ -1,18 +1,24 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.services
 
-import io.airbyte.api.model.generated.AirbyteCatalog
-import io.airbyte.api.model.generated.ConnectionCreate
-import io.airbyte.api.model.generated.ConnectionRead
-import io.airbyte.api.model.generated.ConnectionUpdate
-import io.airbyte.api.model.generated.ListConnectionsForWorkspacesRequestBody
-import io.airbyte.api.model.generated.Pagination
 import io.airbyte.api.problems.throwable.generated.UnexpectedProblem
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.ConnectionCreate
+import io.airbyte.api.server.generated.models.ConnectionRead
+import io.airbyte.api.server.generated.models.ConnectionUpdate
+import io.airbyte.api.server.generated.models.ListConnectionsForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.Pagination
 import io.airbyte.commons.server.handlers.ConnectionsHandler
+import io.airbyte.commons.server.handlers.helpers.widenColumnTypesContext
+import io.airbyte.commons.server.handlers.helpers.widenStream
 import io.airbyte.commons.server.support.CurrentUserService
+import io.airbyte.data.helpers.WorkspaceHelper
+import io.airbyte.featureflag.FeatureFlagClient
+import io.airbyte.featureflag.WidenColumnTypes
+import io.airbyte.micronaut.runtime.AirbyteApiConfig
 import io.airbyte.publicApi.server.generated.models.ConnectionCreateRequest
 import io.airbyte.publicApi.server.generated.models.ConnectionPatchRequest
 import io.airbyte.publicApi.server.generated.models.ConnectionResponse
@@ -26,15 +32,14 @@ import io.airbyte.server.apis.publicapi.mappers.ConnectionUpdateMapper
 import io.airbyte.server.apis.publicapi.mappers.ConnectionsResponseMapper
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.annotation.Secondary
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Singleton
-import java.util.Collections
 import java.util.UUID
 
 interface ConnectionService {
   fun createConnection(
     connectionCreateRequest: ConnectionCreateRequest,
     catalogId: UUID,
+    destinationCatalogId: UUID?,
     configuredCatalog: AirbyteCatalog,
     workspaceId: UUID,
   ): ConnectionResponse
@@ -52,8 +57,8 @@ interface ConnectionService {
   ): ConnectionResponse
 
   fun listConnectionsForWorkspaces(
-    workspaceIds: List<UUID> = Collections.emptyList(),
-    tagIds: List<UUID> = Collections.emptyList(),
+    workspaceIds: List<UUID> = emptyList(),
+    tagIds: List<UUID> = emptyList(),
     limit: Int = 20,
     offset: Int = 0,
     includeDeleted: Boolean = false,
@@ -69,16 +74,17 @@ class ConnectionServiceImpl(
   private val sourceService: SourceService,
   private val connectionHandler: ConnectionsHandler,
   private val currentUserService: CurrentUserService,
+  private val airbyteApiConfig: AirbyteApiConfig,
+  private val featureFlagClient: FeatureFlagClient,
+  private val workspaceHelper: WorkspaceHelper,
 ) : ConnectionService {
-  @Value("\${airbyte.api.host}")
-  var publicApiHost: String? = null
-
   /**
    * Creates a connection.
    */
   override fun createConnection(
     connectionCreateRequest: ConnectionCreateRequest,
     catalogId: UUID,
+    destinationCatalogId: UUID?,
     configuredCatalog: AirbyteCatalog,
     workspaceId: UUID,
   ): ConnectionResponse {
@@ -86,6 +92,7 @@ class ConnectionServiceImpl(
       ConnectionCreateMapper.from(
         connectionCreateRequest,
         catalogId,
+        destinationCatalogId,
         configuredCatalog,
       )
 
@@ -162,7 +169,7 @@ class ConnectionServiceImpl(
         connectionId,
         connectionPatchRequest,
         catalogId,
-        configuredCatalog,
+        configuredCatalog?.let { keepWidenedColumns(connectionId, workspaceId, it) },
       )
 
     // this is kept as a string to easily parse the error response to determine if a source or a
@@ -190,6 +197,34 @@ class ConnectionServiceImpl(
   }
 
   /**
+   * [catalog] is built from the discovered catalog. With widening on, each stream's schema is merged column by column
+   * with the saved stream, so a column kept at a supertype isn't replaced by its discovered type.
+   */
+  private fun keepWidenedColumns(
+    connectionId: UUID,
+    workspaceId: UUID,
+    catalog: AirbyteCatalog,
+  ): AirbyteCatalog {
+    val savedConnection = connectionHandler.getConnection(connectionId)
+    val sourceDefinitionId = UUID.fromString(sourceService.getSource(savedConnection.sourceId, false).definitionId)
+    val organizationId = workspaceHelper.getOrganizationForWorkspace(workspaceId)
+    if (!featureFlagClient.boolVariation(WidenColumnTypes, widenColumnTypesContext(organizationId, sourceDefinitionId))) {
+      return catalog
+    }
+
+    val savedStreams = savedConnection.syncCatalog.streams.associateBy { it.stream!!.name to it.stream!!.namespace }
+    return catalog.copy(
+      streams =
+        catalog.streams.map { streamAndConfig ->
+          val stream = streamAndConfig.stream!!
+          val savedStream = savedStreams[stream.name to stream.namespace]?.stream ?: return@map streamAndConfig
+          // Key columns come from the new config, since that's what gets saved.
+          streamAndConfig.copy(stream = widenStream(savedStream, stream, streamAndConfig.config!!))
+        },
+    )
+  }
+
+  /**
    * Lists connections for a set of workspace IDs or all workspaces if none are provided.
    */
   override fun listConnectionsForWorkspaces(
@@ -199,15 +234,18 @@ class ConnectionServiceImpl(
     offset: Int,
     includeDeleted: Boolean,
   ): ConnectionsResponse {
-    val pagination: Pagination = Pagination().pageSize(limit).rowOffset(offset)
-    val workspaceIdsToQuery = workspaceIds.ifEmpty { userService.getAllWorkspaceIdsForUser(currentUserService.getCurrentUser().userId) }
+    val pagination: Pagination = Pagination(pageSize = limit, rowOffset = offset)
+    val currentUserId = currentUserService.getCurrentUser().userId
+    val workspaceIdsToQuery = workspaceIds.ifEmpty { userService.getAllWorkspaceIdsForUser(currentUserId) }
 
     val listConnectionsForWorkspacesRequestBody =
-      ListConnectionsForWorkspacesRequestBody()
-        .workspaceIds(workspaceIdsToQuery)
-        .tagIds(tagIds)
-        .includeDeleted(includeDeleted)
-        .pagination(pagination)
+      ListConnectionsForWorkspacesRequestBody(
+        workspaceIds = workspaceIdsToQuery,
+        userId = currentUserId,
+        tagIds = tagIds,
+        includeDeleted = includeDeleted,
+        pagination = pagination,
+      )
 
     val result =
       kotlin
@@ -226,7 +264,7 @@ class ConnectionServiceImpl(
       includeDeleted,
       limit,
       offset,
-      publicApiHost!!,
+      airbyteApiConfig.host,
     )
   }
 }

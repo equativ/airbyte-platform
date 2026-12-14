@@ -5,9 +5,7 @@ plugins {
 }
 
 dependencies {
-  annotationProcessor(libs.micronaut.openapi)
 
-  ksp(libs.micronaut.openapi)
   ksp(platform(libs.micronaut.platform))
   ksp(libs.bundles.micronaut.annotation.processor)
   ksp(libs.v3.swagger.annotations)
@@ -36,9 +34,7 @@ dependencies {
   testImplementation(libs.bundles.junit)
   testImplementation(libs.bundles.jackson)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
   testImplementation(libs.mockk)
-  testImplementation(libs.kotlin.test.runner.junit5)
 }
 
 val internalApiSpecFile = project(":oss:airbyte-api:server-api").file("src/main/openapi/config.yaml").path
@@ -121,9 +117,11 @@ afterEvaluate {
   }
 }
 
-// Even though Kotlin is excluded on Spotbugs, this project
-// still runs into spotbug issues. Working theory is that
-// generated code is being picked up. Disable as a short-term fix.
-tasks.named("spotbugsMain") {
-  enabled = false
+// Every Kotlin source here is generated; the models annotate constructor parameters (@JsonProperty,
+// @field:Valid, ...). Keep the current parameter-only annotation target and drop the K2 warning that
+// the default will change, which nothing hand-written can act on in this module.
+kotlin {
+  compilerOptions {
+    freeCompilerArgs.add("-Xannotation-default-target=first-only")
+  }
 }

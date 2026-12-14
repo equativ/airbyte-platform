@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.errorreporter
@@ -12,74 +12,68 @@ import io.airbyte.config.AttemptFailureSummary
 import io.airbyte.config.Configs.AirbyteEdition
 import io.airbyte.config.FailureReason
 import io.airbyte.config.Metadata
+import io.airbyte.config.Organization
 import io.airbyte.config.ReleaseStage
 import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.State
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.DestinationService
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.metrics.MetricClient
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import io.mockk.verifyAll
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
-import org.mockito.kotlin.any
-import org.mockito.kotlin.doThrow
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
-import org.mockito.kotlin.verifyNoMoreInteractions
-import org.mockito.kotlin.whenever
-import java.io.IOException
-import java.util.List
-import java.util.Map
+import java.util.Optional
 import java.util.UUID
 
 internal class JobErrorReporterTest {
-  private var actorDefinitionService: ActorDefinitionService? = null
-  private var sourceService: SourceService? = null
-  private var destinationService: DestinationService? = null
-  private var workspaceService: WorkspaceService? = null
+  private lateinit var actorDefinitionService: ActorDefinitionService
+  private lateinit var sourceService: SourceService
+  private lateinit var destinationService: DestinationService
+  private lateinit var workspaceService: WorkspaceService
+  private lateinit var organizationService: OrganizationService
   private lateinit var jobErrorReportingClient: JobErrorReportingClient
-  private var webUrlHelper: WebUrlHelper? = null
-  private var jobErrorReporter: JobErrorReporter? = null
+  private lateinit var webUrlHelper: WebUrlHelper
+  private lateinit var jobErrorReporter: JobErrorReporter
 
   @BeforeEach
   fun setup() {
-    actorDefinitionService = mock<ActorDefinitionService>()
-    sourceService = mock<SourceService>()
-    destinationService = mock<DestinationService>()
-    workspaceService = mock<WorkspaceService>()
-    jobErrorReportingClient = mock<JobErrorReportingClient>()
-    webUrlHelper = mock<WebUrlHelper>()
+    actorDefinitionService = mockk<ActorDefinitionService>()
+    sourceService = mockk<SourceService>()
+    destinationService = mockk<DestinationService>()
+    workspaceService = mockk<WorkspaceService>()
+    organizationService = mockk<OrganizationService>()
+    jobErrorReportingClient = mockk<JobErrorReportingClient>(relaxed = true)
+    webUrlHelper = mockk<WebUrlHelper>()
     jobErrorReporter =
       JobErrorReporter(
-        actorDefinitionService!!,
-        sourceService!!,
-        destinationService!!,
-        workspaceService!!,
+        actorDefinitionService,
+        sourceService,
+        destinationService,
+        workspaceService,
+        organizationService,
         AIRBYTE_EDITION,
         AIRBYTE_VERSION,
-        webUrlHelper!!,
-        jobErrorReportingClient!!,
-        mock<MetricClient>(),
+        webUrlHelper,
+        jobErrorReportingClient,
+        mockk<MetricClient>(relaxed = true),
       )
 
-    whenever(webUrlHelper!!.getConnectionUrl(WORKSPACE_ID, CONNECTION_ID)).thenReturn(CONNECTION_URL)
-    whenever(webUrlHelper!!.getWorkspaceUrl(WORKSPACE_ID)).thenReturn(WORKSPACE_URL)
+    every { webUrlHelper.getConnectionUrl(WORKSPACE_ID, CONNECTION_ID) } returns CONNECTION_URL
+    every { webUrlHelper.getWorkspaceUrl(WORKSPACE_ID) } returns WORKSPACE_URL
   }
 
   @Test
-  @Throws(IOException::class, ConfigNotFoundException::class)
   fun testReportSyncJobFailure() {
-    val mFailureSummary = mock<AttemptFailureSummary>()
+    val mFailureSummary = mockk<AttemptFailureSummary>()
 
     val sourceFailureReason =
       FailureReason()
@@ -102,14 +96,13 @@ internal class JobErrorReporterTest {
     val nonTraceMessageFailureReason = FailureReason().withFailureOrigin(FailureReason.FailureOrigin.SOURCE)
     val replicationFailureReason = FailureReason().withFailureOrigin(FailureReason.FailureOrigin.REPLICATION)
 
-    whenever(mFailureSummary.getFailures()).thenReturn(
-      List.of<FailureReason?>(
+    every { mFailureSummary.failures } returns
+      listOf<FailureReason?>(
         sourceFailureReason,
         destinationFailureReason,
         nonTraceMessageFailureReason,
         replicationFailureReason,
-      ),
-    )
+      )
 
     val syncJobId = 1L
     val jobReportingContext =
@@ -123,103 +116,178 @@ internal class JobErrorReporterTest {
     val attemptConfig =
       AttemptConfigReportingContext(objectMapper.createObjectNode(), objectMapper.createObjectNode(), State())
 
-    whenever(sourceService!!.getSourceDefinitionFromConnection(CONNECTION_ID))
-      .thenReturn(
-        StandardSourceDefinition()
-          .withSourceDefinitionId(SOURCE_DEFINITION_ID)
-          .withName(SOURCE_DEFINITION_NAME),
-      )
+    every { sourceService.getSourceDefinitionFromConnection(CONNECTION_ID) } returns
+      StandardSourceDefinition()
+        .withSourceDefinitionId(SOURCE_DEFINITION_ID)
+        .withName(SOURCE_DEFINITION_NAME)
 
-    whenever(destinationService!!.getDestinationDefinitionFromConnection(CONNECTION_ID))
-      .thenReturn(
-        StandardDestinationDefinition()
-          .withDestinationDefinitionId(DESTINATION_DEFINITION_ID)
-          .withName(DESTINATION_DEFINITION_NAME),
-      )
+    every { destinationService.getDestinationDefinitionFromConnection(CONNECTION_ID) } returns
+      StandardDestinationDefinition()
+        .withDestinationDefinitionId(DESTINATION_DEFINITION_ID)
+        .withName(DESTINATION_DEFINITION_NAME)
 
-    whenever(actorDefinitionService!!.getActorDefinitionVersion(SOURCE_DEFINITION_VERSION_ID))
-      .thenReturn(
-        ActorDefinitionVersion()
-          .withDockerRepository(SOURCE_DOCKER_REPOSITORY)
-          .withDockerImageTag(DOCKER_IMAGE_TAG)
-          .withReleaseStage(SOURCE_RELEASE_STAGE)
-          .withInternalSupportLevel(SOURCE_INTERNAL_SUPPORT_LEVEL),
-      )
+    every { actorDefinitionService.getActorDefinitionVersion(SOURCE_DEFINITION_VERSION_ID) } returns
+      ActorDefinitionVersion()
+        .withDockerRepository(SOURCE_DOCKER_REPOSITORY)
+        .withDockerImageTag(DOCKER_IMAGE_TAG)
+        .withReleaseStage(SOURCE_RELEASE_STAGE)
+        .withInternalSupportLevel(SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    whenever(actorDefinitionService!!.getActorDefinitionVersion(DESTINATION_DEFINITION_VERSION_ID))
-      .thenReturn(
-        ActorDefinitionVersion()
-          .withDockerRepository(DESTINATION_DOCKER_REPOSITORY)
-          .withDockerImageTag(DOCKER_IMAGE_TAG)
-          .withReleaseStage(DESTINATION_RELEASE_STAGE)
-          .withInternalSupportLevel(DESTINATION_INTERNAL_SUPPORT_LEVEL),
-      )
+    every { actorDefinitionService.getActorDefinitionVersion(DESTINATION_DEFINITION_VERSION_ID) } returns
+      ActorDefinitionVersion()
+        .withDockerRepository(DESTINATION_DOCKER_REPOSITORY)
+        .withDockerImageTag(DOCKER_IMAGE_TAG)
+        .withReleaseStage(DESTINATION_RELEASE_STAGE)
+        .withInternalSupportLevel(DESTINATION_INTERNAL_SUPPORT_LEVEL)
 
-    val mWorkspace = mock<StandardWorkspace>()
-    whenever(mWorkspace.getWorkspaceId()).thenReturn(WORKSPACE_ID)
-    whenever(workspaceService!!.getStandardWorkspaceFromConnection(CONNECTION_ID, true)).thenReturn(mWorkspace)
+    val mWorkspace = mockk<StandardWorkspace>()
+    every { mWorkspace.workspaceId } returns WORKSPACE_ID
+    every { workspaceService.getStandardWorkspaceFromConnection(CONNECTION_ID, true) } returns mWorkspace
+    every { workspaceService.getOrganizationIdFromWorkspaceId(WORKSPACE_ID) } returns Optional.of(ORGANIZATION_ID)
+    every { organizationService.getOrganization(ORGANIZATION_ID) } returns Optional.of(Organization().withIsAgentic(false))
 
-    jobErrorReporter!!.reportSyncJobFailure(CONNECTION_ID, mFailureSummary, jobReportingContext, attemptConfig)
+    jobErrorReporter.reportSyncJobFailure(CONNECTION_ID, mFailureSummary, jobReportingContext, attemptConfig)
 
     val expectedSourceMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, syncJobId.toString()),
-        Map.entry<String?, String?>(WORKSPACE_ID_KEY, WORKSPACE_ID.toString()),
-        Map.entry<String?, String?>(WORKSPACE_URL_KEY, WORKSPACE_URL),
-        Map.entry<String?, String?>(CONNECTION_ID_KEY, CONNECTION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTION_URL_KEY, CONNECTION_URL),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, SOURCE),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, READ_COMMAND),
-        Map.entry<String?, String?>(CONNECTOR_DEFINITION_ID_KEY, SOURCE_DEFINITION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, SOURCE_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_NAME_KEY, SOURCE_DEFINITION_NAME),
-        Map.entry<String?, String?>(CONNECTOR_RELEASE_STAGE_KEY, SOURCE_RELEASE_STAGE.toString()),
-        Map.entry<String?, String?>(CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY, SOURCE_INTERNAL_SUPPORT_LEVEL.toString()),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to syncJobId.toString(),
+        WORKSPACE_ID_KEY to WORKSPACE_ID.toString(),
+        WORKSPACE_URL_KEY to WORKSPACE_URL,
+        CONNECTION_ID_KEY to CONNECTION_ID.toString(),
+        CONNECTION_URL_KEY to CONNECTION_URL,
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to SOURCE,
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_COMMAND_KEY to READ_COMMAND,
+        CONNECTOR_DEFINITION_ID_KEY to SOURCE_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to SOURCE_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to SOURCE_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to SOURCE_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to SOURCE_INTERNAL_SUPPORT_LEVEL.toString(),
+        ORGANIZATION_ID_META_KEY to ORGANIZATION_ID.toString(),
       )
 
     val expectedDestinationMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, syncJobId.toString()),
-        Map.entry<String?, String?>(WORKSPACE_ID_KEY, WORKSPACE_ID.toString()),
-        Map.entry<String?, String?>(WORKSPACE_URL_KEY, WORKSPACE_URL),
-        Map.entry<String?, String?>(CONNECTION_ID_KEY, CONNECTION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTION_URL_KEY, CONNECTION_URL),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, "destination"),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, WRITE_COMMAND),
-        Map.entry<String?, String?>(CONNECTOR_DEFINITION_ID_KEY, DESTINATION_DEFINITION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, DESTINATION_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_NAME_KEY, DESTINATION_DEFINITION_NAME),
-        Map.entry<String?, String?>(CONNECTOR_RELEASE_STAGE_KEY, DESTINATION_RELEASE_STAGE.toString()),
-        Map.entry<String?, String?>(CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY, DESTINATION_INTERNAL_SUPPORT_LEVEL.toString()),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to syncJobId.toString(),
+        WORKSPACE_ID_KEY to WORKSPACE_ID.toString(),
+        WORKSPACE_URL_KEY to WORKSPACE_URL,
+        CONNECTION_ID_KEY to CONNECTION_ID.toString(),
+        CONNECTION_URL_KEY to CONNECTION_URL,
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to "destination",
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_COMMAND_KEY to WRITE_COMMAND,
+        CONNECTOR_DEFINITION_ID_KEY to DESTINATION_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to DESTINATION_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to DESTINATION_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to DESTINATION_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to DESTINATION_INTERNAL_SUPPORT_LEVEL.toString(),
+        ORGANIZATION_ID_META_KEY to ORGANIZATION_ID.toString(),
       )
 
-    verify(jobErrorReportingClient).reportJobFailureReason(
-      mWorkspace,
-      sourceFailureReason,
-      SOURCE_DOCKER_IMAGE,
-      expectedSourceMetadata,
-      attemptConfig,
-    )
-    verify(jobErrorReportingClient).reportJobFailureReason(
-      mWorkspace,
-      destinationFailureReason,
-      DESTINATION_DOCKER_IMAGE,
-      expectedDestinationMetadata,
-      attemptConfig,
-    )
-    verifyNoMoreInteractions(jobErrorReportingClient)
+    verifyAll {
+      jobErrorReportingClient.reportJobFailureReason(
+        mWorkspace,
+        sourceFailureReason,
+        SOURCE_DOCKER_IMAGE,
+        expectedSourceMetadata,
+        attemptConfig,
+      )
+      jobErrorReportingClient.reportJobFailureReason(
+        mWorkspace,
+        destinationFailureReason,
+        DESTINATION_DOCKER_IMAGE,
+        expectedDestinationMetadata,
+        attemptConfig,
+      )
+    }
   }
 
   @Test
-  @Throws(ConfigNotFoundException::class, IOException::class, ConfigNotFoundException::class)
+  fun testReportSyncJobFailureIncludesIsAgenticTrue() {
+    val mFailureSummary = mockk<AttemptFailureSummary>()
+
+    val sourceFailureReason =
+      FailureReason()
+        .withMetadata(
+          Metadata()
+            .withAdditionalProperty(FROM_TRACE_MESSAGE, true)
+            .withAdditionalProperty(CONNECTOR_COMMAND_KEY, READ_COMMAND),
+        ).withFailureOrigin(FailureReason.FailureOrigin.SOURCE)
+        .withFailureType(FailureReason.FailureType.SYSTEM_ERROR)
+
+    every { mFailureSummary.failures } returns listOf<FailureReason?>(sourceFailureReason)
+
+    val syncJobId = 1L
+    val jobReportingContext =
+      SyncJobReportingContext(
+        syncJobId,
+        SOURCE_DEFINITION_VERSION_ID,
+        DESTINATION_DEFINITION_VERSION_ID,
+      )
+
+    val objectMapper = ObjectMapper()
+    val attemptConfig =
+      AttemptConfigReportingContext(objectMapper.createObjectNode(), objectMapper.createObjectNode(), State())
+
+    every { sourceService.getSourceDefinitionFromConnection(CONNECTION_ID) } returns
+      StandardSourceDefinition()
+        .withSourceDefinitionId(SOURCE_DEFINITION_ID)
+        .withName(SOURCE_DEFINITION_NAME)
+
+    every { actorDefinitionService.getActorDefinitionVersion(SOURCE_DEFINITION_VERSION_ID) } returns
+      ActorDefinitionVersion()
+        .withDockerRepository(SOURCE_DOCKER_REPOSITORY)
+        .withDockerImageTag(DOCKER_IMAGE_TAG)
+        .withReleaseStage(SOURCE_RELEASE_STAGE)
+        .withInternalSupportLevel(SOURCE_INTERNAL_SUPPORT_LEVEL)
+
+    val mWorkspace = mockk<StandardWorkspace>()
+    every { mWorkspace.workspaceId } returns WORKSPACE_ID
+    every { workspaceService.getStandardWorkspaceFromConnection(CONNECTION_ID, true) } returns mWorkspace
+    every { workspaceService.getOrganizationIdFromWorkspaceId(WORKSPACE_ID) } returns Optional.of(ORGANIZATION_ID)
+    every { organizationService.getOrganization(ORGANIZATION_ID) } returns Optional.of(Organization().withIsAgentic(true))
+
+    jobErrorReporter.reportSyncJobFailure(CONNECTION_ID, mFailureSummary, jobReportingContext, attemptConfig)
+
+    val expectedSourceMetadata =
+      mapOf<String?, String?>(
+        JOB_ID_KEY to syncJobId.toString(),
+        WORKSPACE_ID_KEY to WORKSPACE_ID.toString(),
+        WORKSPACE_URL_KEY to WORKSPACE_URL,
+        CONNECTION_ID_KEY to CONNECTION_ID.toString(),
+        CONNECTION_URL_KEY to CONNECTION_URL,
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to SOURCE,
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_COMMAND_KEY to READ_COMMAND,
+        CONNECTOR_DEFINITION_ID_KEY to SOURCE_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to SOURCE_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to SOURCE_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to SOURCE_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to SOURCE_INTERNAL_SUPPORT_LEVEL.toString(),
+        ORGANIZATION_ID_META_KEY to ORGANIZATION_ID.toString(),
+        IS_AGENTIC_KEY to "true",
+      )
+
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(
+        mWorkspace,
+        sourceFailureReason,
+        SOURCE_DOCKER_IMAGE,
+        expectedSourceMetadata,
+        attemptConfig,
+      )
+    }
+  }
+
+  @Test
   fun testReportSyncJobFailureDoesNotThrow() {
-    val mFailureSummary = mock<AttemptFailureSummary>()
+    val mFailureSummary = mockk<AttemptFailureSummary>()
     val jobContext = SyncJobReportingContext(1L, SOURCE_DEFINITION_VERSION_ID, DESTINATION_DEFINITION_VERSION_ID)
 
     val sourceFailureReason =
@@ -232,60 +300,55 @@ internal class JobErrorReporterTest {
     val attemptConfig =
       AttemptConfigReportingContext(objectMapper.createObjectNode(), objectMapper.createObjectNode(), State())
 
-    whenever(mFailureSummary.getFailures()).thenReturn(List.of<FailureReason?>(sourceFailureReason))
+    every { mFailureSummary.failures } returns listOf<FailureReason?>(sourceFailureReason)
 
-    whenever(sourceService!!.getSourceDefinitionFromConnection(CONNECTION_ID))
-      .thenReturn(
-        StandardSourceDefinition()
-          .withSourceDefinitionId(SOURCE_DEFINITION_ID)
-          .withName(SOURCE_DEFINITION_NAME),
-      )
+    every { sourceService.getSourceDefinitionFromConnection(CONNECTION_ID) } returns
+      StandardSourceDefinition()
+        .withSourceDefinitionId(SOURCE_DEFINITION_ID)
+        .withName(SOURCE_DEFINITION_NAME)
 
-    whenever(actorDefinitionService!!.getActorDefinitionVersion(SOURCE_DEFINITION_VERSION_ID))
-      .thenReturn(
-        ActorDefinitionVersion()
-          .withDockerRepository(SOURCE_DOCKER_REPOSITORY)
-          .withDockerImageTag(DOCKER_IMAGE_TAG)
-          .withReleaseStage(SOURCE_RELEASE_STAGE),
-      )
+    every { actorDefinitionService.getActorDefinitionVersion(SOURCE_DEFINITION_VERSION_ID) } returns
+      ActorDefinitionVersion()
+        .withDockerRepository(SOURCE_DOCKER_REPOSITORY)
+        .withDockerImageTag(DOCKER_IMAGE_TAG)
+        .withReleaseStage(SOURCE_RELEASE_STAGE)
 
-    val mWorkspace = mock<StandardWorkspace>()
-    whenever(mWorkspace.getWorkspaceId()).thenReturn(WORKSPACE_ID)
-    whenever(workspaceService!!.getStandardWorkspaceFromConnection(CONNECTION_ID, true)).thenReturn(mWorkspace)
-    whenever(webUrlHelper!!.getConnectionUrl(WORKSPACE_ID, CONNECTION_ID)).thenReturn(CONNECTION_URL)
+    val mWorkspace = mockk<StandardWorkspace>()
+    every { mWorkspace.workspaceId } returns WORKSPACE_ID
+    every { workspaceService.getStandardWorkspaceFromConnection(CONNECTION_ID, true) } returns mWorkspace
+    every { webUrlHelper.getConnectionUrl(WORKSPACE_ID, CONNECTION_ID) } returns CONNECTION_URL
+    every { workspaceService.getOrganizationIdFromWorkspaceId(WORKSPACE_ID) } returns Optional.empty()
 
-    doThrow(RuntimeException("some exception"))
-      .whenever(jobErrorReportingClient)
-      .reportJobFailureReason(
+    every {
+      jobErrorReportingClient.reportJobFailureReason(
         any<StandardWorkspace>(),
-        eq(sourceFailureReason),
+        sourceFailureReason,
         any<String>(),
-        any<kotlin.collections.Map<String?, String?>>(),
+        any<Map<String?, String?>>(),
         any<AttemptConfigReportingContext>(),
       )
+    } throws RuntimeException("some exception")
 
-    Assertions.assertDoesNotThrow(
-      Executable {
-        jobErrorReporter!!.reportSyncJobFailure(
-          CONNECTION_ID,
-          mFailureSummary,
-          jobContext,
-          attemptConfig,
-        )
-      },
-    )
-    verify(jobErrorReportingClient, times(1))
-      .reportJobFailureReason(
+    Assertions.assertDoesNotThrow {
+      jobErrorReporter.reportSyncJobFailure(
+        CONNECTION_ID,
+        mFailureSummary,
+        jobContext,
+        attemptConfig,
+      )
+    }
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(
         any<StandardWorkspace>(),
         any<FailureReason>(),
         any<String>(),
-        any<kotlin.collections.Map<String?, String?>>(),
+        any<Map<String?, String?>>(),
         any<AttemptConfigReportingContext>(),
       )
+    }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testReportSourceCheckJobFailureNullWorkspaceId() {
     val failureReason =
       FailureReason()
@@ -299,37 +362,34 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, SOURCE_RELEASE_STAGE, SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    whenever(sourceService!!.getStandardSourceDefinition(SOURCE_DEFINITION_ID))
-      .thenReturn(
-        StandardSourceDefinition()
-          .withSourceDefinitionId(SOURCE_DEFINITION_ID)
-          .withName(SOURCE_DEFINITION_NAME),
-      )
+    every { sourceService.getStandardSourceDefinition(SOURCE_DEFINITION_ID) } returns
+      StandardSourceDefinition()
+        .withSourceDefinitionId(SOURCE_DEFINITION_ID)
+        .withName(SOURCE_DEFINITION_NAME)
 
-    jobErrorReporter!!.reportSourceCheckJobFailure(SOURCE_DEFINITION_ID, null, failureReason, jobContext)
+    jobErrorReporter.reportSourceCheckJobFailure(SOURCE_DEFINITION_ID, null, failureReason, jobContext)
 
     val expectedMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, JOB_ID.toString()),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, SOURCE),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_DEFINITION_ID_KEY, SOURCE_DEFINITION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, SOURCE_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_NAME_KEY, SOURCE_DEFINITION_NAME),
-        Map.entry<String?, String?>(CONNECTOR_RELEASE_STAGE_KEY, SOURCE_RELEASE_STAGE.toString()),
-        Map.entry<String?, String?>(CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY, SOURCE_INTERNAL_SUPPORT_LEVEL.toString()),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, CHECK_COMMAND),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to JOB_ID.toString(),
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to SOURCE,
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_DEFINITION_ID_KEY to SOURCE_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to SOURCE_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to SOURCE_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to SOURCE_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to SOURCE_INTERNAL_SUPPORT_LEVEL.toString(),
+        CONNECTOR_COMMAND_KEY to CHECK_COMMAND,
       )
 
-    verify(jobErrorReportingClient)
-      .reportJobFailureReason(null, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
-    verifyNoMoreInteractions(jobErrorReportingClient)
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(null, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
+    }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testDoNotReportSourceCheckJobFailureFromOtherOrigins() {
     val failureReason =
       FailureReason()
@@ -343,13 +403,12 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, SOURCE_RELEASE_STAGE, SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    jobErrorReporter!!.reportSourceCheckJobFailure(SOURCE_DEFINITION_ID, WORKSPACE_ID, failureReason, jobContext)
+    jobErrorReporter.reportSourceCheckJobFailure(SOURCE_DEFINITION_ID, WORKSPACE_ID, failureReason, jobContext)
 
-    verifyNoInteractions(jobErrorReportingClient)
+    verify(exactly = 0) { jobErrorReportingClient.reportJobFailureReason(any(), any(), any(), any(), any()) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testReportDestinationCheckJobFailure() {
     val failureReason =
       FailureReason()
@@ -363,43 +422,43 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, DESTINATION_DOCKER_IMAGE, DESTINATION_RELEASE_STAGE, DESTINATION_INTERNAL_SUPPORT_LEVEL)
 
-    whenever(destinationService!!.getStandardDestinationDefinition(DESTINATION_DEFINITION_ID))
-      .thenReturn(
-        StandardDestinationDefinition()
-          .withDestinationDefinitionId(DESTINATION_DEFINITION_ID)
-          .withName(DESTINATION_DEFINITION_NAME),
-      )
+    every { destinationService.getStandardDestinationDefinition(DESTINATION_DEFINITION_ID) } returns
+      StandardDestinationDefinition()
+        .withDestinationDefinitionId(DESTINATION_DEFINITION_ID)
+        .withName(DESTINATION_DEFINITION_NAME)
 
-    val mWorkspace = mock<StandardWorkspace>()
-    whenever(mWorkspace.getWorkspaceId()).thenReturn(WORKSPACE_ID)
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true)).thenReturn(mWorkspace)
+    val mWorkspace = mockk<StandardWorkspace>()
+    every { mWorkspace.workspaceId } returns WORKSPACE_ID
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns mWorkspace
+    every { workspaceService.getOrganizationIdFromWorkspaceId(WORKSPACE_ID) } returns Optional.of(ORGANIZATION_ID)
+    every { organizationService.getOrganization(ORGANIZATION_ID) } returns Optional.of(Organization().withIsAgentic(false))
 
-    jobErrorReporter!!.reportDestinationCheckJobFailure(DESTINATION_DEFINITION_ID, WORKSPACE_ID, failureReason, jobContext)
+    jobErrorReporter.reportDestinationCheckJobFailure(DESTINATION_DEFINITION_ID, WORKSPACE_ID, failureReason, jobContext)
 
     val expectedMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, JOB_ID.toString()),
-        Map.entry<String?, String?>(WORKSPACE_ID_KEY, WORKSPACE_ID.toString()),
-        Map.entry<String?, String?>(WORKSPACE_URL_KEY, WORKSPACE_URL),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, "destination"),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_DEFINITION_ID_KEY, DESTINATION_DEFINITION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, DESTINATION_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_NAME_KEY, DESTINATION_DEFINITION_NAME),
-        Map.entry<String?, String?>(CONNECTOR_RELEASE_STAGE_KEY, DESTINATION_RELEASE_STAGE.toString()),
-        Map.entry<String?, String?>(CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY, DESTINATION_INTERNAL_SUPPORT_LEVEL.toString()),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, CHECK_COMMAND),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to JOB_ID.toString(),
+        WORKSPACE_ID_KEY to WORKSPACE_ID.toString(),
+        WORKSPACE_URL_KEY to WORKSPACE_URL,
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to "destination",
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_DEFINITION_ID_KEY to DESTINATION_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to DESTINATION_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to DESTINATION_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to DESTINATION_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to DESTINATION_INTERNAL_SUPPORT_LEVEL.toString(),
+        CONNECTOR_COMMAND_KEY to CHECK_COMMAND,
+        ORGANIZATION_ID_META_KEY to ORGANIZATION_ID.toString(),
       )
 
-    verify(jobErrorReportingClient)
-      .reportJobFailureReason(mWorkspace, failureReason, DESTINATION_DOCKER_IMAGE, expectedMetadata, null)
-    verifyNoMoreInteractions(jobErrorReportingClient)
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(mWorkspace, failureReason, DESTINATION_DOCKER_IMAGE, expectedMetadata, null)
+    }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testDoNotReportDestinationCheckJobFailureFromOtherOrigins() {
     val failureReason =
       FailureReason()
@@ -413,13 +472,12 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, DESTINATION_DOCKER_IMAGE, DESTINATION_RELEASE_STAGE, DESTINATION_INTERNAL_SUPPORT_LEVEL)
 
-    jobErrorReporter!!.reportDestinationCheckJobFailure(DESTINATION_DEFINITION_ID, WORKSPACE_ID, failureReason, jobContext)
+    jobErrorReporter.reportDestinationCheckJobFailure(DESTINATION_DEFINITION_ID, WORKSPACE_ID, failureReason, jobContext)
 
-    verifyNoInteractions(jobErrorReportingClient)
+    verify(exactly = 0) { jobErrorReportingClient.reportJobFailureReason(any(), any(), any(), any(), any()) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testReportDestinationCheckJobFailureNullWorkspaceId() {
     val failureReason =
       FailureReason()
@@ -433,37 +491,34 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, DESTINATION_DOCKER_IMAGE, DESTINATION_RELEASE_STAGE, DESTINATION_INTERNAL_SUPPORT_LEVEL)
 
-    whenever(destinationService!!.getStandardDestinationDefinition(DESTINATION_DEFINITION_ID))
-      .thenReturn(
-        StandardDestinationDefinition()
-          .withDestinationDefinitionId(DESTINATION_DEFINITION_ID)
-          .withName(DESTINATION_DEFINITION_NAME),
-      )
+    every { destinationService.getStandardDestinationDefinition(DESTINATION_DEFINITION_ID) } returns
+      StandardDestinationDefinition()
+        .withDestinationDefinitionId(DESTINATION_DEFINITION_ID)
+        .withName(DESTINATION_DEFINITION_NAME)
 
-    jobErrorReporter!!.reportDestinationCheckJobFailure(DESTINATION_DEFINITION_ID, null, failureReason, jobContext)
+    jobErrorReporter.reportDestinationCheckJobFailure(DESTINATION_DEFINITION_ID, null, failureReason, jobContext)
 
     val expectedMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, JOB_ID.toString()),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, "destination"),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_DEFINITION_ID_KEY, DESTINATION_DEFINITION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, DESTINATION_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_NAME_KEY, DESTINATION_DEFINITION_NAME),
-        Map.entry<String?, String?>(CONNECTOR_RELEASE_STAGE_KEY, DESTINATION_RELEASE_STAGE.toString()),
-        Map.entry<String?, String?>(CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY, DESTINATION_INTERNAL_SUPPORT_LEVEL.toString()),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, CHECK_COMMAND),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to JOB_ID.toString(),
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to "destination",
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_DEFINITION_ID_KEY to DESTINATION_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to DESTINATION_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to DESTINATION_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to DESTINATION_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to DESTINATION_INTERNAL_SUPPORT_LEVEL.toString(),
+        CONNECTOR_COMMAND_KEY to CHECK_COMMAND,
       )
 
-    verify(jobErrorReportingClient)
-      .reportJobFailureReason(null, failureReason, DESTINATION_DOCKER_IMAGE, expectedMetadata, null)
-    verifyNoMoreInteractions(jobErrorReportingClient)
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(null, failureReason, DESTINATION_DOCKER_IMAGE, expectedMetadata, null)
+    }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testReportDiscoverJobFailure() {
     val failureReason =
       FailureReason()
@@ -477,43 +532,43 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, SOURCE_RELEASE_STAGE, SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    whenever(sourceService!!.getStandardSourceDefinition(SOURCE_DEFINITION_ID))
-      .thenReturn(
-        StandardSourceDefinition()
-          .withSourceDefinitionId(SOURCE_DEFINITION_ID)
-          .withName(SOURCE_DEFINITION_NAME),
-      )
+    every { sourceService.getStandardSourceDefinition(SOURCE_DEFINITION_ID) } returns
+      StandardSourceDefinition()
+        .withSourceDefinitionId(SOURCE_DEFINITION_ID)
+        .withName(SOURCE_DEFINITION_NAME)
 
-    val mWorkspace = mock<StandardWorkspace>()
-    whenever(mWorkspace.getWorkspaceId()).thenReturn(WORKSPACE_ID)
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true)).thenReturn(mWorkspace)
+    val mWorkspace = mockk<StandardWorkspace>()
+    every { mWorkspace.workspaceId } returns WORKSPACE_ID
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns mWorkspace
+    every { workspaceService.getOrganizationIdFromWorkspaceId(WORKSPACE_ID) } returns Optional.of(ORGANIZATION_ID)
+    every { organizationService.getOrganization(ORGANIZATION_ID) } returns Optional.of(Organization().withIsAgentic(false))
 
-    jobErrorReporter!!.reportDiscoverJobFailure(SOURCE_DEFINITION_ID, ActorType.SOURCE, WORKSPACE_ID, failureReason, jobContext)
+    jobErrorReporter.reportDiscoverJobFailure(SOURCE_DEFINITION_ID, ActorType.SOURCE, WORKSPACE_ID, failureReason, jobContext)
 
     val expectedMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, JOB_ID.toString()),
-        Map.entry<String?, String?>(WORKSPACE_ID_KEY, WORKSPACE_ID.toString()),
-        Map.entry<String?, String?>(WORKSPACE_URL_KEY, WORKSPACE_URL),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, SOURCE),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_DEFINITION_ID_KEY, SOURCE_DEFINITION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, SOURCE_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_NAME_KEY, SOURCE_DEFINITION_NAME),
-        Map.entry<String?, String?>(CONNECTOR_RELEASE_STAGE_KEY, SOURCE_RELEASE_STAGE.toString()),
-        Map.entry<String?, String?>(CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY, SOURCE_INTERNAL_SUPPORT_LEVEL.toString()),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, DISCOVER_COMMAND),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to JOB_ID.toString(),
+        WORKSPACE_ID_KEY to WORKSPACE_ID.toString(),
+        WORKSPACE_URL_KEY to WORKSPACE_URL,
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to SOURCE,
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_DEFINITION_ID_KEY to SOURCE_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to SOURCE_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to SOURCE_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to SOURCE_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to SOURCE_INTERNAL_SUPPORT_LEVEL.toString(),
+        CONNECTOR_COMMAND_KEY to DISCOVER_COMMAND,
+        ORGANIZATION_ID_META_KEY to ORGANIZATION_ID.toString(),
       )
 
-    verify(jobErrorReportingClient)
-      .reportJobFailureReason(mWorkspace, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
-    verifyNoMoreInteractions(jobErrorReportingClient)
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(mWorkspace, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
+    }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun testReportDiscoverJobFailureNullWorkspaceId() {
     val failureReason =
       FailureReason()
@@ -527,37 +582,34 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, SOURCE_RELEASE_STAGE, SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    whenever(sourceService!!.getStandardSourceDefinition(SOURCE_DEFINITION_ID))
-      .thenReturn(
-        StandardSourceDefinition()
-          .withSourceDefinitionId(SOURCE_DEFINITION_ID)
-          .withName(SOURCE_DEFINITION_NAME),
-      )
+    every { sourceService.getStandardSourceDefinition(SOURCE_DEFINITION_ID) } returns
+      StandardSourceDefinition()
+        .withSourceDefinitionId(SOURCE_DEFINITION_ID)
+        .withName(SOURCE_DEFINITION_NAME)
 
-    jobErrorReporter!!.reportDiscoverJobFailure(SOURCE_DEFINITION_ID, ActorType.SOURCE, null, failureReason, jobContext)
+    jobErrorReporter.reportDiscoverJobFailure(SOURCE_DEFINITION_ID, ActorType.SOURCE, null, failureReason, jobContext)
 
     val expectedMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, JOB_ID.toString()),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, SOURCE),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_DEFINITION_ID_KEY, SOURCE_DEFINITION_ID.toString()),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, SOURCE_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_NAME_KEY, SOURCE_DEFINITION_NAME),
-        Map.entry<String?, String?>(CONNECTOR_RELEASE_STAGE_KEY, SOURCE_RELEASE_STAGE.toString()),
-        Map.entry<String?, String?>(CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY, SOURCE_INTERNAL_SUPPORT_LEVEL.toString()),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, DISCOVER_COMMAND),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to JOB_ID.toString(),
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to SOURCE,
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_DEFINITION_ID_KEY to SOURCE_DEFINITION_ID.toString(),
+        CONNECTOR_REPOSITORY_KEY to SOURCE_DOCKER_REPOSITORY,
+        CONNECTOR_NAME_KEY to SOURCE_DEFINITION_NAME,
+        CONNECTOR_RELEASE_STAGE_KEY to SOURCE_RELEASE_STAGE.toString(),
+        CONNECTOR_INTERNAL_SUPPORT_LEVEL_KEY to SOURCE_INTERNAL_SUPPORT_LEVEL.toString(),
+        CONNECTOR_COMMAND_KEY to DISCOVER_COMMAND,
       )
 
-    verify(jobErrorReportingClient)
-      .reportJobFailureReason(null, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
-    verifyNoMoreInteractions(jobErrorReportingClient)
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(null, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
+    }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testDoNotReportDiscoverJobFailureFromOtherOrigins() {
     val failureReason =
       FailureReason()
@@ -571,9 +623,9 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, SOURCE_RELEASE_STAGE, SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    jobErrorReporter!!.reportDiscoverJobFailure(SOURCE_DEFINITION_ID, ActorType.SOURCE, WORKSPACE_ID, failureReason, jobContext)
+    jobErrorReporter.reportDiscoverJobFailure(SOURCE_DEFINITION_ID, ActorType.SOURCE, WORKSPACE_ID, failureReason, jobContext)
 
-    verifyNoInteractions(jobErrorReportingClient)
+    verify(exactly = 0) { jobErrorReportingClient.reportJobFailureReason(any(), any(), any(), any(), any()) }
   }
 
   @Test
@@ -589,22 +641,22 @@ internal class JobErrorReporterTest {
 
     val jobContext = ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, null, null)
 
-    jobErrorReporter!!.reportSpecJobFailure(failureReason, jobContext)
+    jobErrorReporter.reportSpecJobFailure(failureReason, jobContext)
 
     val expectedMetadata =
-      Map.ofEntries<String?, String?>(
-        Map.entry<String?, String?>(JOB_ID_KEY, JOB_ID.toString()),
-        Map.entry<String?, String?>(AIRBYTE_EDITION_KEY, AIRBYTE_EDITION.name),
-        Map.entry<String?, String?>(AIRBYTE_VERSION_KEY, AIRBYTE_VERSION),
-        Map.entry<String?, String?>(FAILURE_ORIGIN_KEY, SOURCE),
-        Map.entry<String?, String?>(FAILURE_TYPE_KEY, SYSTEM_ERROR),
-        Map.entry<String?, String?>(CONNECTOR_REPOSITORY_KEY, SOURCE_DOCKER_REPOSITORY),
-        Map.entry<String?, String?>(CONNECTOR_COMMAND_KEY, SPEC_COMMAND),
+      mapOf<String?, String?>(
+        JOB_ID_KEY to JOB_ID.toString(),
+        AIRBYTE_EDITION_KEY to AIRBYTE_EDITION.name,
+        AIRBYTE_VERSION_KEY to AIRBYTE_VERSION,
+        FAILURE_ORIGIN_KEY to SOURCE,
+        FAILURE_TYPE_KEY to SYSTEM_ERROR,
+        CONNECTOR_REPOSITORY_KEY to SOURCE_DOCKER_REPOSITORY,
+        CONNECTOR_COMMAND_KEY to SPEC_COMMAND,
       )
 
-    verify(jobErrorReportingClient)
-      .reportJobFailureReason(null, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
-    verifyNoMoreInteractions(jobErrorReportingClient)
+    verify(exactly = 1) {
+      jobErrorReportingClient.reportJobFailureReason(null, failureReason, SOURCE_DOCKER_IMAGE, expectedMetadata, null)
+    }
   }
 
   @Test
@@ -621,9 +673,9 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, SOURCE_RELEASE_STAGE, SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    jobErrorReporter!!.reportSpecJobFailure(failureReason, jobContext)
+    jobErrorReporter.reportSpecJobFailure(failureReason, jobContext)
 
-    verifyNoInteractions(jobErrorReportingClient)
+    verify(exactly = 0) { jobErrorReportingClient.reportJobFailureReason(any(), any(), any(), any(), any()) }
   }
 
   @Test
@@ -658,16 +710,17 @@ internal class JobErrorReporterTest {
     val jobContext =
       ConnectorJobReportingContext(JOB_ID, SOURCE_DOCKER_IMAGE, SOURCE_RELEASE_STAGE, SOURCE_INTERNAL_SUPPORT_LEVEL)
 
-    jobErrorReporter!!.reportSpecJobFailure(readFailureReason, jobContext)
-    jobErrorReporter!!.reportSpecJobFailure(discoverFailureReason, jobContext)
-    jobErrorReporter!!.reportSpecJobFailure(checkFailureReason, jobContext)
+    jobErrorReporter.reportSpecJobFailure(readFailureReason, jobContext)
+    jobErrorReporter.reportSpecJobFailure(discoverFailureReason, jobContext)
+    jobErrorReporter.reportSpecJobFailure(checkFailureReason, jobContext)
 
-    verifyNoInteractions(jobErrorReportingClient)
+    verify(exactly = 0) { jobErrorReportingClient.reportJobFailureReason(any(), any(), any(), any(), any()) }
   }
 
   companion object {
     private val JOB_ID: UUID = UUID.randomUUID()
     private val WORKSPACE_ID: UUID = UUID.randomUUID()
+    private val ORGANIZATION_ID: UUID = UUID.randomUUID()
     private val CONNECTION_ID: UUID = UUID.randomUUID()
     private const val CONNECTION_URL = "http://localhost:8000/connection/my_connection"
     private const val WORKSPACE_URL = "http://localhost:8000/workspace/my_workspace"
@@ -679,14 +732,14 @@ internal class JobErrorReporterTest {
     private val SOURCE_DEFINITION_VERSION_ID: UUID = UUID.randomUUID()
     private const val SOURCE_DEFINITION_NAME = "stripe"
     private const val SOURCE_DOCKER_REPOSITORY = "airbyte/source-stripe"
-    private val SOURCE_DOCKER_IMAGE: String = SOURCE_DOCKER_REPOSITORY + ":" + DOCKER_IMAGE_TAG
+    private const val SOURCE_DOCKER_IMAGE: String = "$SOURCE_DOCKER_REPOSITORY:$DOCKER_IMAGE_TAG"
     private val SOURCE_RELEASE_STAGE = ReleaseStage.BETA
     private const val SOURCE_INTERNAL_SUPPORT_LEVEL = 200L
     private val DESTINATION_DEFINITION_ID: UUID = UUID.randomUUID()
     private val DESTINATION_DEFINITION_VERSION_ID: UUID = UUID.randomUUID()
     private const val DESTINATION_DEFINITION_NAME = "snowflake"
     private const val DESTINATION_DOCKER_REPOSITORY = "airbyte/destination-snowflake"
-    private val DESTINATION_DOCKER_IMAGE: String = DESTINATION_DOCKER_REPOSITORY + ":" + DOCKER_IMAGE_TAG
+    private const val DESTINATION_DOCKER_IMAGE: String = "$DESTINATION_DOCKER_REPOSITORY:$DOCKER_IMAGE_TAG"
     private val DESTINATION_RELEASE_STAGE = ReleaseStage.BETA
     private const val DESTINATION_INTERNAL_SUPPORT_LEVEL = 100L
     private const val FROM_TRACE_MESSAGE = "from_trace_message"
@@ -712,5 +765,7 @@ internal class JobErrorReporterTest {
     private const val SPEC_COMMAND = "spec"
     private const val READ_COMMAND = "read"
     private const val WRITE_COMMAND = "write"
+    private const val ORGANIZATION_ID_META_KEY = "organization_id"
+    private const val IS_AGENTIC_KEY = "is_agentic"
   }
 }

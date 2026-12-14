@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
@@ -10,14 +10,15 @@ import io.airbyte.container.orchestrator.persistence.SyncPersistence
 import io.airbyte.container.orchestrator.worker.context.ReplicationInputFeatureFlagReader
 import io.airbyte.featureflag.LogConnectorMessages
 import io.airbyte.featureflag.LogStateMsgs
+import io.airbyte.micronaut.runtime.AirbyteContainerOrchestratorConfig
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.protocol.models.v0.AirbyteAnalyticsTraceMessage
 import io.airbyte.protocol.models.v0.AirbyteMessage
 import io.airbyte.protocol.models.v0.AirbyteTraceMessage
 import io.airbyte.workers.helper.FailureHelper
+import io.airbyte.workers.helper.MAX_FAILURES_TO_KEEP
 import io.airbyte.workers.models.ArchitectureConstants
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 
@@ -34,13 +35,13 @@ class AirbyteMessageTracker(
   private val replicationInputFeatureFlagReader: ReplicationInputFeatureFlagReader,
   private val replicationInput: ReplicationInput,
   @Named("syncPersistence") private val syncPersistence: SyncPersistence,
-  @Value("\${airbyte.platform-mode}") private val platformMode: String,
+  private val airbyteContainerOrchestratorConfig: AirbyteContainerOrchestratorConfig,
 ) {
   private val dstErrorTraceMsgs = mutableListOf<AirbyteTraceMessage>()
   private val srcErrorTraceMsgs = mutableListOf<AirbyteTraceMessage>()
   private val sourceDockerImage = replicationInput.sourceLauncherConfig.dockerImage
   private val destinationDockerImage = replicationInput.destinationLauncherConfig.dockerImage
-  private val isBookkeeperMode: Boolean = platformMode == ArchitectureConstants.BOOKKEEPER
+  private val isBookkeeperMode: Boolean = airbyteContainerOrchestratorConfig.platformMode.equals(ArchitectureConstants.BOOKKEEPER, true)
 
   /**
    * Accepts an AirbyteMessage emitted from a source and tracks any metadata about it that is required
@@ -94,7 +95,15 @@ class AirbyteMessageTracker(
       srcErrorTraceMsgs.map {
         FailureHelper.sourceFailure(it, jobId, attempt)
       } + dstErrorTraceMsgs.map { FailureHelper.destinationFailure(it, jobId, attempt) }
-    return allErrors.sortedBy { it.timestamp }
+    val sortedErrors = allErrors.sortedBy { it.timestamp }
+    if (sortedErrors.size <= MAX_FAILURES_TO_KEEP) {
+      return sortedErrors
+    }
+
+    val droppedCount = sortedErrors.size - MAX_FAILURES_TO_KEEP
+    logger.warn { "Truncated $droppedCount additional connector error trace messages to prevent serialization issues" }
+    return sortedErrors.take(MAX_FAILURES_TO_KEEP) +
+      FailureHelper.truncationNotice("Truncated $droppedCount additional connector error trace messages to prevent serialization issues")
   }
 
   /**

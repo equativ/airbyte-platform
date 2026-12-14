@@ -1,16 +1,20 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.controllers
 
 import io.airbyte.api.problems.throwable.generated.ResourceNotFoundProblem
-import io.airbyte.commons.auth.config.TokenExpirationConfig
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
 import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
 import io.airbyte.commons.server.support.CurrentUserService
 import io.airbyte.config.Application
 import io.airbyte.config.AuthenticatedUser
 import io.airbyte.data.services.ApplicationService
+import io.airbyte.metrics.lib.ApmTraceUtils
+import io.airbyte.metrics.lib.MetricTags
+import io.airbyte.micronaut.runtime.AirbyteAuthConfig
 import io.airbyte.publicApi.server.generated.apis.PublicApplicationsApi
 import io.airbyte.publicApi.server.generated.models.ApplicationCreate
 import io.airbyte.publicApi.server.generated.models.ApplicationRead
@@ -25,6 +29,8 @@ import io.airbyte.server.apis.publicapi.constants.DELETE
 import io.airbyte.server.apis.publicapi.constants.GET
 import io.airbyte.server.apis.publicapi.constants.POST
 import io.airbyte.server.apis.publicapi.mappers.toApplicationRead
+import io.airbyte.server.auth.PublicCurrentUserRule
+import io.airbyte.server.auth.PublicOwnedApplicationRule
 import io.micronaut.context.annotation.Requires
 import io.micronaut.http.annotation.Controller
 import io.micronaut.scheduling.annotation.ExecuteOn
@@ -39,11 +45,15 @@ import kotlin.time.Duration.Companion.minutes
 @Requires(bean = ApplicationService::class)
 open class ApplicationsController(
   private val applicationService: ApplicationService,
-  private val tokenExpirationConfig: TokenExpirationConfig,
+  private val airbyteAuthConfig: AirbyteAuthConfig,
   private val currentUserService: CurrentUserService,
   private val trackingHelper: TrackingHelper,
 ) : PublicApplicationsApi {
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicCurrentUserRule::class,
+  )
   override fun publicCreateApplication(applicationCreate: ApplicationCreate): Response {
     val user: AuthenticatedUser = currentUserService.getCurrentUser()
 
@@ -67,6 +77,10 @@ open class ApplicationsController(
   }
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicOwnedApplicationRule::class,
+  )
   override fun publicDeleteApplication(applicationId: String): Response {
     val user: AuthenticatedUser = currentUserService.getCurrentUser()
 
@@ -97,8 +111,12 @@ open class ApplicationsController(
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
   @Secured(SecurityRule.IS_ANONYMOUS)
-  override fun publicGetAccessToken(applicationTokenRequestWithGrant: ApplicationTokenRequestWithGrant): Response =
-    Response
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.LOGIN,
+  )
+  override fun publicGetAccessToken(applicationTokenRequestWithGrant: ApplicationTokenRequestWithGrant): Response {
+    ApmTraceUtils.addTagsToTrace(mapOf(MetricTags.CLIENT_ID to applicationTokenRequestWithGrant.clientId))
+    return Response
       .status(Response.Status.OK.statusCode)
       .entity(
         PublicAccessTokenResponse(
@@ -109,11 +127,16 @@ open class ApplicationsController(
                 clientSecret = applicationTokenRequestWithGrant.clientSecret,
               ),
           PublicAccessTokenResponse.TokenType.BEARER,
-          tokenExpirationConfig.applicationTokenExpirationInMinutes.minutes.inWholeSeconds,
+          airbyteAuthConfig.tokenExpiration.applicationTokenExpirationInMinutes.minutes.inWholeSeconds,
         ),
       ).build()
+  }
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicOwnedApplicationRule::class,
+  )
   override fun publicGetApplication(applicationId: String): Response {
     val user: AuthenticatedUser = currentUserService.getCurrentUser()
 
@@ -146,6 +169,10 @@ open class ApplicationsController(
   }
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicCurrentUserRule::class,
+  )
   override fun publicListApplications(): Response {
     val user: AuthenticatedUser = currentUserService.getCurrentUser()
 

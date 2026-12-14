@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
@@ -22,8 +22,6 @@ import jakarta.inject.Singleton
 import org.jooq.DSLContext
 import org.jooq.Record
 import org.jooq.impl.DSL
-import java.io.IOException
-import java.util.List
 import java.util.Optional
 import java.util.UUID
 
@@ -34,7 +32,6 @@ class SecretPersistenceConfigServiceJooqImpl(
 ) : SecretPersistenceConfigService {
   private val database = ExceptionWrappingDatabase(database)
 
-  @Throws(IOException::class)
   private fun getSecretPersistenceCoordinate(
     scope: ScopeType,
     scopeId: UUID,
@@ -61,7 +58,6 @@ class SecretPersistenceConfigServiceJooqImpl(
     }
   }
 
-  @Throws(IOException::class, ConfigNotFoundException::class)
   override fun get(
     scope: ScopeType,
     scopeId: UUID,
@@ -80,10 +76,9 @@ class SecretPersistenceConfigServiceJooqImpl(
         .withScopeType(secretPersistenceCoordinate.get().scopeType)
         .withConfiguration(Jsons.deserializeToStringMap(configuration))
     }
-    throw ConfigNotFoundException(ConfigNotFoundType.SECRET_PERSISTENCE_CONFIG, List.of(scope, scopeId).toString())
+    throw ConfigNotFoundException(ConfigNotFoundType.SECRET_PERSISTENCE_CONFIG, listOf(scope, scopeId).toString())
   }
 
-  @Throws(IOException::class)
   override fun createOrUpdate(
     scope: ScopeType,
     scopeId: UUID,

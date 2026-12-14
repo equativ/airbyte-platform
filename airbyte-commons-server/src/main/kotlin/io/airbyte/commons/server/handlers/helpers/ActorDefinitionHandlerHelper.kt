@@ -1,14 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
-import io.airbyte.api.model.generated.ActorDefinitionVersionBreakingChanges
-import io.airbyte.api.model.generated.DeadlineAction
+import io.airbyte.api.problems.throwable.generated.BadRequestProblem
+import io.airbyte.api.server.generated.models.ActorDefinitionVersionBreakingChanges
+import io.airbyte.api.server.generated.models.DeadlineAction
 import io.airbyte.commons.server.ServerConstants
 import io.airbyte.commons.server.converters.ApiPojoConverters
-import io.airbyte.commons.server.converters.SpecFetcher.getSpecFromJob
 import io.airbyte.commons.server.errors.UnsupportedProtocolVersionException
 import io.airbyte.commons.server.scheduler.SynchronousSchedulerClient
 import io.airbyte.commons.version.AirbyteProtocolVersion
@@ -21,6 +21,7 @@ import io.airbyte.config.ConnectorRegistrySourceDefinition
 import io.airbyte.config.ReleaseStage
 import io.airbyte.config.SupportLevel
 import io.airbyte.config.helpers.ConnectorRegistryConverters.toActorDefinitionBreakingChanges
+import io.airbyte.config.init.AirbyteCompatibleConnectorsValidator
 import io.airbyte.config.persistence.ActorDefinitionVersionResolver
 import io.airbyte.config.specs.RemoteDefinitionsProvider
 import io.airbyte.data.services.ActorDefinitionService
@@ -44,7 +45,37 @@ class ActorDefinitionHandlerHelper(
   private val remoteDefinitionsProvider: RemoteDefinitionsProvider,
   private val actorDefinitionService: ActorDefinitionService,
   private val apiPojoConverters: ApiPojoConverters,
+  private val airbyteCompatibleConnectorsValidator: AirbyteCompatibleConnectorsValidator,
 ) {
+  /**
+   * Validates that a connector version is supported by the current platform version.
+   *
+   * @param actorDefinitionId - the actor definition id
+   * @param connectorVersion - the connector version (docker image tag) to validate
+   * @param actorType - the actor type (SOURCE or DESTINATION)
+   * @throws BadRequestProblem if the connector version is not supported by the platform
+   */
+  fun validateVersionSupport(
+    actorDefinitionId: UUID,
+    connectorVersion: String,
+    actorType: ActorType,
+  ) {
+    val isNewConnectorVersionSupported =
+      airbyteCompatibleConnectorsValidator.validate(
+        connectorId = actorDefinitionId.toString(),
+        connectorVersion = connectorVersion,
+      )
+    if (!isNewConnectorVersionSupported.isValid) {
+      val detail =
+        isNewConnectorVersionSupported.message
+          ?: (
+            "The ${actorType.name.lowercase()} connector cannot be updated to version $connectorVersion because " +
+              "that version is not supported by the current Airbyte version."
+          )
+      throw BadRequestProblem(detail, null)
+    }
+  }
+
   /**
    * Create a new actor definition version to set as default for a new connector from a create
    * request.
@@ -56,7 +87,6 @@ class ActorDefinitionHandlerHelper(
    * @return - the new actor definition version
    * @throws IOException - if there is an error fetching the spec
    */
-  @Throws(IOException::class)
   fun defaultDefinitionVersionFromCreate(
     dockerRepository: String,
     dockerImageTag: String,
@@ -70,13 +100,23 @@ class ActorDefinitionHandlerHelper(
         true,
         workspaceId,
       )
+
+    return defaultDefinitionVersionFromCreate(spec, dockerRepository, dockerImageTag, documentationUrl.toString())
+  }
+
+  fun defaultDefinitionVersionFromCreate(
+    spec: ConnectorSpecification,
+    dockerRepository: String,
+    dockerImageTag: String,
+    documentationUrl: String,
+  ): ActorDefinitionVersion {
     val protocolVersion = getAndValidateProtocolVersionFromSpec(spec)
 
     return ActorDefinitionVersion()
       .withDockerImageTag(dockerImageTag)
       .withDockerRepository(dockerRepository)
       .withSpec(spec)
-      .withDocumentationUrl(documentationUrl.toString())
+      .withDocumentationUrl(documentationUrl)
       .withProtocolVersion(protocolVersion)
       .withSupportLevel(SupportLevel.NONE)
       .withInternalSupportLevel(100L)
@@ -94,7 +134,6 @@ class ActorDefinitionHandlerHelper(
    * @return - a new actor definition version
    * @throws IOException - if there is an error fetching the spec
    */
-  @Throws(IOException::class)
   fun defaultDefinitionVersionFromUpdate(
     currentVersion: ActorDefinitionVersion,
     actorType: ActorType,
@@ -149,7 +188,73 @@ class ActorDefinitionHandlerHelper(
       .withSupportsRefreshes(currentVersion.supportsRefreshes)
   }
 
-  @Throws(IOException::class)
+  fun defaultDefinitionVersionFromUpdate(
+    currentVersionId: UUID,
+    spec: ConnectorSpecification?,
+    actorType: ActorType,
+    newDockerImageTag: String,
+  ): ActorDefinitionVersion {
+    val currentVersion = actorDefinitionService.getActorDefinitionVersion(currentVersionId)
+
+    val newVersionFromCache =
+      actorDefinitionVersionResolver.resolveVersionForTag(
+        actorDefinitionId = currentVersion.actorDefinitionId,
+        actorType = actorType,
+        dockerRepository = currentVersion.dockerRepository,
+        dockerImageTag = newDockerImageTag,
+      )
+
+    // The version already exists in the database or in our registry
+    if (newVersionFromCache.isPresent) {
+      val newVersion = newVersionFromCache.get()
+      if (spec != null) {
+        newVersion.spec = spec
+        newVersion.protocolVersion = getAndValidateProtocolVersionFromSpec(spec)
+      }
+      return newVersion
+    }
+
+    if (spec == null) {
+      throw IllegalStateException("Failed to retrieve spec for image: ${currentVersion.dockerRepository}:$newDockerImageTag")
+    }
+
+    // We've never seen this version
+    return ActorDefinitionVersion()
+      .withActorDefinitionId(currentVersion.actorDefinitionId)
+      .withDockerRepository(currentVersion.dockerRepository)
+      .withDockerImageTag(newDockerImageTag)
+      .withSpec(spec)
+      .withDocumentationUrl(currentVersion.documentationUrl)
+      .withProtocolVersion(getAndValidateProtocolVersionFromSpec(spec))
+      .withReleaseStage(currentVersion.releaseStage)
+      .withReleaseDate(currentVersion.releaseDate)
+      .withSupportLevel(currentVersion.supportLevel)
+      .withInternalSupportLevel(currentVersion.internalSupportLevel)
+      .withCdkVersion(currentVersion.cdkVersion)
+      .withLastPublished(currentVersion.lastPublished)
+      .withAllowedHosts(currentVersion.allowedHosts)
+      .withSupportsFileTransfer(currentVersion.supportsFileTransfer)
+      .withSupportsRefreshes(currentVersion.supportsRefreshes)
+  }
+
+  fun shouldFetchSpec(
+    currentVersion: ActorDefinitionVersion?,
+    connectorVersion: String,
+    actorType: ActorType,
+  ): Boolean {
+    if (currentVersion == null || ServerConstants.DEV_IMAGE_TAG == connectorVersion) {
+      return true
+    }
+    val newVersionFromCache =
+      actorDefinitionVersionResolver.resolveVersionForTag(
+        actorDefinitionId = currentVersion.actorDefinitionId,
+        actorType = actorType,
+        dockerRepository = currentVersion.dockerRepository,
+        dockerImageTag = connectorVersion,
+      )
+    return !newVersionFromCache.isPresent
+  }
+
   private fun getSpecForImage(
     dockerRepository: String,
     imageTag: String,
@@ -157,12 +262,15 @@ class ActorDefinitionHandlerHelper(
     workspaceId: UUID,
   ): ConnectorSpecification {
     val imageName = "$dockerRepository:$imageTag"
-    val getSpecResponse =
-      synchronousSchedulerClient.createGetSpecJob(imageName, isCustomConnector, workspaceId)
-    return getSpecFromJob(getSpecResponse)
+    val response = synchronousSchedulerClient.createGetSpecJob(imageName, isCustomConnector, workspaceId)
+    if (!response.isSuccess) {
+      throw IllegalStateException("Get Spec Job failed (imageName=$imageName, isCustomConnector=$isCustomConnector, workspaceId=$workspaceId)")
+    }
+
+    return response.output
   }
 
-  private fun getAndValidateProtocolVersionFromSpec(spec: ConnectorSpecification): String {
+  fun getAndValidateProtocolVersionFromSpec(spec: ConnectorSpecification): String {
     val airbyteProtocolVersion = AirbyteProtocolVersion.getWithDefault(spec.protocolVersion)
     if (!protocolVersionRange.isSupported(airbyteProtocolVersion)) {
       throw UnsupportedProtocolVersionException(airbyteProtocolVersion, protocolVersionRange.min, protocolVersionRange.max)
@@ -178,7 +286,6 @@ class ActorDefinitionHandlerHelper(
    * @param actorType - the actor type
    * @throws IOException - if there is an error persisting the breaking changes
    */
-  @Throws(IOException::class)
   fun getBreakingChanges(
     actorDefinitionVersion: ActorDefinitionVersion,
     actorType: ActorType,
@@ -228,7 +335,6 @@ class ActorDefinitionHandlerHelper(
         },
       )
 
-  @Throws(IOException::class)
   fun getVersionBreakingChanges(actorDefinitionVersion: ActorDefinitionVersion): Optional<ActorDefinitionVersionBreakingChanges> {
     val breakingChanges =
       actorDefinitionService.listBreakingChangesForActorDefinitionVersion(actorDefinitionVersion)
@@ -249,14 +355,15 @@ class ActorDefinitionHandlerHelper(
       val apiDeadlineAction =
         if (minDeadlineAction == DeadlineAction.AUTO_UPGRADE.toString()) DeadlineAction.AUTO_UPGRADE else DeadlineAction.DISABLE
       return Optional.of(
-        ActorDefinitionVersionBreakingChanges()
-          .upcomingBreakingChanges(
+        ActorDefinitionVersionBreakingChanges(
+          upcomingBreakingChanges =
             breakingChanges
               .stream()
-              .map { breakingChange: ActorDefinitionBreakingChange? -> apiPojoConverters.toApiBreakingChange(breakingChange) }
+              .map { breakingChange: ActorDefinitionBreakingChange -> apiPojoConverters.toApiBreakingChange(breakingChange)!! }
               .toList(),
-          ).minUpgradeDeadline(minUpgradeDeadline)
-          .deadlineAction(apiDeadlineAction),
+          minUpgradeDeadline = minUpgradeDeadline,
+          deadlineAction = apiDeadlineAction,
+        ),
       )
     } else {
       return Optional.empty()

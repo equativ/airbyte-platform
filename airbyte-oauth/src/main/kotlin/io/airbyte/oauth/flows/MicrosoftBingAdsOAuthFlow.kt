@@ -1,13 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.flows
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.collect.ImmutableMap
+import io.airbyte.commons.annotation.InternalForTesting
+import io.airbyte.oauth.AUTH_CODE_KEY
 import io.airbyte.oauth.BaseOAuth2Flow
+import io.airbyte.oauth.CLIENT_ID_KEY
+import io.airbyte.oauth.CLIENT_SECRET_KEY
+import io.airbyte.oauth.GRANT_TYPE_KEY
+import io.airbyte.oauth.REDIRECT_URI_KEY
+import io.airbyte.oauth.RESPONSE_TYPE_KEY
 import org.apache.http.client.utils.URIBuilder
 import java.io.IOException
 import java.net.URISyntaxException
@@ -21,13 +26,12 @@ import java.util.function.Supplier
 class MicrosoftBingAdsOAuthFlow : BaseOAuth2Flow {
   constructor(httpClient: HttpClient) : super(httpClient)
 
-  @VisibleForTesting
+  @InternalForTesting
   constructor(httpClient: HttpClient, stateSupplier: Supplier<String>) : super(httpClient, stateSupplier)
 
   private val scopes: String
     get() = "offline_access%20https://ads.microsoft.com/msads.manage"
 
-  @Throws(IOException::class)
   override fun formatConsentUrl(
     definitionId: UUID?,
     clientId: String,
@@ -46,9 +50,9 @@ class MicrosoftBingAdsOAuthFlow : BaseOAuth2Flow {
         .setScheme("https")
         .setHost("login.microsoftonline.com")
         .setPath("$tenantId/oauth2/v2.0/authorize")
-        .addParameter("client_id", clientId)
-        .addParameter("response_type", "code")
-        .addParameter("redirect_uri", redirectUrl)
+        .addParameter(CLIENT_ID_KEY, clientId)
+        .addParameter(RESPONSE_TYPE_KEY, AUTH_CODE_KEY)
+        .addParameter(REDIRECT_URI_KEY, redirectUrl)
         .addParameter("response_mode", "query")
         .addParameter("state", getState())
         .build()
@@ -64,13 +68,18 @@ class MicrosoftBingAdsOAuthFlow : BaseOAuth2Flow {
     authCode: String,
     redirectUrl: String,
   ): Map<String, String> =
-    ImmutableMap
-      .builder<String, String>()
-      .put("client_id", clientId)
-      .put("code", authCode)
-      .put("redirect_uri", redirectUrl)
-      .put("grant_type", "authorization_code")
-      .build()
+    buildMap {
+      put(GRANT_TYPE_KEY, "authorization_code")
+      put(AUTH_CODE_KEY, authCode)
+      put(CLIENT_ID_KEY, clientId)
+      put(REDIRECT_URI_KEY, redirectUrl)
+      // Entra rejects a client_secret on a public-client app (AADSTS700025) and requires one on a
+      // web app (AADSTS7000218). The registered app type is not knowable here, so mirror the
+      // configured credential: send the secret only when one is actually configured.
+      if (clientSecret.isNotBlank()) {
+        put(CLIENT_SECRET_KEY, clientSecret)
+      }
+    }
 
   override fun getAccessTokenUrl(inputOAuthConfiguration: JsonNode): String {
     val tenantId = getConfigValueUnsafe(inputOAuthConfiguration, FIELD_NAME)

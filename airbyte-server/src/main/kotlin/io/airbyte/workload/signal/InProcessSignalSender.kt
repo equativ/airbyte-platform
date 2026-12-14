@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.signal
@@ -12,11 +12,13 @@ import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.workload.repository.domain.WorkloadType
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.micronaut.context.annotation.Primary
 import jakarta.inject.Singleton
 
 private val logger = KotlinLogging.logger {}
 
 @Singleton
+@Primary
 class InProcessSignalSender(
   private val signalHandler: SignalHandler,
   private val metricClient: MetricClient,

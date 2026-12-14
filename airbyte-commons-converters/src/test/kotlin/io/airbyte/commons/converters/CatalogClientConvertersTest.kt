@@ -1,15 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.converters
 
-import com.google.common.collect.Lists
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.airbyte.api.client.model.generated.AirbyteStreamAndConfiguration
 import io.airbyte.api.client.model.generated.ConfiguredStreamMapper
 import io.airbyte.api.client.model.generated.StreamMapperType
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.text.Names
+import io.airbyte.config.JsonsSchemaConstants
 import io.airbyte.config.helpers.FieldGenerator
 import io.airbyte.mappers.helpers.createHashingMapper
 import io.airbyte.protocol.models.JsonSchemaType
@@ -73,7 +74,7 @@ private val CLIENT_DEFAULT_STREAM_CONFIGURATION =
 
 private val BASIC_MODEL_CATALOG =
   AirbyteCatalog().withStreams(
-    Lists.newArrayList(STREAM),
+    listOf(STREAM),
   )
 
 private val EXPECTED_CLIENT_CATALOG =
@@ -147,7 +148,7 @@ class CatalogClientConvertersTest {
     val stream = configuredCatalog.streams.first()
     assertEquals(STREAM_NAME, stream.stream.name)
     assertEquals(1, stream.fields?.size)
-    assertEquals(1, stream.mappers?.size)
+    assertEquals(1, stream.mappers.size)
     assertEquals(
       fieldGenerator.getFieldsFromSchema(stream.stream.jsonSchema),
       stream.fields,
@@ -169,5 +170,36 @@ class CatalogClientConvertersTest {
       val apiCatalog = catalogClientConverters.toAirbyteCatalogClientApi(catalog)
       assertEquals(isResumable, apiCatalog.streams[0].stream?.isResumable)
     }
+  }
+
+  @Test
+  fun testAirbyteSourceTypeSurvivesConversion() {
+    val jsonSchema =
+      CatalogHelpers.fieldsToJsonSchema(Field.of(ID_FIELD_NAME, JsonSchemaType.STRING)).also {
+        (it.get("properties").get(ID_FIELD_NAME) as ObjectNode).put(JsonsSchemaConstants.AIRBYTE_SOURCE_TYPE, JsonsSchemaConstants.TYPE_INTEGER)
+      }
+
+    val stream =
+      AirbyteStream()
+        .withName(STREAM_NAME)
+        .withJsonSchema(jsonSchema)
+        .withSupportedSyncModes(listOf(SyncMode.FULL_REFRESH))
+
+    val clientCatalog = catalogClientConverters.toAirbyteCatalogClientApi(AirbyteCatalog().withStreams(listOf(stream)))
+    assertEquals(
+      jsonSchema,
+      clientCatalog.streams
+        .first()
+        .stream
+        ?.jsonSchema,
+    )
+
+    val configuredCatalog = catalogClientConverters.toConfiguredAirbyteInternal(clientCatalog)
+    assertEquals(
+      jsonSchema,
+      configuredCatalog.streams
+        .first()
+        .stream.jsonSchema,
+    )
   }
 }

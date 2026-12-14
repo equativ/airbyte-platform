@@ -3,9 +3,13 @@ import { FormattedMessage, useIntl } from "react-intl";
 import { useEffectOnce } from "react-use";
 
 import { Box } from "components/ui/Box";
+import { FlexContainer } from "components/ui/Flex";
 import { Text } from "components/ui/Text";
 
+import { ConnectorCard } from "area/connector/components/ConnectorCard";
+import { ConnectorCardValues } from "area/connector/components/ConnectorForm";
 import { useGetSourceFromParams } from "area/connector/utils";
+import { ActorContextLayerCard } from "cloud/components/AgentsOptIn";
 import {
   useSourceDefinitionVersion,
   useGetSourceDefinitionSpecification,
@@ -15,11 +19,9 @@ import {
   useUpdateSource,
 } from "core/api";
 import { useTrackPage, PageTrackingCodes } from "core/services/analytics";
+import { useFormChangeTrackerService, useUniqueFormId } from "core/services/FormChangeTracker";
 import { trackTiming } from "core/utils/datadog";
-import { useFormChangeTrackerService, useUniqueFormId } from "hooks/services/FormChangeTracker";
-import { useDeleteModal } from "hooks/useDeleteModal";
-import { ConnectorCard } from "views/Connector/ConnectorCard";
-import { ConnectorCardValues } from "views/Connector/ConnectorForm";
+import { useDeleteModal } from "core/utils/useDeleteModal";
 
 import styles from "./SourceSettingsPage.module.scss";
 
@@ -49,6 +51,12 @@ export const SourceSettingsPage: React.FC = () => {
     });
   };
 
+  const onSaveDraft = async (values: ConnectorCardValues) =>
+    updateSource({
+      values,
+      sourceId: source.sourceId,
+    });
+
   const onDelete = useCallback(async () => {
     clearFormChange(formId);
     await deleteSource({ source });
@@ -67,20 +75,31 @@ export const SourceSettingsPage: React.FC = () => {
 
   return (
     <div className={styles.content}>
-      <ConnectorCard
-        formType="source"
-        title={formatMessage({ id: "sources.sourceSettings" })}
-        isEditMode
-        formId={formId}
-        availableConnectorDefinitions={[sourceDefinition]}
-        selectedConnectorDefinitionSpecification={sourceDefinitionSpecification}
-        selectedConnectorDefinitionId={sourceDefinitionSpecification.sourceDefinitionId}
-        connector={source}
-        reloadConfig={reloadSource}
-        onSubmit={onSubmit}
-        onDeleteClick={onDeleteClick}
-        supportLevel={sourceDefinitionVersion.supportLevel}
-      />
+      <FlexContainer direction="column" gap="xl">
+        <ConnectorCard
+          formType="source"
+          title={formatMessage({ id: "sources.sourceSettings" })}
+          isEditMode
+          formId={formId}
+          availableConnectorDefinitions={[sourceDefinition]}
+          selectedConnectorDefinitionSpecification={sourceDefinitionSpecification}
+          selectedConnectorDefinitionId={sourceDefinitionSpecification.sourceDefinitionId}
+          connector={source}
+          reloadConfig={reloadSource}
+          onSubmit={onSubmit}
+          onSaveDraft={source.isDraft ? onSaveDraft : undefined}
+          onDraftPromoted={source.isDraft ? async () => reloadSource() : undefined}
+          onDeleteClick={onDeleteClick}
+          supportLevel={sourceDefinitionVersion.supportLevel}
+          preFooterSlot={
+            <ActorContextLayerCard
+              actorId={source.sourceId}
+              actorDefinitionId={source.sourceDefinitionId}
+              actorType="source"
+            />
+          }
+        />
+      </FlexContainer>
     </div>
   );
 };

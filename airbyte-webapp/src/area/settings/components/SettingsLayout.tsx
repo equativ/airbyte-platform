@@ -1,14 +1,11 @@
-import { useIntl } from "react-intl";
-
-import { HeadTitle } from "components/HeadTitle";
-import { Box } from "components/ui/Box";
-import { Breadcrumbs } from "components/ui/Breadcrumbs";
 import { FlexContainer, FlexItem } from "components/ui/Flex";
-
-import { useCurrentOrganizationInfo, useCurrentWorkspace } from "core/api";
-import { FeatureItem, useFeature } from "core/services/features";
+import { HeadTitle } from "components/ui/HeadTitle";
 
 import styles from "./SettingsLayout.module.scss";
+
+interface SettingsLayoutProps extends React.PropsWithChildren {
+  titleId?: string;
+}
 
 export const SettingsLayoutContent: React.FC<React.PropsWithChildren> = ({ children }) => {
   return (
@@ -18,24 +15,11 @@ export const SettingsLayoutContent: React.FC<React.PropsWithChildren> = ({ child
   );
 };
 
-export const SettingsLayout: React.FC<React.PropsWithChildren> = ({ children }) => {
-  const { formatMessage } = useIntl();
-  const { name: workspaceName } = useCurrentWorkspace();
-  const organization = useCurrentOrganizationInfo();
-  const multiWorkspaceUi = useFeature(FeatureItem.MultiWorkspaceUI);
-
-  const breadcrumbs = [
-    { label: formatMessage({ id: "sidebar.settings" }) },
-    ...(multiWorkspaceUi ? [{ label: organization.organizationName }, { label: workspaceName }] : []),
-  ];
-
+export const SettingsLayout: React.FC<SettingsLayoutProps> = ({ children, titleId = "sidebar.settings" }) => {
   return (
     <>
-      <HeadTitle titles={[{ id: "sidebar.settings" }]} />
+      <HeadTitle titles={[{ id: titleId }]} />
       <FlexContainer direction="column" gap="none" className={styles.settings}>
-        <Box px="xl" className={styles.settings__breadcrumbs}>
-          <Breadcrumbs data={breadcrumbs} />
-        </Box>
         <main className={styles.settings__main}>{children} </main>
       </FlexContainer>
     </>

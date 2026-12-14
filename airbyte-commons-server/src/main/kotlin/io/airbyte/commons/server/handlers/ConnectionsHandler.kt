@@ -1,69 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Preconditions
-import com.google.common.collect.ImmutableMap
-import com.google.common.collect.Lists
-import datadog.trace.api.Trace
+import com.fasterxml.jackson.databind.JsonNode
 import io.airbyte.analytics.TrackingClient
 import io.airbyte.api.common.StreamDescriptorUtils.buildFullyQualifiedName
-import io.airbyte.api.model.generated.ActorDefinitionRequestBody
-import io.airbyte.api.model.generated.AirbyteCatalog
-import io.airbyte.api.model.generated.AirbyteStreamAndConfiguration
-import io.airbyte.api.model.generated.AirbyteStreamConfiguration
-import io.airbyte.api.model.generated.AttemptRead
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.ConfiguredStreamMapper
-import io.airbyte.api.model.generated.ConnectionAutoPropagateResult
-import io.airbyte.api.model.generated.ConnectionAutoPropagateSchemaChange
-import io.airbyte.api.model.generated.ConnectionContextRead
-import io.airbyte.api.model.generated.ConnectionCreate
-import io.airbyte.api.model.generated.ConnectionDataHistoryRequestBody
-import io.airbyte.api.model.generated.ConnectionEventIdRequestBody
-import io.airbyte.api.model.generated.ConnectionEventList
-import io.airbyte.api.model.generated.ConnectionEventListMinimal
-import io.airbyte.api.model.generated.ConnectionEventMinimal
-import io.airbyte.api.model.generated.ConnectionEventType
-import io.airbyte.api.model.generated.ConnectionEventWithDetails
-import io.airbyte.api.model.generated.ConnectionEventsBackfillRequestBody
-import io.airbyte.api.model.generated.ConnectionEventsListMinimalRequestBody
-import io.airbyte.api.model.generated.ConnectionEventsRequestBody
-import io.airbyte.api.model.generated.ConnectionLastJobPerStreamReadItem
-import io.airbyte.api.model.generated.ConnectionLastJobPerStreamRequestBody
-import io.airbyte.api.model.generated.ConnectionRead
-import io.airbyte.api.model.generated.ConnectionReadList
-import io.airbyte.api.model.generated.ConnectionScheduleType
-import io.airbyte.api.model.generated.ConnectionStatus
-import io.airbyte.api.model.generated.ConnectionStatusRead
-import io.airbyte.api.model.generated.ConnectionStatusesRequestBody
-import io.airbyte.api.model.generated.ConnectionStreamHistoryReadItem
-import io.airbyte.api.model.generated.ConnectionStreamHistoryRequestBody
-import io.airbyte.api.model.generated.ConnectionSyncStatus
-import io.airbyte.api.model.generated.ConnectionUpdate
-import io.airbyte.api.model.generated.DestinationDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.DestinationSyncMode
-import io.airbyte.api.model.generated.FailureOrigin
-import io.airbyte.api.model.generated.FailureType
-import io.airbyte.api.model.generated.JobRead
-import io.airbyte.api.model.generated.JobSyncResultRead
-import io.airbyte.api.model.generated.JobWithAttemptsRead
-import io.airbyte.api.model.generated.ListConnectionsForWorkspacesRequestBody
-import io.airbyte.api.model.generated.NonBreakingChangesPreference
-import io.airbyte.api.model.generated.PostprocessDiscoveredCatalogResult
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRead
-import io.airbyte.api.model.generated.StreamStats
-import io.airbyte.api.model.generated.StreamTransform
-import io.airbyte.api.model.generated.SyncMode
-import io.airbyte.api.model.generated.Tag
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
 import io.airbyte.api.problems.model.generated.ProblemConnectionConflictingStreamsData
 import io.airbyte.api.problems.model.generated.ProblemConnectionConflictingStreamsDataItem
+import io.airbyte.api.problems.model.generated.ProblemConnectionLockedData
 import io.airbyte.api.problems.model.generated.ProblemConnectionUnsupportedFileTransfersData
 import io.airbyte.api.problems.model.generated.ProblemDestinationCatalogAdditionalFieldData
+import io.airbyte.api.problems.model.generated.ProblemDestinationCatalogMatchingKeyData
 import io.airbyte.api.problems.model.generated.ProblemDestinationCatalogOperationData
 import io.airbyte.api.problems.model.generated.ProblemDestinationCatalogRequiredData
 import io.airbyte.api.problems.model.generated.ProblemDestinationCatalogRequiredFieldData
@@ -71,28 +20,86 @@ import io.airbyte.api.problems.model.generated.ProblemDestinationCatalogStreamDa
 import io.airbyte.api.problems.model.generated.ProblemMapperErrorData
 import io.airbyte.api.problems.model.generated.ProblemMapperErrorDataMapper
 import io.airbyte.api.problems.model.generated.ProblemMapperErrorsData
-import io.airbyte.api.problems.model.generated.ProblemMessageData
+import io.airbyte.api.problems.model.generated.ProblemResourceData
 import io.airbyte.api.problems.model.generated.ProblemStreamDataItem
+import io.airbyte.api.problems.throwable.generated.ActorNotReadyProblem
+import io.airbyte.api.problems.throwable.generated.ApiNotImplementedInOssProblem
+import io.airbyte.api.problems.throwable.generated.BadRequestProblem
 import io.airbyte.api.problems.throwable.generated.ConnectionConflictingStreamProblem
 import io.airbyte.api.problems.throwable.generated.ConnectionDoesNotSupportFileTransfersProblem
+import io.airbyte.api.problems.throwable.generated.ConnectionLockedProblem
 import io.airbyte.api.problems.throwable.generated.DestinationCatalogInvalidAdditionalFieldProblem
 import io.airbyte.api.problems.throwable.generated.DestinationCatalogInvalidOperationProblem
+import io.airbyte.api.problems.throwable.generated.DestinationCatalogInvalidPrimaryKeyProblem
 import io.airbyte.api.problems.throwable.generated.DestinationCatalogMissingObjectNameProblem
+import io.airbyte.api.problems.throwable.generated.DestinationCatalogMissingPrimaryKeyProblem
 import io.airbyte.api.problems.throwable.generated.DestinationCatalogMissingRequiredFieldProblem
 import io.airbyte.api.problems.throwable.generated.DestinationCatalogRequiredProblem
 import io.airbyte.api.problems.throwable.generated.MapperValidationProblem
+import io.airbyte.api.problems.throwable.generated.ResourceNotFoundProblem
 import io.airbyte.api.problems.throwable.generated.StreamDoesNotSupportFileTransfersProblem
 import io.airbyte.api.problems.throwable.generated.UnexpectedProblem
+import io.airbyte.api.server.generated.models.ActorDefinitionRequestBody
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.AirbyteStreamAndConfiguration
+import io.airbyte.api.server.generated.models.AirbyteStreamConfiguration
+import io.airbyte.api.server.generated.models.AttemptRead
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.ConfiguredStreamMapper
+import io.airbyte.api.server.generated.models.ConnectionAutoPropagateResult
+import io.airbyte.api.server.generated.models.ConnectionAutoPropagateSchemaChange
+import io.airbyte.api.server.generated.models.ConnectionContextRead
+import io.airbyte.api.server.generated.models.ConnectionCreate
+import io.airbyte.api.server.generated.models.ConnectionDataHistoryRequestBody
+import io.airbyte.api.server.generated.models.ConnectionEventIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionEventList
+import io.airbyte.api.server.generated.models.ConnectionEventListMinimal
+import io.airbyte.api.server.generated.models.ConnectionEventMinimal
+import io.airbyte.api.server.generated.models.ConnectionEventType
+import io.airbyte.api.server.generated.models.ConnectionEventWithDetails
+import io.airbyte.api.server.generated.models.ConnectionEventsBackfillRequestBody
+import io.airbyte.api.server.generated.models.ConnectionEventsListMinimalRequestBody
+import io.airbyte.api.server.generated.models.ConnectionEventsRequestBody
+import io.airbyte.api.server.generated.models.ConnectionLastJobPerStreamReadItem
+import io.airbyte.api.server.generated.models.ConnectionLastJobPerStreamRequestBody
+import io.airbyte.api.server.generated.models.ConnectionRead
+import io.airbyte.api.server.generated.models.ConnectionReadList
+import io.airbyte.api.server.generated.models.ConnectionScheduleType
+import io.airbyte.api.server.generated.models.ConnectionStatus
+import io.airbyte.api.server.generated.models.ConnectionStatusRead
+import io.airbyte.api.server.generated.models.ConnectionStatusesRequestBody
+import io.airbyte.api.server.generated.models.ConnectionStreamHistoryReadItem
+import io.airbyte.api.server.generated.models.ConnectionStreamHistoryRequestBody
+import io.airbyte.api.server.generated.models.ConnectionSyncStatus
+import io.airbyte.api.server.generated.models.ConnectionUpdate
+import io.airbyte.api.server.generated.models.DestinationDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.DestinationSyncMode
+import io.airbyte.api.server.generated.models.FailureOrigin
+import io.airbyte.api.server.generated.models.FailureType
+import io.airbyte.api.server.generated.models.JobRead
+import io.airbyte.api.server.generated.models.JobSyncResultRead
+import io.airbyte.api.server.generated.models.JobWithAttemptsRead
+import io.airbyte.api.server.generated.models.ListConnectionsForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.NonBreakingChangesPreference
+import io.airbyte.api.server.generated.models.PostprocessDiscoveredCatalogResult
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRead
+import io.airbyte.api.server.generated.models.StreamStats
+import io.airbyte.api.server.generated.models.StreamTransform
+import io.airbyte.api.server.generated.models.SyncMode
+import io.airbyte.api.server.generated.models.Tag
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.converters.ApiConverters.Companion.toInternal
 import io.airbyte.commons.converters.toServerApi
 import io.airbyte.commons.entitlements.Entitlement
+import io.airbyte.commons.entitlements.EntitlementService
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
+import io.airbyte.commons.entitlements.models.OnDemandCapacityEnabledEntitlement
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.json.JsonSchemas
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.protocol.CatalogDiffHelpers.getCatalogDiff
+import io.airbyte.commons.protocol.ColumnTypeWidening
 import io.airbyte.commons.server.converters.ApiPojoConverters
-import io.airbyte.commons.server.converters.CatalogDiffConverters.streamTransformToApi
 import io.airbyte.commons.server.converters.ConnectionHelper
 import io.airbyte.commons.server.converters.ConnectionHelper.Companion.validateCatalogDoesntContainDuplicateStreamNames
 import io.airbyte.commons.server.converters.ConnectionHelper.Companion.validateWorkspace
@@ -111,7 +118,9 @@ import io.airbyte.commons.server.handlers.helpers.NotificationHelper
 import io.airbyte.commons.server.handlers.helpers.PaginationHelper.pageSize
 import io.airbyte.commons.server.handlers.helpers.PaginationHelper.rowOffset
 import io.airbyte.commons.server.handlers.helpers.StatsAggregationHelper.getJobIdToJobWithAttemptsReadMap
+import io.airbyte.commons.server.handlers.helpers.widenColumnTypesContext
 import io.airbyte.commons.server.scheduler.EventRunner
+import io.airbyte.commons.server.services.CatalogDiffService
 import io.airbyte.commons.server.services.DestinationDiscoverService.Companion.actorCatalogToDestinationCatalog
 import io.airbyte.commons.server.validation.CatalogValidator
 import io.airbyte.config.ActorCatalogWithUpdatedAt
@@ -137,13 +146,13 @@ import io.airbyte.config.ScopeType
 import io.airbyte.config.StandardSync
 import io.airbyte.config.StreamDescriptor
 import io.airbyte.config.StreamDescriptorForDestination
-import io.airbyte.config.helpers.CatalogHelpers.Companion.configuredCatalogToCatalog
 import io.airbyte.config.helpers.ScheduleHelpers.getIntervalInSecond
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.StatePersistence
 import io.airbyte.config.persistence.StreamGenerationRepository
 import io.airbyte.config.persistence.helper.CatalogGenerationSetter
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
+import io.airbyte.data.repositories.WebhookConfigNotFoundException
 import io.airbyte.data.repositories.entities.ConnectionTimelineEvent
 import io.airbyte.data.repositories.entities.ConnectionTimelineEventMinimal
 import io.airbyte.data.services.CatalogService
@@ -158,15 +167,16 @@ import io.airbyte.data.services.shared.ConnectionAutoUpdatedReason
 import io.airbyte.data.services.shared.ConnectionEvent
 import io.airbyte.data.services.shared.FailedEvent
 import io.airbyte.data.services.shared.FinalStatusEvent
+import io.airbyte.domain.models.OrganizationId
 import io.airbyte.featureflag.CheckWithCatalog
 import io.airbyte.featureflag.Connection
-import io.airbyte.featureflag.Context
 import io.airbyte.featureflag.EnableDestinationCatalogValidation
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.Multi
 import io.airbyte.featureflag.Organization
 import io.airbyte.featureflag.ResetStreamsStateWhenDisabled
 import io.airbyte.featureflag.ValidateConflictingDestinationStreams
+import io.airbyte.featureflag.WidenColumnTypes
 import io.airbyte.featureflag.Workspace
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator.MapperError
@@ -178,13 +188,12 @@ import io.airbyte.metrics.lib.ApmTraceUtils.addExceptionToTrace
 import io.airbyte.metrics.lib.ApmTraceUtils.addTagsToTrace
 import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.persistence.job.JobPersistence
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Inject
 import jakarta.inject.Named
 import jakarta.inject.Singleton
-import jakarta.validation.Valid
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -242,6 +251,8 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
     private val metricClient: MetricClient,
     private val licenseEntitlementChecker: LicenseEntitlementChecker,
     private val contextBuilder: ContextBuilder,
+    private val catalogDiffService: CatalogDiffService,
+    private val entitlementService: EntitlementService,
   ) {
     private val maxJobLookback = 10
 
@@ -249,8 +260,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      * Modifies the given StandardSync by applying changes from a partially-filled ConnectionUpdate
      * patch. Any fields that are null in the patch will be left unchanged.
      */
-    @VisibleForTesting
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class)
+    @InternalForTesting
     fun applyPatchToStandardSync(
       sync: StandardSync,
       patch: ConnectionUpdate,
@@ -259,25 +269,25 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       // update the sync's schedule using the patch's scheduleType and scheduleData. validations occur in
       // the helper to ensure both fields
       // make sense together.
-      if (patch.scheduleType != null) {
-        connectionScheduleHelper.populateSyncFromScheduleTypeAndData(sync, patch.scheduleType, patch.scheduleData)
+      patch.scheduleType?.let { scheduleType ->
+        connectionScheduleHelper.populateSyncFromScheduleTypeAndData(sync, scheduleType, patch.scheduleData)
       }
 
       // the rest of the fields are straightforward to patch. If present in the patch, set the field to
       // the value
       // in the patch. Otherwise, leave the field unchanged.
-      if (patch.syncCatalog != null) {
-        validateCatalogDoesntContainDuplicateStreamNames(patch.syncCatalog)
-        validateCatalogSize(patch.syncCatalog, workspaceId, "update")
+      patch.syncCatalog?.let { patchCatalog ->
+        validateCatalogDoesntContainDuplicateStreamNames(patchCatalog)
+        validateCatalogSize(patchCatalog, workspaceId, "update")
 
-        assignIdsToIncomingMappers(patch.syncCatalog)
-        val configuredCatalog = catalogConverter.toConfiguredInternal(patch.syncCatalog)
+        val syncCatalog = assignIdsToIncomingMappers(patchCatalog)
+        val configuredCatalog = catalogConverter.toConfiguredInternal(syncCatalog)
         validateConfiguredMappers(configuredCatalog)
 
         val configuredCatalogNoSecrets =
           mapperSecretHelper.updateAndReplaceMapperSecrets(workspaceId, sync.catalog, configuredCatalog)
         sync.catalog = configuredCatalogNoSecrets
-        sync.withFieldSelectionData(catalogConverter.getFieldSelectionData(patch.syncCatalog))
+        sync.withFieldSelectionData(catalogConverter.getFieldSelectionData(syncCatalog))
       }
 
       if (patch.name != null) {
@@ -336,31 +346,37 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         sync.backfillPreference = apiPojoConverters.toPersistenceBackfillPreference(patch.backfillPreference)
       }
 
-      if (patch.tags != null) {
-        sync.tags =
-          patch.tags
-            .stream()
-            .map { tag: Tag? ->
-              apiPojoConverters.toInternalTag(
-                tag!!,
-              )
-            }.toList()
+      patch.tags?.let { tags ->
+        sync.tags = tags.map { tag: Tag -> apiPojoConverters.toInternalTag(tag) }
+      }
+
+      if (patch.onDemandEnabled != null) {
+        sync.onDemandEnabled = patch.onDemandEnabled
       }
     }
 
-    private fun assignIdsToIncomingMappers(catalog: AirbyteCatalog) {
-      catalog.streams.forEach(
-        Consumer { stream: AirbyteStreamAndConfiguration ->
-          stream.config.mappers.forEach(
-            Consumer { mapper: ConfiguredStreamMapper ->
-              if (mapper.id == null) {
-                mapper.id = uuidGenerator.get()
-              }
-            },
-          )
-        },
+    private fun assignIdsToIncomingMappers(catalog: AirbyteCatalog): AirbyteCatalog =
+      catalog.copy(
+        streams =
+          catalog.streams.map { stream: AirbyteStreamAndConfiguration ->
+            val config = stream.config!!
+            stream.copy(
+              config =
+                config.copy(
+                  mappers =
+                    config.mappers?.map { mapper: ConfiguredStreamMapper ->
+                      if (mapper.id ==
+                        null
+                      ) {
+                        mapper.copy(id = uuidGenerator.get())
+                      } else {
+                        mapper
+                      }
+                    },
+                ),
+            )
+          },
       )
-    }
 
     private fun validateConfiguredMappers(configuredCatalog: ConfiguredAirbyteCatalog) {
       val result = destinationCatalogGenerator.generateDestinationCatalog(configuredCatalog)
@@ -398,7 +414,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       streamName: String,
     ): String = namespaceDefinition + namespaceFormat + streamNamespace + prefix + streamName
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     private fun validateStreamsDoNotConflictWithExistingDestinationStreams(
       newCatalog: AirbyteCatalog,
       destinationId: UUID,
@@ -411,7 +426,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val organizationId = workspaceHelper.getOrganizationForWorkspace(workspaceId)
 
       addTagsToTrace(
-        java.util.List.of(
+        listOf(
           MetricAttribute(ApmTraceConstants.Tags.ORGANIZATION_ID_KEY, organizationId.toString()),
           MetricAttribute(ApmTraceConstants.Tags.DESTINATION_ID_KEY, destinationId.toString()),
         ),
@@ -444,7 +459,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val selectedStreams =
         newCatalog.streams
           .stream()
-          .filter { s: AirbyteStreamAndConfiguration -> s.config.selected }
+          .filter { s: AirbyteStreamAndConfiguration -> s.config!!.selected == true }
           .toList()
 
       // Process all selected streams
@@ -457,8 +472,8 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
                 namespaceDefinitionType,
                 namespaceFormat,
                 prefix,
-                streamAndConfig.stream.namespace,
-                streamAndConfig.stream.name,
+                streamAndConfig.stream!!.namespace,
+                streamAndConfig.stream!!.name,
               )
             existingStreamMap.getOrDefault(key, null)
           }.filter { obj: StreamDescriptorForDestination? -> Objects.nonNull(obj) }
@@ -480,17 +495,28 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       }
     }
 
-    @Throws(
-      JsonValidationException::class,
-      IOException::class,
-      ConfigNotFoundException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun createConnection(connectionCreate: ConnectionCreate): ConnectionRead {
       // Validate source and destination
 
       val sourceConnection = sourceService.getSourceConnection(connectionCreate.sourceId)
+      when {
+        sourceConnection.tombstone == true ->
+          throw ResourceNotFoundProblem(
+            "Source ${sourceConnection.sourceId} has been deleted.",
+            ProblemResourceData().resourceType("source").resourceId(sourceConnection.sourceId.toString()),
+          )
+        sourceConnection.isDraft == true -> throw ActorNotReadyProblem()
+      }
+
       val destinationConnection = destinationService.getDestinationConnection(connectionCreate.destinationId)
+      when {
+        destinationConnection.tombstone == true ->
+          throw ResourceNotFoundProblem(
+            "Destination ${destinationConnection.destinationId} has been deleted.",
+            ProblemResourceData().resourceType("destination").resourceId(destinationConnection.destinationId.toString()),
+          )
+        destinationConnection.isDraft == true -> throw ActorNotReadyProblem()
+      }
 
       // Set this as default name if connectionCreate doesn't have it
       val defaultName = sourceConnection.name + " <> " + destinationConnection.name
@@ -510,6 +536,17 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       // Ensure org is entitled to use source and destination
       licenseEntitlementChecker.ensureEntitled(organizationId, Entitlement.SOURCE_CONNECTOR, sourceConnection.sourceDefinitionId)
       licenseEntitlementChecker.ensureEntitled(organizationId, Entitlement.DESTINATION_CONNECTOR, destinationConnection.destinationDefinitionId)
+
+      // Ensure org is entitled to use on-demand capacity if requested
+      if (connectionCreate.onDemandEnabled == true) {
+        entitlementService.ensureEntitled(OrganizationId(organizationId), OnDemandCapacityEnabledEntitlement)
+      }
+
+      // Fusion connection indexing is Cloud-only and is applied separately from this general write path,
+      // through the same validation and sync as POST /v1/connections/{connectionId}/enablement.
+      if (connectionCreate.enableIndexing == true) {
+        throw ApiNotImplementedInOssProblem()
+      }
 
       val connectionId = uuidGenerator.get()
 
@@ -536,25 +573,19 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
           .withSourceCatalogId(connectionCreate.sourceCatalogId)
           .withDestinationCatalogId(connectionCreate.destinationCatalogId)
           .withBreakingChange(false)
-          .withNotifySchemaChanges(connectionCreate.notifySchemaChanges)
+          .withNotifySchemaChanges(connectionCreate.notifySchemaChanges ?: workspaceSendsConnectionUpdateNotifications(workspaceId))
+          .withOnDemandEnabled(connectionCreate.onDemandEnabled ?: false)
           .withNonBreakingChangesPreference(
             apiPojoConverters.toPersistenceNonBreakingChangesPreference(connectionCreate.nonBreakingChangesPreference),
           ).withBackfillPreference(apiPojoConverters.toPersistenceBackfillPreference(connectionCreate.backfillPreference))
-          .withTags(
-            connectionCreate.tags
-              .stream()
-              .map { tag: Tag? ->
-                apiPojoConverters.toInternalTag(
-                  tag!!,
-                )
-              }.toList(),
-          )
+          .withTags(connectionCreate.tags.orEmpty().map { tag: Tag -> apiPojoConverters.toInternalTag(tag) })
       if (connectionCreate.resourceRequirements != null) {
         standardSync.withResourceRequirements(apiPojoConverters.resourceRequirementsToInternal(connectionCreate.resourceRequirements))
       }
 
       // TODO Undesirable behavior: sending a null configured catalog should not be valid?
-      if (connectionCreate.syncCatalog != null) {
+      val createCatalog = connectionCreate.syncCatalog
+      if (createCatalog != null) {
         val sourceDefinition =
           sourceService
             .getStandardSourceDefinition(sourceConnection.sourceDefinitionId)
@@ -568,13 +599,13 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
           actorDefinitionVersionHelper
             .getDestinationVersion(destinationDefinition, destinationConnection.workspaceId, destinationConnection.destinationId)
 
-        validateCatalogIncludeFiles(connectionCreate.syncCatalog, sourceVersion, destinationVersion)
-        validateCatalogDoesntContainDuplicateStreamNames(connectionCreate.syncCatalog)
-        validateCatalogSize(connectionCreate.syncCatalog, workspaceId, "create")
+        validateCatalogIncludeFiles(createCatalog, sourceVersion, destinationVersion)
+        validateCatalogDoesntContainDuplicateStreamNames(createCatalog)
+        validateCatalogSize(createCatalog, workspaceId, "create")
 
         if (featureFlagClient.boolVariation(ValidateConflictingDestinationStreams, Organization(organizationId))) {
           validateStreamsDoNotConflictWithExistingDestinationStreams(
-            connectionCreate.syncCatalog,
+            createCatalog,
             connectionCreate.destinationId,
             connectionCreate.namespaceDefinition?.toString(),
             connectionCreate.namespaceFormat,
@@ -594,20 +625,19 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
 
           if (hasDestinationCatalog) {
             val destinationCatalog =
-              actorCatalogToDestinationCatalog(catalogService.getActorCatalogById(connectionCreate.destinationCatalogId)).catalog
-            validateCatalogWithDestinationCatalog(connectionCreate.syncCatalog, destinationCatalog)
+              actorCatalogToDestinationCatalog(catalogService.getActorCatalogById(connectionCreate.destinationCatalogId!!)).catalog
+            validateCatalogWithDestinationCatalog(createCatalog, destinationCatalog)
           }
         }
 
-        applyDefaultIncludeFiles(connectionCreate.syncCatalog, sourceVersion, destinationVersion)
-        assignIdsToIncomingMappers(connectionCreate.syncCatalog)
+        val syncCatalog = assignIdsToIncomingMappers(applyDefaultIncludeFiles(createCatalog, sourceVersion, destinationVersion))
         val configuredCatalog =
-          catalogConverter.toConfiguredInternal(connectionCreate.syncCatalog)
+          catalogConverter.toConfiguredInternal(syncCatalog)
         validateConfiguredMappers(configuredCatalog)
 
         val configuredCatalogNoSecrets = mapperSecretHelper.createAndReplaceMapperSecrets(workspaceId, configuredCatalog)
         standardSync.withCatalog(configuredCatalogNoSecrets)
-        standardSync.withFieldSelectionData(catalogConverter.getFieldSelectionData(connectionCreate.syncCatalog))
+        standardSync.withFieldSelectionData(catalogConverter.getFieldSelectionData(syncCatalog))
       } else {
         standardSync.withCatalog(ConfiguredAirbyteCatalog().withStreams(emptyList()))
         standardSync.withFieldSelectionData(FieldSelectionData())
@@ -617,20 +647,21 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         throw JsonValidationException("supply old or new schedule schema but not both")
       }
 
-      if (connectionCreate.scheduleType != null) {
+      val createScheduleType = connectionCreate.scheduleType
+      if (createScheduleType != null) {
         connectionScheduleHelper.populateSyncFromScheduleTypeAndData(
           standardSync,
-          connectionCreate.scheduleType,
+          createScheduleType,
           connectionCreate.scheduleData,
         )
       } else {
         populateSyncFromLegacySchedule(standardSync, connectionCreate)
       }
-      if (workspaceId != null && featureFlagClient.boolVariation(CheckWithCatalog, Workspace(workspaceId))) {
+      if (featureFlagClient.boolVariation(CheckWithCatalog, Workspace(workspaceId))) {
         // TODO this is the hook for future check with catalog work
         log.info { "Entered into Dark Launch Code for Check with Catalog for connectionId $connectionId" }
       }
-      connectionService.writeStandardSync(standardSync)
+      persistConnection(standardSync)
 
       trackNewConnection(standardSync)
 
@@ -647,15 +678,24 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       return buildConnectionRead(connectionId)
     }
 
+    private fun workspaceSendsConnectionUpdateNotifications(workspaceId: UUID): Boolean =
+      workspaceService
+        .getStandardWorkspaceNoSecrets(workspaceId, false)
+        .notificationSettings
+        ?.sendOnConnectionUpdate
+        ?.notificationType
+        ?.isNotEmpty() == true
+
     private fun populateSyncFromLegacySchedule(
       standardSync: StandardSync,
       connectionCreate: ConnectionCreate,
     ) {
-      if (connectionCreate.schedule != null) {
+      val legacySchedule = connectionCreate.schedule
+      if (legacySchedule != null) {
         val schedule =
           Schedule()
-            .withTimeUnit(apiPojoConverters.toPersistenceTimeUnit(connectionCreate.schedule.timeUnit))
-            .withUnits(connectionCreate.schedule.units)
+            .withTimeUnit(apiPojoConverters.toPersistenceTimeUnit(legacySchedule.timeUnit))
+            .withUnits(legacySchedule.units)
         // Populate the legacy field.
         // TODO(https://github.com/airbytehq/airbyte/issues/11432): remove.
         standardSync
@@ -667,8 +707,8 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         standardSync.withScheduleData(
           ScheduleData().withBasicSchedule(
             BasicSchedule()
-              .withTimeUnit(apiPojoConverters.toBasicScheduleTimeUnit(connectionCreate.schedule.timeUnit))
-              .withUnits(connectionCreate.schedule.units),
+              .withTimeUnit(apiPojoConverters.toBasicScheduleTimeUnit(legacySchedule.timeUnit))
+              .withUnits(legacySchedule.units),
           ),
         )
       } else {
@@ -680,8 +720,8 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
     private fun trackNewConnection(standardSync: StandardSync) {
       try {
         val workspaceId = workspaceHelper.getWorkspaceForConnectionIdIgnoreExceptions(standardSync.connectionId)
-        val metadataBuilder = generateMetadata(standardSync)
-        trackingClient.track(workspaceId, ScopeType.WORKSPACE, "New Connection - Backend", metadataBuilder.build())
+        val metadata = generateMetadata(standardSync)
+        trackingClient.track(workspaceId, ScopeType.WORKSPACE, "New Connection - Backend", metadata)
       } catch (e: Exception) {
         log.error(e) { "failed while reporting usage." }
       }
@@ -690,53 +730,51 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
     private fun trackUpdateConnection(standardSync: StandardSync) {
       try {
         val workspaceId = workspaceHelper.getWorkspaceForConnectionIdIgnoreExceptions(standardSync.connectionId)
-        val metadataBuilder = generateMetadata(standardSync)
-        trackingClient.track(workspaceId, ScopeType.WORKSPACE, "Updated Connection - Backend", metadataBuilder.build())
+        val metadata = generateMetadata(standardSync)
+        trackingClient.track(workspaceId, ScopeType.WORKSPACE, "Updated Connection - Backend", metadata)
       } catch (e: Exception) {
         log.error(e) { "failed while reporting usage." }
       }
     }
 
-    private fun generateMetadata(standardSync: StandardSync): ImmutableMap.Builder<String, Any> {
-      val metadata = ImmutableMap.builder<String, Any>()
+    private fun generateMetadata(standardSync: StandardSync): Map<String, Any> =
+      buildMap {
+        val connectionId = standardSync.connectionId
+        val sourceDefinition =
+          sourceService
+            .getSourceDefinitionFromConnection(connectionId)
+        val destinationDefinition =
+          destinationService
+            .getDestinationDefinitionFromConnection(connectionId)
 
-      val connectionId = standardSync.connectionId
-      val sourceDefinition =
-        sourceService
-          .getSourceDefinitionFromConnection(connectionId)
-      val destinationDefinition =
-        destinationService
-          .getDestinationDefinitionFromConnection(connectionId)
+        put("connector_source", sourceDefinition.name)
+        put("connector_source_definition_id", sourceDefinition.sourceDefinitionId)
+        put("connector_destination", destinationDefinition.name)
+        put("connector_destination_definition_id", destinationDefinition.destinationDefinitionId)
+        put("connection_id", standardSync.connectionId)
+        put("source_id", standardSync.sourceId)
+        put("destination_id", standardSync.destinationId)
 
-      metadata.put("connector_source", sourceDefinition.name)
-      metadata.put("connector_source_definition_id", sourceDefinition.sourceDefinitionId)
-      metadata.put("connector_destination", destinationDefinition.name)
-      metadata.put("connector_destination_definition_id", destinationDefinition.destinationDefinitionId)
-      metadata.put("connection_id", standardSync.connectionId)
-      metadata.put("source_id", standardSync.sourceId)
-      metadata.put("destination_id", standardSync.destinationId)
-
-      val frequencyString: String
-      if (standardSync.scheduleType != null && standardSync.scheduleData != null) {
-        frequencyString = getFrequencyStringFromScheduleType(standardSync.scheduleType, standardSync.scheduleData)
-      } else if (standardSync.manual) {
-        frequencyString = "manual"
-      } else {
-        val intervalInMinutes = TimeUnit.SECONDS.toMinutes(getIntervalInSecond(standardSync.schedule))
-        frequencyString = "$intervalInMinutes min"
+        val frequencyString: String
+        if (standardSync.scheduleType != null && standardSync.scheduleData != null) {
+          frequencyString = getFrequencyStringFromScheduleType(standardSync.scheduleType, standardSync.scheduleData)
+        } else if (standardSync.manual) {
+          frequencyString = "manual"
+        } else {
+          val intervalInMinutes = TimeUnit.SECONDS.toMinutes(getIntervalInSecond(standardSync.schedule))
+          frequencyString = "$intervalInMinutes min"
+        }
+        var fieldSelectionEnabled = false
+        if (standardSync.fieldSelectionData != null && standardSync.fieldSelectionData.additionalProperties != null) {
+          fieldSelectionEnabled =
+            standardSync.fieldSelectionData.additionalProperties
+              .entries
+              .stream()
+              .anyMatch { obj: Map.Entry<String?, Boolean?> -> obj.value!! }
+        }
+        put("field_selection_active", fieldSelectionEnabled)
+        put("frequency", frequencyString)
       }
-      var fieldSelectionEnabled = false
-      if (standardSync.fieldSelectionData != null && standardSync.fieldSelectionData.additionalProperties != null) {
-        fieldSelectionEnabled =
-          standardSync.fieldSelectionData.additionalProperties
-            .entries
-            .stream()
-            .anyMatch { obj: Map.Entry<String?, Boolean?> -> obj.value!! }
-      }
-      metadata.put("field_selection_active", fieldSelectionEnabled)
-      metadata.put("frequency", frequencyString)
-      return metadata
-    }
 
     private fun isPatchRelevantForDestinationValidation(connectionPatch: ConnectionUpdate): Boolean =
       connectionPatch.syncCatalog != null ||
@@ -744,17 +782,13 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         connectionPatch.namespaceFormat != null ||
         connectionPatch.prefix != null
 
-    @Throws(
-      ConfigNotFoundException::class,
-      IOException::class,
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun updateConnection(
-      connectionPatch: ConnectionUpdate,
+      requestedPatch: ConnectionUpdate,
       updateReason: String?,
       autoUpdate: Boolean,
     ): ConnectionRead {
+      // reassigned as the catalog is normalized, so the timeline event records the patch that was applied
+      var connectionPatch = requestedPatch
       val connectionId = connectionPatch.connectionId
       val workspaceId = workspaceHelper.getWorkspaceForConnectionId(connectionId)
 
@@ -764,6 +798,14 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val sync = connectionService.getStandardSync(connectionId)
       log.debug { "initial StandardSync: $sync" }
 
+      if (sync.status == io.airbyte.config.StandardSync.Status.LOCKED) {
+        throw ConnectionLockedProblem(
+          ProblemConnectionLockedData()
+            .connectionId(sync.connectionId)
+            .statusReason(sync.statusReason),
+        )
+      }
+
       // Ensure org is entitled to use source and destination
       val sourceDefinition = sourceService.getSourceDefinitionFromConnection(sync.connectionId)
       val destinationDefinition = destinationService.getDestinationDefinitionFromConnection(sync.connectionId)
@@ -771,27 +813,35 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       licenseEntitlementChecker.ensureEntitled(organizationId, Entitlement.SOURCE_CONNECTOR, sourceDefinition.sourceDefinitionId)
       licenseEntitlementChecker.ensureEntitled(organizationId, Entitlement.DESTINATION_CONNECTOR, destinationDefinition.destinationDefinitionId)
 
-      if (connectionPatch.syncCatalog != null) {
+      // Ensure org is entitled to use on-demand capacity if requested
+      if (connectionPatch.onDemandEnabled == true) {
+        entitlementService.ensureEntitled(OrganizationId(organizationId), OnDemandCapacityEnabledEntitlement)
+      }
+
+      // Fusion connection indexing is Cloud-only and is applied separately from this general write path,
+      // through the same validation and sync as PUT /v1/connections/{connectionId}/enablement.
+      if (connectionPatch.enableIndexing == true) {
+        throw ApiNotImplementedInOssProblem()
+      }
+
+      val requestedCatalog = connectionPatch.syncCatalog
+      if (requestedCatalog != null) {
         val sourceVersion =
           actorDefinitionVersionHelper
             .getSourceVersion(sourceDefinition, workspaceId, sync.sourceId)
         val destinationVersion =
           actorDefinitionVersionHelper
             .getDestinationVersion(destinationDefinition, workspaceId, sync.destinationId)
-        validateCatalogIncludeFiles(connectionPatch.syncCatalog, sourceVersion, destinationVersion)
-        applyDefaultIncludeFiles(connectionPatch.syncCatalog, sourceVersion, destinationVersion)
+        validateCatalogIncludeFiles(requestedCatalog, sourceVersion, destinationVersion)
+        val patchCatalog = applyDefaultIncludeFiles(requestedCatalog, sourceVersion, destinationVersion)
+        connectionPatch = connectionPatch.copy(syncCatalog = patchCatalog)
 
         if (featureFlagClient.boolVariation(
             EnableDestinationCatalogValidation,
-            Multi(java.util.List.of<Context>(Workspace(workspaceId), Connection(sync.connectionId))),
+            Multi(listOf(Workspace(workspaceId), Connection(sync.connectionId))),
           )
         ) {
-          val destCatalogId =
-            if (connectionPatch.destinationCatalogId != null) {
-              connectionPatch.destinationCatalogId
-            } else {
-              sync.destinationCatalogId
-            }
+          val destCatalogId = connectionPatch.destinationCatalogId ?: sync.destinationCatalogId
           val hasDestinationCatalog = destCatalogId != null
 
           if (destinationVersion.supportsDataActivation && !hasDestinationCatalog) {
@@ -803,8 +853,8 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
 
           if (hasDestinationCatalog) {
             val destinationCatalog =
-              actorCatalogToDestinationCatalog(catalogService.getActorCatalogById(destCatalogId!!)).catalog
-            validateCatalogWithDestinationCatalog(connectionPatch.syncCatalog, destinationCatalog)
+              actorCatalogToDestinationCatalog(catalogService.getActorCatalogById(destCatalogId)).catalog
+            validateCatalogWithDestinationCatalog(patchCatalog, destinationCatalog)
           }
         }
       }
@@ -817,7 +867,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         )
       ) {
         validateStreamsDoNotConflictWithExistingDestinationStreams(
-          if (connectionPatch.syncCatalog != null) connectionPatch.syncCatalog else catalogConverter.toApi(sync.catalog, null),
+          connectionPatch.syncCatalog ?: catalogConverter.toApi(sync.catalog, null),
           sync.destinationId,
           if (connectionPatch.namespaceDefinition != null) {
             connectionPatch.namespaceDefinition.toString()
@@ -835,44 +885,41 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val initialConnectionRead = apiPojoConverters.internalToConnectionRead(sync)
       log.debug { "initial ConnectionRead: $initialConnectionRead" }
 
-      if (connectionPatch.syncCatalog != null &&
+      val patchCatalog = connectionPatch.syncCatalog
+      if (patchCatalog != null &&
         featureFlagClient.boolVariation(ResetStreamsStateWhenDisabled, Workspace(workspaceId))
       ) {
         val newCatalogActiveStream =
-          connectionPatch.syncCatalog.streams
-            .stream()
-            .filter { s: AirbyteStreamAndConfiguration -> s.config.selected }
+          patchCatalog.streams
+            .filter { s: AirbyteStreamAndConfiguration -> s.config!!.selected == true }
             .map { s: AirbyteStreamAndConfiguration ->
-              io.airbyte.api.model.generated
-                .StreamDescriptor()
-                .namespace(s.stream.namespace)
-                .name(s.stream.name)
-            }.toList()
+              io.airbyte.api.server.generated.models
+                .StreamDescriptor(namespace = s.stream!!.namespace, name = s.stream!!.name)
+            }
         val deactivatedStreams =
           sync.catalog.streams
-            .stream()
             .map { s: ConfiguredAirbyteStream ->
-              io.airbyte.api.model.generated
-                .StreamDescriptor()
-                .name(s.stream.name)
-                .namespace(s.stream.namespace)
-            }.collect(Collectors.toSet())
-        newCatalogActiveStream.forEach(Consumer { o: io.airbyte.api.model.generated.StreamDescriptor -> deactivatedStreams.remove(o) })
-        log.debug(
-          "Wiping out the state of deactivated streams: [{}]",
-          java.lang.String.join(
-            ", ",
-            deactivatedStreams
-              .stream()
-              .map { obj: io.airbyte.api.model.generated.StreamDescriptor -> buildFullyQualifiedName(obj) }
-              .toList(),
-          ),
-        )
+              io.airbyte.api.server.generated.models
+                .StreamDescriptor(name = s.stream.name, namespace = s.stream.namespace)
+            }.toMutableSet()
+        newCatalogActiveStream.forEach(Consumer { o: io.airbyte.api.server.generated.models.StreamDescriptor -> deactivatedStreams.remove(o) })
+        log.debug {
+          "Wiping out the state of deactivated streams: [{}]".format(
+            java.lang.String.join(
+              ", ",
+              deactivatedStreams
+                .stream()
+                .map { obj: io.airbyte.api.server.generated.models.StreamDescriptor ->
+                  buildFullyQualifiedName(obj)
+                }.toList(),
+            ),
+          )
+        }
         statePersistence.bulkDelete(
           connectionId,
           deactivatedStreams
             .stream()
-            .map { obj: io.airbyte.api.model.generated.StreamDescriptor -> obj.toInternal() }
+            .map { obj: io.airbyte.api.server.generated.models.StreamDescriptor -> obj.toInternal() }
             .collect(
               Collectors.toSet(),
             ),
@@ -881,10 +928,11 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
 
       deleteStateForStreamsWithSyncModeChanged(connectionPatch, sync, connectionId)
 
+      connectionPatch = connectionPatch.copy(syncCatalog = connectionPatch.syncCatalog?.let { assignIdsToIncomingMappers(it) })
       applyPatchToStandardSync(sync, connectionPatch, workspaceId)
 
       log.debug { "patched StandardSync before persisting: $sync" }
-      connectionService.writeStandardSync(sync)
+      persistConnection(sync)
 
       eventRunner.update(connectionId)
 
@@ -905,56 +953,40 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       return updatedRead
     }
 
-    @Throws(IOException::class)
     private fun deleteStateForStreamsWithSyncModeChanged(
       connectionPatch: ConnectionUpdate,
       sync: StandardSync,
       connectionId: UUID,
     ) {
-      if (connectionPatch.syncCatalog != null) {
-        validateCatalogDoesntContainDuplicateStreamNames(connectionPatch.syncCatalog)
+      val patchCatalog = connectionPatch.syncCatalog
+      if (patchCatalog != null) {
+        validateCatalogDoesntContainDuplicateStreamNames(patchCatalog)
         val activeStreams =
-          connectionPatch.syncCatalog.streams
-            .stream()
-            .filter { streamAndConfig: AirbyteStreamAndConfiguration -> streamAndConfig.config != null && streamAndConfig.config.selected }
-            .collect(
-              Collectors.toMap<@Valid AirbyteStreamAndConfiguration?, io.airbyte.api.model.generated.StreamDescriptor, SyncMode>(
-                { streamAndConfig: AirbyteStreamAndConfiguration? ->
-                  io.airbyte.api.model.generated
-                    .StreamDescriptor()
-                    .name(
-                      streamAndConfig!!.stream.name,
-                    ).namespace(streamAndConfig.stream.namespace)
-                },
-                { streamAndConfig: AirbyteStreamAndConfiguration? -> streamAndConfig!!.config.syncMode },
-              ),
-            )
+          patchCatalog.streams
+            .filter { streamAndConfig: AirbyteStreamAndConfiguration -> streamAndConfig.config?.selected == true }
+            .associate { streamAndConfig: AirbyteStreamAndConfiguration ->
+              io.airbyte.api.server.generated.models.StreamDescriptor(
+                name = streamAndConfig.stream!!.name,
+                namespace = streamAndConfig.stream!!.namespace,
+              ) to streamAndConfig.config!!.syncMode
+            }
 
         val existingStreams =
-          sync.catalog.streams
-            .stream()
-            .collect(
-              Collectors.toMap(
-                { streamAndConfig: ConfiguredAirbyteStream ->
-                  io.airbyte.api.model.generated
-                    .StreamDescriptor()
-                    .name(streamAndConfig.stream.name)
-                    .namespace(streamAndConfig.stream.namespace)
-                },
-                { streamAndConfig: ConfiguredAirbyteStream ->
-                  streamAndConfig.syncMode?.convertTo<SyncMode>()
-                },
-              ),
-            )
+          sync.catalog.streams.associate { streamAndConfig: ConfiguredAirbyteStream ->
+            io.airbyte.api.server.generated.models.StreamDescriptor(
+              name = streamAndConfig.stream.name,
+              namespace = streamAndConfig.stream.namespace,
+            ) to streamAndConfig.syncMode.convertTo<SyncMode>()
+          }
         val streamsWithChangedSyncMode =
           activeStreams.entries
             .stream()
-            .filter { entry: Map.Entry<io.airbyte.api.model.generated.StreamDescriptor, SyncMode> ->
+            .filter { entry: Map.Entry<io.airbyte.api.server.generated.models.StreamDescriptor, SyncMode> ->
               val streamDescriptor = entry.key
               val newSyncMode = entry.value
               val existingSyncMode = existingStreams[streamDescriptor]
               existingSyncMode != null && newSyncMode != existingSyncMode
-            }.map { obj: Map.Entry<io.airbyte.api.model.generated.StreamDescriptor, SyncMode> -> obj.key }
+            }.map { obj: Map.Entry<io.airbyte.api.server.generated.models.StreamDescriptor, SyncMode> -> obj.key }
             .collect(Collectors.toSet())
 
         if (!streamsWithChangedSyncMode.isEmpty()) {
@@ -962,7 +994,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
             connectionId,
             streamsWithChangedSyncMode
               .stream()
-              .map<StreamDescriptor> { obj: io.airbyte.api.model.generated.StreamDescriptor -> obj.toInternal() }
+              .map<StreamDescriptor> { obj: io.airbyte.api.server.generated.models.StreamDescriptor -> obj.toInternal() }
               .collect(
                 Collectors.toSet(),
               ),
@@ -979,11 +1011,8 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val enabledStreamsIncludingFiles =
         newCatalog.streams
           .stream()
-          .filter { s: AirbyteStreamAndConfiguration ->
-            s.config.selected &&
-              s.config.includeFiles != null &&
-              s.config.includeFiles
-          }.toList()
+          .filter { s: AirbyteStreamAndConfiguration -> s.config!!.selected == true && s.config!!.includeFiles == true }
+          .toList()
 
       if (enabledStreamsIncludingFiles.isEmpty()) {
         // No file streams are enabled, so we don't need to do any validation.
@@ -997,28 +1026,27 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
             .stream()
             .map { stream: AirbyteStreamAndConfiguration ->
               ProblemStreamDataItem()
-                .streamName(stream.stream.name)
-                .streamNamespace(stream.stream.namespace)
+                .streamName(stream.stream!!.name)
+                .streamNamespace(stream.stream!!.namespace)
             }.toList()
         throw ConnectionDoesNotSupportFileTransfersProblem(ProblemConnectionUnsupportedFileTransfersData().streams(problemStreams))
       }
 
       // If the stream isn't file based, we can't enable file transfers for that stream
       for (stream in enabledStreamsIncludingFiles) {
-        if (stream.stream.isFileBased == null || !stream.stream.isFileBased) {
+        if (stream.stream!!.isFileBased != true) {
           throw StreamDoesNotSupportFileTransfersProblem(
             ProblemConnectionUnsupportedFileTransfersData().addstreamsItem(
               ProblemStreamDataItem()
-                .streamName(stream.stream.name)
-                .streamNamespace(stream.stream.namespace),
+                .streamName(stream.stream!!.name)
+                .streamNamespace(stream.stream!!.namespace),
             ),
           )
         }
       }
     }
 
-    @VisibleForTesting
-    @Throws(JsonValidationException::class)
+    @InternalForTesting
     fun validateCatalogWithDestinationCatalog(
       catalog: AirbyteCatalog,
       destinationCatalog: DestinationCatalog,
@@ -1030,7 +1058,10 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val result = destinationCatalogGenerator.generateDestinationCatalog(configuredCatalog)
       val configuredStreams = result.catalog.streams
 
-      for ((stream, _, destinationSyncMode, _, _, _, _, _, fields, _, _, destinationObjectName) in configuredStreams) {
+      for (configuredStream in configuredStreams) {
+        val stream = configuredStream.stream
+        val destinationObjectName = configuredStream.destinationObjectName
+        val destinationSyncMode = configuredStream.destinationSyncMode
         val configuredObjectName =
           destinationObjectName
             ?: throw DestinationCatalogMissingObjectNameProblem(
@@ -1054,9 +1085,43 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
               )
             }
 
+        // Matching Keys
+        // Note: Nested lists in matching keys refer to composite keys (multiple fields), while nested lists in PKs refer to nested fields.
+        // Nested fields are not supported as matching keys.
+        // Example:
+        //   Matching Keys: [["id"], ["company", "email"]] (could be composite)
+        //   PK: [["id"]] -> valid, [["company"], ["email"]] -> valid, [["email"]] -> invalid, [] -> invalid
+        val hasMatchingKeys = !destinationOperation.matchingKeys.isNullOrEmpty()
+        if (hasMatchingKeys) {
+          val primaryKey = configuredStream.primaryKey
+          if (primaryKey.isNullOrEmpty()) {
+            throw DestinationCatalogMissingPrimaryKeyProblem(
+              ProblemDestinationCatalogMatchingKeyData()
+                .streamName(stream.name)
+                .streamNamespace(stream.namespace)
+                .matchingKeys(destinationOperation.matchingKeys)
+                .primaryKey(primaryKey),
+            )
+          }
+
+          // Primary key must be one of the supported matching keys
+          val pkAsMatchingKey = primaryKey.flatten()
+          val matchingKeyIsSupported = destinationOperation.matchingKeys!!.any { it.sorted() == pkAsMatchingKey.sorted() }
+          if (!matchingKeyIsSupported) {
+            throw DestinationCatalogInvalidPrimaryKeyProblem(
+              ProblemDestinationCatalogMatchingKeyData()
+                .streamName(stream.name)
+                .streamNamespace(stream.namespace)
+                .matchingKeys(destinationOperation.matchingKeys)
+                .primaryKey(primaryKey),
+            )
+          }
+        }
+
         val destinationFields = destinationOperation.getFields()
 
         // Required fields must be present
+        val fields = configuredStream.fields
         val requiredFields = destinationFields.stream().filter(Field::required).toList()
         requiredFields.forEach(
           Consumer { field: Field ->
@@ -1096,13 +1161,21 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       }
     }
 
+    private fun persistConnection(sync: StandardSync) {
+      try {
+        connectionService.writeStandardSync(sync)
+      } catch (e: WebhookConfigNotFoundException) {
+        throw BadRequestProblem(e.message, null)
+      }
+    }
+
     private fun validateConnectionPatch(
       workspaceHelper: WorkspaceHelper,
       persistedSync: StandardSync,
       patch: ConnectionUpdate,
     ) {
       // sanity check that we're updating the right connection
-      Preconditions.checkArgument(persistedSync.connectionId == patch.connectionId)
+      require(persistedSync.connectionId == patch.connectionId)
 
       // make sure all operationIds belong to the same workspace as the connection
       validateWorkspace(
@@ -1115,121 +1188,106 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       // make sure the incoming schedule update is sensible. Note that schedule details are further
       // validated in ConnectionScheduleHelper, this just
       // sanity checks that fields are populated when they should be.
-      Preconditions.checkArgument(
-        patch.schedule == null,
-        "ConnectionUpdate should only make changes to the schedule by setting scheduleType and scheduleData. 'schedule' is no longer supported.",
-      )
+      require(patch.schedule == null) {
+        "ConnectionUpdate should only make changes to the schedule by setting scheduleType and scheduleData. 'schedule' is no longer supported."
+      }
 
       if (patch.scheduleType == null) {
-        Preconditions.checkArgument(
-          patch.scheduleData == null,
-          "ConnectionUpdate should not include any scheduleData without also specifying a valid scheduleType.",
-        )
+        require(patch.scheduleData == null) { "ConnectionUpdate should not include any scheduleData without also specifying a valid scheduleType." }
       } else {
         when (patch.scheduleType) {
-          ConnectionScheduleType.MANUAL ->
-            Preconditions.checkArgument(
+          ConnectionScheduleType.MANUAL -> {
+            require(
               patch.scheduleData == null,
-              "ConnectionUpdate should not include any scheduleData when setting the Connection scheduleType to MANUAL.",
-            )
+            ) { "ConnectionUpdate should not include any scheduleData when setting the Connection scheduleType to MANUAL." }
+          }
 
-          ConnectionScheduleType.BASIC ->
-            Preconditions.checkArgument(
-              patch.scheduleData != null,
-              "ConnectionUpdate should include scheduleData when setting the Connection scheduleType to BASIC.",
-            )
+          ConnectionScheduleType.BASIC -> {
+            requireNotNull(patch.scheduleData) { "ConnectionUpdate should include scheduleData when setting the Connection scheduleType to BASIC." }
+          }
 
-          ConnectionScheduleType.CRON ->
-            Preconditions.checkArgument(
-              patch.scheduleData != null,
-              "ConnectionUpdate should include scheduleData when setting the Connection scheduleType to CRON.",
-            )
+          ConnectionScheduleType.CRON -> {
+            requireNotNull(patch.scheduleData) { "ConnectionUpdate should include scheduleData when setting the Connection scheduleType to CRON." }
+          }
 
-          else -> throw RuntimeException("Unrecognized scheduleType!")
+          else -> {
+            throw RuntimeException("Unrecognized scheduleType!")
+          }
         }
       }
     }
 
-    @Trace
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+    @WithSpan
     fun listConnectionsForWorkspace(workspaceIdRequestBody: WorkspaceIdRequestBody): ConnectionReadList {
-      addTagsToTrace(java.util.Map.of(MetricTags.WORKSPACE_ID, workspaceIdRequestBody.workspaceId.toString()))
+      addTagsToTrace(mapOf(MetricTags.WORKSPACE_ID to workspaceIdRequestBody.workspaceId.toString()))
       return listConnectionsForWorkspace(workspaceIdRequestBody, false)
     }
 
-    @Trace
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+    @WithSpan
     fun listConnectionsForWorkspace(
       workspaceIdRequestBody: WorkspaceIdRequestBody,
       includeDeleted: Boolean,
     ): ConnectionReadList {
-      val connectionReads: MutableList<ConnectionRead> = Lists.newArrayList()
+      val connectionReads: List<ConnectionRead> =
+        connectionService
+          .listWorkspaceStandardSyncs(
+            workspaceIdRequestBody.workspaceId,
+            includeDeleted,
+          ).map { connection ->
+            apiPojoConverters.internalToConnectionRead(connection)
+          }.toList()
 
-      for (standardSync in connectionService.listWorkspaceStandardSyncs(workspaceIdRequestBody.workspaceId, includeDeleted)) {
-        connectionReads.add(apiPojoConverters.internalToConnectionRead(standardSync))
-      }
-
-      return ConnectionReadList().connections(connectionReads)
+      return ConnectionReadList(connections = connectionReads)
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun listAllConnectionsForWorkspace(workspaceIdRequestBody: WorkspaceIdRequestBody): ConnectionReadList =
       listConnectionsForWorkspace(workspaceIdRequestBody, true)
 
-    @Throws(IOException::class)
     fun listConnectionsForSource(
       sourceId: UUID,
       includeDeleted: Boolean,
     ): ConnectionReadList {
-      val connectionReads: MutableList<ConnectionRead> = Lists.newArrayList()
-      for (standardSync in connectionService.listConnectionsBySource(sourceId, includeDeleted)) {
-        connectionReads.add(apiPojoConverters.internalToConnectionRead(standardSync))
-      }
-      return ConnectionReadList().connections(connectionReads)
+      val connectionReads: List<ConnectionRead> =
+        connectionService
+          .listConnectionsBySource(sourceId, includeDeleted)
+          .map {
+            apiPojoConverters.internalToConnectionRead(it)
+          }.toList()
+      return ConnectionReadList(connections = connectionReads)
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     fun listConnections(): ConnectionReadList {
-      val connectionReads: MutableList<ConnectionRead> = Lists.newArrayList()
-
-      for (standardSync in connectionService.listStandardSyncs()) {
-        if (standardSync.status == StandardSync.Status.DEPRECATED) {
-          continue
-        }
-        connectionReads.add(apiPojoConverters.internalToConnectionRead(standardSync))
-      }
-
-      return ConnectionReadList().connections(connectionReads)
+      val connectionReads: List<ConnectionRead> =
+        connectionService
+          .listStandardSyncs()
+          .filter { standardSync ->
+            standardSync.status !=
+              StandardSync.Status.DEPRECATED
+          }.map { connection -> apiPojoConverters.internalToConnectionRead(connection) }
+          .toList()
+      return ConnectionReadList(connections = connectionReads)
     }
 
-    @Trace
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+    @WithSpan
     fun getConnection(connectionId: UUID): ConnectionRead = buildConnectionRead(connectionId)
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun getConnectionForJob(
       connectionId: UUID,
       jobId: Long,
     ): ConnectionRead = buildConnectionRead(connectionId, jobId)
 
-    @Throws(JsonValidationException::class)
     fun getDiff(
       oldCatalog: AirbyteCatalog,
       newCatalog: AirbyteCatalog,
       configuredCatalog: ConfiguredAirbyteCatalog,
       connectionId: UUID?,
     ): CatalogDiff =
-      CatalogDiff().transforms(
-        getCatalogDiff(
-          configuredCatalogToCatalog(catalogConverter.toProtocolKeepAllStreams(oldCatalog)),
-          configuredCatalogToCatalog(catalogConverter.toProtocolKeepAllStreams(newCatalog)),
-          configuredCatalog,
-        ).stream()
-          .map<StreamTransform> { obj: io.airbyte.commons.protocol.transformmodels.StreamTransform -> streamTransformToApi(obj) }
-          .toList(),
+      catalogDiffService.computeDiff(
+        catalogConverter.toProtocol(oldCatalog),
+        catalogConverter.toProtocol(newCatalog),
+        configuredCatalog,
       )
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, ConfigNotFoundException::class)
     fun getDiff(
       connectionRead: ConnectionRead,
       discoveredCatalog: AirbyteCatalog,
@@ -1251,15 +1309,18 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
     fun getConfigurationDiff(
       oldCatalog: AirbyteCatalog,
       newCatalog: AirbyteCatalog,
-    ): Set<io.airbyte.api.model.generated.StreamDescriptor> {
+    ): Set<io.airbyte.api.server.generated.models.StreamDescriptor> {
       val oldStreams = catalogToPerStreamConfiguration(oldCatalog)
       val newStreams = catalogToPerStreamConfiguration(newCatalog)
 
-      val streamWithDifferentConf: MutableSet<io.airbyte.api.model.generated.StreamDescriptor> = HashSet()
+      val streamWithDifferentConf: MutableSet<io.airbyte.api.server.generated.models.StreamDescriptor> = HashSet()
 
       newStreams.forEach(
         (
-          BiConsumer { streamDescriptor: io.airbyte.api.model.generated.StreamDescriptor, airbyteStreamConfiguration: AirbyteStreamConfiguration ->
+          BiConsumer {
+            streamDescriptor: io.airbyte.api.server.generated.models.StreamDescriptor,
+            airbyteStreamConfiguration: AirbyteStreamConfiguration,
+            ->
             val oldConfig =
               oldStreams[streamDescriptor]
             if (oldConfig != null && haveConfigChange(oldConfig, airbyteStreamConfiguration)) {
@@ -1293,21 +1354,15 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
 
     private fun catalogToPerStreamConfiguration(
       catalog: AirbyteCatalog,
-    ): Map<io.airbyte.api.model.generated.StreamDescriptor, AirbyteStreamConfiguration> =
-      catalog.streams.stream().collect(
-        Collectors.toMap<@Valid AirbyteStreamAndConfiguration?, io.airbyte.api.model.generated.StreamDescriptor, AirbyteStreamConfiguration>(
-          { stream: AirbyteStreamAndConfiguration? ->
-            io.airbyte.api.model.generated
-              .StreamDescriptor()
-              .name(stream!!.stream.name)
-              .namespace(stream.stream.namespace)
-          },
-          { obj: AirbyteStreamAndConfiguration? -> obj!!.config },
-        ),
-      )
+    ): Map<io.airbyte.api.server.generated.models.StreamDescriptor, AirbyteStreamConfiguration> =
+      catalog.streams.associate { stream: AirbyteStreamAndConfiguration ->
+        io.airbyte.api.server.generated.models.StreamDescriptor(
+          name = stream.stream!!.name,
+          namespace = stream.stream!!.namespace,
+        ) to stream.config!!
+      }
 
-    @Trace
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
+    @WithSpan
     fun getConnectionAirbyteCatalog(connectionId: UUID): Optional<AirbyteCatalog> {
       val connection = connectionService.getStandardSync(connectionId)
       if (connection.sourceCatalogId == null) {
@@ -1326,21 +1381,17 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         actorDefinitionVersionHelper.getDestinationVersion(destination, sourceConnection.workspaceId)
       val supportedDestinationSyncModes =
         destinationVersion.spec.supportedDestinationSyncModes?.convertTo<DestinationSyncMode>() ?: emptyList()
-      val convertedCatalog = Optional.of(catalogConverter.toApi(jsonCatalog, sourceVersion))
-      if (convertedCatalog.isPresent) {
-        convertedCatalog.get().streams.forEach(
-          Consumer { streamAndConfiguration: AirbyteStreamAndConfiguration? ->
-            catalogConverter.ensureCompatibleDestinationSyncMode(
-              streamAndConfiguration!!,
-              supportedDestinationSyncModes,
-            )
-          },
-        )
-      }
-      return convertedCatalog
+      val convertedCatalog = catalogConverter.toApi(jsonCatalog, sourceVersion)
+      return Optional.of(
+        convertedCatalog.copy(
+          streams =
+            convertedCatalog.streams.map { streamAndConfiguration: AirbyteStreamAndConfiguration ->
+              catalogConverter.withCompatibleDestinationSyncMode(streamAndConfiguration, supportedDestinationSyncModes)
+            },
+        ),
+      )
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     fun deleteConnection(connectionId: UUID) {
       connectionHelper.deleteConnection(connectionId)
       log.info { "Marked connectionId $connectionId as deleted in postgres" }
@@ -1350,7 +1401,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       log.info { "Deleted connectionId $connectionId stream refreshes" }
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun buildConnectionRead(connectionId: UUID): ConnectionRead {
       val standardSync = connectionService.getStandardSync(connectionId)
 
@@ -1360,7 +1410,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       return apiPojoConverters.internalToConnectionRead(standardSync)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     private fun buildConnectionRead(
       connectionId: UUID,
       jobId: Long,
@@ -1407,30 +1456,26 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       return apiPojoConverters.internalToConnectionRead(standardSync)
     }
 
-    @Throws(IOException::class)
     fun listConnectionsForWorkspaces(listConnectionsForWorkspacesRequestBody: ListConnectionsForWorkspacesRequestBody): ConnectionReadList {
-      val connectionReads: MutableList<ConnectionRead> = Lists.newArrayList()
+      val connectionReads: MutableList<ConnectionRead> = mutableListOf()
 
       val workspaceIdToStandardSyncsMap =
         connectionService.listWorkspaceStandardSyncsLimitOffsetPaginated(
           listConnectionsForWorkspacesRequestBody.workspaceIds,
-          listConnectionsForWorkspacesRequestBody.tagIds,
-          listConnectionsForWorkspacesRequestBody.includeDeleted,
+          listConnectionsForWorkspacesRequestBody.tagIds.orEmpty(),
+          listConnectionsForWorkspacesRequestBody.includeDeleted ?: false,
           pageSize(listConnectionsForWorkspacesRequestBody.pagination),
           rowOffset(listConnectionsForWorkspacesRequestBody.pagination),
         )
 
       for ((workspaceId, value) in workspaceIdToStandardSyncsMap) {
         for (standardSync in value) {
-          val connectionRead = apiPojoConverters.internalToConnectionRead(standardSync)
-          connectionRead.workspaceId = workspaceId
-          connectionReads.add(connectionRead)
+          connectionReads.add(apiPojoConverters.internalToConnectionRead(standardSync).copy(workspaceId = workspaceId))
         }
       }
-      return ConnectionReadList().connections(connectionReads)
+      return ConnectionReadList(connections = connectionReads)
     }
 
-    @Throws(IOException::class)
     fun listConnectionsForActorDefinition(actorDefinitionRequestBody: ActorDefinitionRequestBody): ConnectionReadList {
       val connectionReads: MutableList<ConnectionRead> = ArrayList()
 
@@ -1446,27 +1491,23 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         val connectionRead = apiPojoConverters.internalToConnectionRead(standardSync)
         connectionReads.add(connectionRead)
       }
-      return ConnectionReadList().connections(connectionReads)
+      return ConnectionReadList(connections = connectionReads)
     }
 
-    fun mapFailureReason(data: FailureReason): io.airbyte.api.model.generated.FailureReason {
-      val failureReason =
-        io.airbyte.api.model.generated
-          .FailureReason()
-      failureReason.failureOrigin = data.failureOrigin?.convertTo<FailureOrigin>()
-      failureReason.failureType = data.failureType?.convertTo<FailureType>()
-      failureReason.externalMessage = data.externalMessage
-      failureReason.internalMessage = data.internalMessage
-      failureReason.stacktrace = data.stacktrace
-      failureReason.retryable = data.retryable
-      failureReason.timestamp = data.timestamp
-      return failureReason
-    }
+    fun mapFailureReason(data: FailureReason): io.airbyte.api.server.generated.models.FailureReason =
+      io.airbyte.api.server.generated.models.FailureReason(
+        failureOrigin = data.failureOrigin?.convertTo<FailureOrigin>(),
+        failureType = data.failureType?.convertTo<FailureType>(),
+        externalMessage = data.externalMessage,
+        internalMessage = data.internalMessage,
+        stacktrace = data.stacktrace,
+        retryable = data.retryable,
+        timestamp = data.timestamp,
+      )
 
-    @Trace
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
+    @WithSpan
     fun getConnectionStatuses(connectionStatusesRequestBody: ConnectionStatusesRequestBody): List<ConnectionStatusRead> {
-      addTagsToTrace(java.util.Map.of(MetricTags.CONNECTION_IDS, connectionStatusesRequestBody.connectionIds.toString()))
+      addTagsToTrace(mapOf(MetricTags.CONNECTION_IDS to connectionStatusesRequestBody.connectionIds.toString()))
       val connectionIds = connectionStatusesRequestBody.connectionIds
       val result: MutableList<ConnectionStatusRead> = ArrayList()
       for (connectionId in connectionIds) {
@@ -1482,13 +1523,13 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
               job.status,
             )
           }
-        val isRunning = activeJob.isPresent
+        val activeJobStatus = activeJob.map { job: Job -> job.status }.orElse(null)
 
         val lastSucceededOrFailedJob =
           jobs.stream().filter { job: Job -> JobStatus.TERMINAL_STATUSES.contains(job.status) && job.status != JobStatus.CANCELLED }.findFirst()
         val lastSyncStatus = lastSucceededOrFailedJob.map { j: Job -> j.status }
         val lastSyncJobStatus =
-          lastSyncStatus.orElse(null)?.convertTo<io.airbyte.api.model.generated.JobStatus>()
+          lastSyncStatus.orElse(null)?.convertTo<io.airbyte.api.server.generated.models.JobStatus>()
         val lastJobWasCancelled = !jobs.isEmpty() && jobs.first().status == JobStatus.CANCELLED
         val lastJobWasResetOrClear =
           !jobs.isEmpty() &&
@@ -1498,76 +1539,57 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         val lastSuccessTimestamp = lastSuccessfulJob.map { j: Job -> j.updatedAtInSecond }
 
         val connectionRead = buildConnectionRead(connectionId)
-        val hasBreakingSchemaChange = connectionRead.breakingChange != null && connectionRead.breakingChange
+        val hasBreakingSchemaChange = connectionRead.breakingChange
 
-        val connectionStatus =
-          ConnectionStatusRead()
-            .connectionId(connectionId)
-            .activeJob(activeJob.map { obj: Job -> JobConverter.getJobRead(obj) }.orElse(null))
-            .lastSuccessfulSync(lastSuccessTimestamp.orElse(null))
-            .scheduleData(connectionRead.scheduleData)
-        if (lastSucceededOrFailedJob.isPresent) {
-          connectionStatus.lastSyncJobId(lastSucceededOrFailedJob.get().id)
-          val lastAttempt = lastSucceededOrFailedJob.get().getLastAttempt()
-          lastAttempt.ifPresent { attempt: Attempt -> connectionStatus.lastSyncAttemptNumber(attempt.getAttemptNumber()) }
-        }
-        val failureReason =
+        val lastFailedJobFailureReasons =
           lastSucceededOrFailedJob
+            .filter { job: Job -> job.status == JobStatus.FAILED }
             .flatMap { obj: Job -> obj.getLastFailedAttempt() }
-            .flatMap { obj: Attempt -> obj.getFailureSummary() }
-            .flatMap { s: AttemptFailureSummary -> s.failures.stream().findFirst() }
-            .map { data: FailureReason -> this.mapFailureReason(data) }
-        if (failureReason.isPresent && lastSucceededOrFailedJob.get().status == JobStatus.FAILED) {
-          connectionStatus.failureReason = failureReason.get()
-        }
-
-        var hasConfigError = false
-        if (lastSucceededOrFailedJob.isPresent && lastSucceededOrFailedJob.get().status == JobStatus.FAILED) {
-          val failureReasons =
-            lastSucceededOrFailedJob
-              .flatMap { obj: Job -> obj.getLastFailedAttempt() }
-              .flatMap { obj: Attempt -> obj.getFailureSummary() }
-              .map { s: AttemptFailureSummary ->
-                s.failures
-                  .stream()
-                  .map { data: FailureReason ->
-                    this.mapFailureReason(
-                      data,
-                    )
-                  }.collect(Collectors.toList())
-              }
-
-          if (failureReasons.isPresent && !failureReasons.get().isEmpty()) {
-            connectionStatus.failureReason = failureReasons.get().first()
-
-            hasConfigError =
-              failureReasons
-                .get()
-                .stream()
-                .anyMatch { reason: io.airbyte.api.model.generated.FailureReason -> reason.failureType == FailureType.CONFIG_ERROR }
-          }
-        }
+            .flatMap { obj: Attempt -> Optional.ofNullable(obj.failureSummary) }
+            .map { s: AttemptFailureSummary -> s.failures.map { data: FailureReason -> this.mapFailureReason(data) } }
+            .orElse(emptyList())
+        val hasConfigError = lastFailedJobFailureReasons.any { reason -> reason.failureType == FailureType.CONFIG_ERROR }
 
         val latestSyncJob = jobPersistence.getLastSyncJob(connectionId).map { obj: Job -> JobConverter.getJobRead(obj) }
-        latestSyncJob.ifPresent { job: JobRead ->
-          connectionStatus.lastSyncJobCreatedAt = job.createdAt
-        }
 
-        if (isRunning) {
-          connectionStatus.connectionSyncStatus = ConnectionSyncStatus.RUNNING
-        } else if (hasBreakingSchemaChange || hasConfigError) {
-          connectionStatus.connectionSyncStatus = ConnectionSyncStatus.FAILED
-        } else if (connectionRead.status != ConnectionStatus.ACTIVE) {
-          connectionStatus.connectionSyncStatus = ConnectionSyncStatus.PAUSED
-        } else if (lastJobWasCancelled) {
-          connectionStatus.connectionSyncStatus = ConnectionSyncStatus.INCOMPLETE
-        } else if (lastSyncJobStatus == null || lastJobWasResetOrClear) {
-          connectionStatus.connectionSyncStatus = ConnectionSyncStatus.PENDING
-        } else if (lastSyncJobStatus == io.airbyte.api.model.generated.JobStatus.FAILED) {
-          connectionStatus.connectionSyncStatus = ConnectionSyncStatus.INCOMPLETE
-        } else {
-          connectionStatus.connectionSyncStatus = ConnectionSyncStatus.SYNCED
-        }
+        val connectionSyncStatus =
+          if (activeJobStatus == JobStatus.RUNNING) {
+            ConnectionSyncStatus.RUNNING
+          } else if (activeJobStatus == JobStatus.QUEUED) {
+            ConnectionSyncStatus.QUEUED
+          } else if (activeJobStatus != null) {
+            ConnectionSyncStatus.PENDING
+          } else if (hasBreakingSchemaChange || hasConfigError) {
+            ConnectionSyncStatus.FAILED
+          } else if (connectionRead.status != ConnectionStatus.ACTIVE) {
+            ConnectionSyncStatus.PAUSED
+          } else if (lastJobWasCancelled) {
+            ConnectionSyncStatus.INCOMPLETE
+          } else if (lastSyncJobStatus == null || lastJobWasResetOrClear) {
+            ConnectionSyncStatus.PENDING
+          } else if (lastSyncJobStatus == io.airbyte.api.server.generated.models.JobStatus.FAILED) {
+            ConnectionSyncStatus.INCOMPLETE
+          } else {
+            ConnectionSyncStatus.SYNCED
+          }
+
+        val connectionStatus =
+          ConnectionStatusRead(
+            connectionId = connectionId,
+            connectionSyncStatus = connectionSyncStatus,
+            activeJob = activeJob.map { obj: Job -> JobConverter.getJobRead(obj) }.orElse(null),
+            lastSuccessfulSync = lastSuccessTimestamp.orElse(null),
+            scheduleData = connectionRead.scheduleData,
+            lastSyncJobId = lastSucceededOrFailedJob.map { job: Job -> job.id }.orElse(null),
+            lastSyncAttemptNumber =
+              lastSucceededOrFailedJob
+                .flatMap { job: Job ->
+                  job.getLastAttempt()
+                }.map { attempt: Attempt -> attempt.attemptNumber }
+                .orElse(null),
+            failureReason = lastFailedJobFailureReasons.firstOrNull(),
+            lastSyncJobCreatedAt = latestSyncJob.map { job: JobRead -> job.createdAt }.orElse(null),
+          )
 
         result.add(connectionStatus)
       }
@@ -1582,41 +1604,36 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       return eventTypes.stream().map { eventType: ConnectionEventType -> ConnectionEvent.Type.valueOf(eventType.name) }.collect(Collectors.toList())
     }
 
-    private fun convertConnectionEvent(event: ConnectionTimelineEvent): io.airbyte.api.model.generated.ConnectionEvent {
-      val connectionEvent =
-        io.airbyte.api.model.generated
-          .ConnectionEvent()
-      connectionEvent.id(event.id)
-      connectionEvent.eventType(ConnectionEventType.fromString(event.eventType))
-      connectionEvent.createdAt(event.createdAt!!.toEpochSecond())
-      connectionEvent.connectionId(event.connectionId)
-      event.summary?.let { connectionEvent.summary(Jsons.deserialize(it)) }
-      if (event.userId != null) {
-        connectionEvent.user(connectionTimelineEventHelper.getUserReadInConnectionEvent(event.userId, event.connectionId))
-      }
-      return connectionEvent
-    }
+    private fun convertConnectionEvent(event: ConnectionTimelineEvent): io.airbyte.api.server.generated.models.ConnectionEvent =
+      io.airbyte.api.server.generated.models.ConnectionEvent(
+        id = event.id!!,
+        eventType = connectionEventType(event.eventType),
+        createdAt = event.createdAt!!.toEpochSecond(),
+        connectionId = event.connectionId,
+        summary = eventSummary(event),
+        user = event.userId?.let { connectionTimelineEventHelper.getUserReadInConnectionEvent(it, event.connectionId) },
+      )
+
+    // every writer stores a serialized event; an empty summary only covers rows that predate that
+    private fun eventSummary(event: ConnectionTimelineEvent): JsonNode = event.summary?.let { Jsons.deserialize(it) } ?: Jsons.emptyObject()
+
+    private fun connectionEventType(eventType: String): ConnectionEventType = ConnectionEventType.entries.first { it.value == eventType }
 
     private fun convertConnectionEventList(events: List<ConnectionTimelineEvent>): ConnectionEventList {
       val eventsRead =
         events.stream().map { event: ConnectionTimelineEvent -> this.convertConnectionEvent(event) }.collect(Collectors.toList())
-      return ConnectionEventList().events(eventsRead)
+      return ConnectionEventList(events = eventsRead)
+    }
+
+    fun listConnectionEventsForJob(jobId: Long): ConnectionEventList {
+      val events = connectionTimelineEventService.listEventsForJob(jobId)
+      return convertConnectionEventList(events)
     }
 
     fun listConnectionEvents(connectionEventsRequestBody: ConnectionEventsRequestBody): ConnectionEventList {
       // 1. set page size and offset
-      val pageSize =
-        if (connectionEventsRequestBody.pagination != null && connectionEventsRequestBody.pagination.pageSize != null) {
-          connectionEventsRequestBody.pagination.pageSize
-        } else {
-          DEFAULT_PAGE_SIZE
-        }
-      val rowOffset =
-        if (connectionEventsRequestBody.pagination != null && connectionEventsRequestBody.pagination.rowOffset != null) {
-          connectionEventsRequestBody.pagination.rowOffset
-        } else {
-          DEFAULT_ROW_OFFSET
-        }
+      val pageSize = connectionEventsRequestBody.pagination?.pageSize ?: DEFAULT_PAGE_SIZE
+      val rowOffset = connectionEventsRequestBody.pagination?.rowOffset ?: DEFAULT_ROW_OFFSET
       // 2. get list of events
       val events =
         connectionTimelineEventService.listEvents(
@@ -1635,21 +1652,18 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       return hydrateConnectionEvent(eventData)
     }
 
-    private fun hydrateConnectionEvent(event: ConnectionTimelineEvent): ConnectionEventWithDetails {
-      val connectionEventWithDetails = ConnectionEventWithDetails()
-      connectionEventWithDetails.id(event.id)
-      connectionEventWithDetails.connectionId(event.connectionId)
-      // enforce event type consistency
-      connectionEventWithDetails.eventType(ConnectionEventType.fromString(event.eventType))
-      event.summary?.let { connectionEventWithDetails.summary(Jsons.deserialize(it)) }
-      // TODO(@keyi): implement details generation for different types of events.
-      connectionEventWithDetails.details(null)
-      connectionEventWithDetails.createdAt(event.createdAt!!.toEpochSecond())
-      if (event.userId != null) {
-        connectionEventWithDetails.user(connectionTimelineEventHelper.getUserReadInConnectionEvent(event.userId, event.connectionId))
-      }
-      return connectionEventWithDetails
-    }
+    private fun hydrateConnectionEvent(event: ConnectionTimelineEvent): ConnectionEventWithDetails =
+      ConnectionEventWithDetails(
+        id = event.id!!,
+        connectionId = event.connectionId,
+        // enforce event type consistency
+        eventType = connectionEventType(event.eventType),
+        summary = eventSummary(event),
+        // TODO(@keyi): implement details generation for different types of events.
+        details = null,
+        createdAt = event.createdAt!!.toEpochSecond(),
+        user = event.userId?.let { connectionTimelineEventHelper.getUserReadInConnectionEvent(it, event.connectionId) },
+      )
 
     /**
      * Backfill jobs to timeline events. Supported event types:
@@ -1675,17 +1689,15 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      * 3. RESET_CONNECTION is just the old enum name of CLEAR.
      *
      */
-    @Throws(IOException::class)
     fun backfillConnectionEvents(connectionEventsBackfillRequestBody: ConnectionEventsBackfillRequestBody) {
-      val connectionId = connectionEventsBackfillRequestBody.connectionId
       val startTime = connectionEventsBackfillRequestBody.createdAtStart
       val endTime = connectionEventsBackfillRequestBody.createdAtEnd
       log.info { "Backfilled events from {} to {} for connection $startTime, endTime, connectionId" }
       // 1. list all jobs within a given time window
       val allJobsToMigrate =
         jobPersistence.listJobsForConvertingToEvents(
-          java.util.Set.of(ConfigType.SYNC, ConfigType.REFRESH, ConfigType.RESET_CONNECTION),
-          java.util.Set.of(JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.INCOMPLETE, JobStatus.CANCELLED),
+          setOf(ConfigType.SYNC, ConfigType.REFRESH, ConfigType.RESET_CONNECTION),
+          setOf(JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.INCOMPLETE, JobStatus.CANCELLED),
           startTime,
           endTime,
         )
@@ -1702,13 +1714,13 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
                 job.id,
                 job.createdAtInSecond,
                 job.updatedAtInSecond,
-                jobRead.attempts
+                jobRead.attempts!!
                   .stream()
-                  .mapToLong { attempt: AttemptRead -> if (attempt.bytesSynced != null) attempt.bytesSynced else 0 }
+                  .mapToLong { attempt: AttemptRead -> attempt.bytesSynced ?: 0 }
                   .sum(),
-                jobRead.attempts
+                jobRead.attempts!!
                   .stream()
-                  .mapToLong { attempt: AttemptRead -> if (attempt.recordsSynced != null) attempt.recordsSynced else 0 }
+                  .mapToLong { attempt: AttemptRead -> attempt.recordsSynced ?: 0 }
                   .sum(),
                 null,
                 job.getAttemptsCount(),
@@ -1718,7 +1730,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
                 null,
                 job
                   .getLastAttempt()
-                  .flatMap { obj: Attempt -> obj.getFailureSummary() }
+                  .flatMap { obj: Attempt -> Optional.ofNullable(obj.failureSummary) }
                   .flatMap { summary: AttemptFailureSummary ->
                     summary.failures.stream().findFirst()
                   },
@@ -1729,13 +1741,13 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
                 job.id,
                 job.createdAtInSecond,
                 job.updatedAtInSecond,
-                jobRead.attempts
+                jobRead.attempts!!
                   .stream()
-                  .mapToLong { attempt: AttemptRead -> if (attempt.bytesSynced != null) attempt.bytesSynced else 0 }
+                  .mapToLong { attempt: AttemptRead -> attempt.bytesSynced ?: 0 }
                   .sum(),
-                jobRead.attempts
+                jobRead.attempts!!
                   .stream()
-                  .mapToLong { attempt: AttemptRead -> if (attempt.recordsSynced != null) attempt.recordsSynced else 0 }
+                  .mapToLong { attempt: AttemptRead -> attempt.recordsSynced ?: 0 }
                   .sum(),
                 null,
                 job.getAttemptsCount(),
@@ -1751,17 +1763,13 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
             event,
             null,
             Instant.ofEpochSecond(job.updatedAtInSecond).atOffset(ZoneOffset.UTC),
+            job.id,
           )
         },
       )
     }
 
-    @Throws(IOException::class)
     fun listConnectionEventsMinimal(requestBody: ConnectionEventsListMinimalRequestBody): ConnectionEventListMinimal {
-      if (requestBody.workspaceId == null) {
-        return ConnectionEventListMinimal()
-      }
-
       // Get all connection IDs for the workspace using the lightweight method
       val connectionIds = connectionService.listConnectionIdsForWorkspace(requestBody.workspaceId)
 
@@ -1772,20 +1780,19 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
           requestBody.createdAtStart,
           requestBody.createdAtEnd,
         )
-      return ConnectionEventListMinimal().events(
-        events.stream().map { timelineEvent: ConnectionTimelineEventMinimal -> this.minimalTimelineEventToApiResponse(timelineEvent) }.collect(
-          Collectors.toList<@Valid ConnectionEventMinimal?>(),
-        ),
+      return ConnectionEventListMinimal(
+        events = events.map { timelineEvent: ConnectionTimelineEventMinimal -> this.minimalTimelineEventToApiResponse(timelineEvent) },
       )
     }
 
     private fun minimalTimelineEventToApiResponse(timelineEvent: ConnectionTimelineEventMinimal): ConnectionEventMinimal =
-      ConnectionEventMinimal()
-        .connectionId(timelineEvent.connectionId)
-        .connectionName(timelineEvent.connectionName)
-        .createdAt(timelineEvent.createdAt)
-        .eventType(ConnectionEventType.fromString(timelineEvent.eventType))
-        .eventId(timelineEvent.id)
+      ConnectionEventMinimal(
+        connectionId = timelineEvent.connectionId,
+        connectionName = timelineEvent.connectionName!!,
+        createdAt = timelineEvent.createdAt!!,
+        eventType = connectionEventType(timelineEvent.eventType),
+        eventId = timelineEvent.id,
+      )
 
     /**
      * Returns data history for the given connection for requested number of jobs.
@@ -1799,7 +1806,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         jobs =
           jobPersistence.listJobs(
             Job.SYNC_REPLICATION_TYPES,
-            java.util.Set.of(JobStatus.SUCCEEDED, JobStatus.FAILED),
+            setOf(JobStatus.SUCCEEDED, JobStatus.FAILED),
             connectionDataHistoryRequestBody.connectionId.toString(),
             connectionDataHistoryRequestBody.numberOfJobs,
           )
@@ -1812,19 +1819,21 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       jobs.forEach(
         Consumer { job: Job ->
           val jobId = job.id
-          val jobRead = jobIdToJobRead[jobId]!!.job
-          val aggregatedStats = jobRead.aggregatedStats
+          val jobRead = jobIdToJobRead[jobId]!!.job!!
+          val aggregatedStats = jobRead.aggregatedStats!!
           val jobResult =
-            JobSyncResultRead()
-              .jobId(jobId)
-              .configType(jobRead.configType)
-              .jobCreatedAt(jobRead.createdAt)
-              .jobUpdatedAt(jobRead.updatedAt)
-              .bytesEmitted(aggregatedStats.bytesEmitted)
-              .bytesCommitted(aggregatedStats.bytesCommitted)
-              .recordsEmitted(aggregatedStats.recordsEmitted)
-              .recordsCommitted(aggregatedStats.recordsCommitted)
-              .recordsRejected(aggregatedStats.recordsRejected)
+            JobSyncResultRead(
+              jobId = jobId,
+              configType = jobRead.configType.convertTo<io.airbyte.api.server.generated.models.JobConfigType>(),
+              jobCreatedAt = jobRead.createdAt,
+              jobUpdatedAt = jobRead.updatedAt,
+              bytesEmitted = aggregatedStats.bytesEmitted,
+              bytesCommitted = aggregatedStats.bytesCommitted,
+              recordsEmitted = aggregatedStats.recordsEmitted,
+              recordsCommitted = aggregatedStats.recordsCommitted,
+              recordsRejected = aggregatedStats.recordsRejected,
+              streamStatuses = emptyList(),
+            )
           result.add(jobResult)
         },
       )
@@ -1844,7 +1853,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      * @return list of ConnectionStreamHistoryReadItems (timestamp, stream namespace, stream name,
      * records synced)
      */
-    @Throws(IOException::class)
     fun getConnectionStreamHistory(connectionStreamHistoryRequestBody: ConnectionStreamHistoryRequestBody): List<ConnectionStreamHistoryReadItem> =
       getConnectionStreamHistoryInternal(connectionStreamHistoryRequestBody, Instant.now())
 
@@ -1878,23 +1886,20 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       }
 
       for (attempt in attempts) {
-        val endedAtOptional = attempt.attempt.getEndedAtInSecond()
+        val endedAtOptional = attempt.attempt.endedAtInSecond
 
-        if (endedAtOptional.isPresent) {
+        if (endedAtOptional != null) {
           // Convert the endedAt timestamp from the database to the designated timezone
-          val attemptEndedAt = Instant.ofEpochSecond(endedAtOptional.get())
+          val attemptEndedAt = Instant.ofEpochSecond(endedAtOptional)
           val attemptDateInUserTimeZone =
             attemptEndedAt
               .atZone(ZoneId.of(connectionStreamHistoryRequestBody.timezone))
               .toLocalDate()
 
           // Merge it with the records synced from the attempt
-          val attemptOutput = attempt.attempt.getOutput()
-          if (attemptOutput.isPresent) {
-            val streamSyncStats =
-              attemptOutput
-                .get()
-                .sync.standardSyncSummary.streamStats
+          val attemptOutput = attempt.attempt.output
+          if (attemptOutput != null) {
+            val streamSyncStats = attemptOutput.sync.standardSyncSummary.streamStats
             for (streamSyncStat in streamSyncStats) {
               val streamName = streamSyncStat.streamName
               val streamNamespace = streamSyncStat.streamNamespace
@@ -1903,7 +1908,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
               // Update the records loaded for the corresponding stream for that day
               val existingItem =
                 connectionStreamHistoryReadItemsByDate[attemptDateInUserTimeZone]!!
-              val key = java.util.List.of(streamNamespace, streamName)
+              val key = listOf(streamNamespace, streamName)
               if (existingItem.containsKey(key)) {
                 existingItem[key] = existingItem[key]!! + recordsCommitted
               } else {
@@ -1926,32 +1931,21 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
             val streamNamespaceAndName = streamRecords.key
             val recordsCommitted = streamRecords.value
             result.add(
-              ConnectionStreamHistoryReadItem()
-                .timestamp(Math.toIntExact(date1.atStartOfDay(userTimeZone).toEpochSecond()))
-                .streamNamespace(streamNamespaceAndName[0])
-                .streamName(streamNamespaceAndName[1])
-                .recordsCommitted(recordsCommitted),
+              ConnectionStreamHistoryReadItem(
+                timestamp = Math.toIntExact(date1.atStartOfDay(userTimeZone).toEpochSecond()),
+                streamNamespace = streamNamespaceAndName[0],
+                streamName = streamNamespaceAndName[1],
+                recordsCommitted = recordsCommitted,
+              ),
             )
           }
       }
       return result
     }
 
-    @Throws(
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      IOException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun applySchemaChange(request: ConnectionAutoPropagateSchemaChange): ConnectionAutoPropagateResult =
       applySchemaChange(request.connectionId, request.workspaceId, request.catalogId, request.catalog, true)
 
-    @Throws(
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      IOException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun applySchemaChange(
       connectionId: UUID,
       workspaceId: UUID,
@@ -1959,7 +1953,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       catalog: AirbyteCatalog,
       autoApply: Boolean,
     ): ConnectionAutoPropagateResult {
-      log.info { "Applying schema change for connection '$connectionId' only" }
       val connection = buildConnectionRead(connectionId)
       val catalogUsedToMakeConfiguredCatalog =
         getConnectionAirbyteCatalog(connectionId)
@@ -1971,44 +1964,43 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
           catalogConverter.toConfiguredInternal(currentCatalog),
           connectionId,
         )
-      val updateObject =
-        ConnectionUpdate().connectionId(connection.connectionId)
       val destinationDefinitionId =
         destinationService.getDestinationDefinitionFromConnection(connection.connectionId).destinationDefinitionId
       val supportedDestinationSyncModes =
         connectorSpecHandler
           .getDestinationSpecification(
-            DestinationDefinitionIdWithWorkspaceId()
-              .destinationDefinitionId(destinationDefinitionId)
-              .workspaceId(workspaceId),
+            DestinationDefinitionIdWithWorkspaceId(
+              destinationDefinitionId = destinationDefinitionId,
+              workspaceId = workspaceId,
+            ),
           ).supportedDestinationSyncModes
+          .orEmpty()
       val workspace = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, false)
       val source = sourceService.getSourceConnection(connection.sourceId)
       val appliedDiff: CatalogDiff?
       if (applySchemaChangeHelper.shouldAutoPropagate(diffToApply, connection)) {
         // NOTE: appliedDiff is the part of the diff that were actually applied.
-        appliedDiff =
+        val propagateResult =
           applySchemaChangeInternal(
-            updateObject.connectionId,
+            connection.connectionId,
             workspaceId,
-            updateObject,
+            workspace.organizationId,
+            source.sourceDefinitionId,
             currentCatalog,
             catalog,
             diffToApply.transforms,
-            catalogId,
-            connection.nonBreakingChangesPreference,
+            connection.nonBreakingChangesPreference!!,
             supportedDestinationSyncModes,
           )
+        appliedDiff = propagateResult.appliedDiff
+        val updateObject =
+          ConnectionUpdate(connectionId = connection.connectionId, syncCatalog = propagateResult.catalog, sourceCatalogId = catalogId)
         updateConnection(updateObject, ConnectionAutoUpdatedReason.SCHEMA_CHANGE_AUTO_PROPAGATE.name, autoApply)
-        log.info(
-          "Propagating changes for connectionId: '{}', new catalogId '{}'",
-          connection.connectionId,
-          catalogId,
-        )
+        log.info { "Propagating changes for connectionId: '${connection.connectionId}', new catalogId '$catalogId'" }
         connectionTimelineEventHelper.logSchemaChangeAutoPropagationEventInConnectionTimeline(connectionId, appliedDiff)
         if (workspace.notificationSettings != null && workspace.email != null) {
           try {
-            log.info { "Sending notification of schema auto propagation for connectionId: '$connection.connectionId'" }
+            log.info { "Sending notification of schema auto propagation for connectionId: '${connection.connectionId}'" }
             notificationHelper.notifySchemaPropagated(
               workspace.notificationSettings,
               appliedDiff,
@@ -2018,7 +2010,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
               workspace.email,
             )
           } catch (e: Exception) {
-            log.info("Failed to send notification", e)
+            log.error(e) { "Failed to send notification" }
             addExceptionToTrace(e)
           }
         }
@@ -2038,25 +2030,25 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
               connection.nonBreakingChangesPreference == NonBreakingChangesPreference.DISABLE,
             )
           } catch (e: Exception) {
-            log.info("Failed to send notification", e)
+            log.error(e) { "Failed to send notification" }
             addExceptionToTrace(e)
           }
         }
       }
-      return ConnectionAutoPropagateResult().propagatedDiff(appliedDiff)
+      return ConnectionAutoPropagateResult(propagatedDiff = appliedDiff)
     }
 
     private fun applySchemaChangeInternal(
       connectionId: UUID,
       workspaceId: UUID,
-      updateObject: ConnectionUpdate,
+      organizationId: UUID,
+      sourceDefinitionId: UUID,
       currentSyncCatalog: AirbyteCatalog,
       newCatalog: AirbyteCatalog,
       transformations: List<StreamTransform>,
-      sourceCatalogId: UUID,
       nonBreakingChangesPreference: NonBreakingChangesPreference,
-      supportedDestinationSyncModes: List<DestinationSyncMode?>,
-    ): CatalogDiff {
+      supportedDestinationSyncModes: List<DestinationSyncMode>,
+    ): UpdateSchemaResult {
       metricClient.count(
         OssMetricsRegistry.SCHEMA_CHANGE_AUTO_PROPAGATED,
         1L,
@@ -2069,11 +2061,21 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
           transformations,
           nonBreakingChangesPreference,
           supportedDestinationSyncModes,
+          featureFlagClient.boolVariation(WidenColumnTypes, widenColumnTypesContext(organizationId, sourceDefinitionId)),
         )
-      updateObject.syncCatalog = propagateResult.catalog
-      updateObject.sourceCatalogId = sourceCatalogId
+      propagateResult.widenedColumns.forEach {
+        metricClient.count(
+          OssMetricsRegistry.COLUMN_TYPE_WIDENED,
+          1L,
+          MetricAttribute(MetricTags.SOURCE_DEFINITION_ID, sourceDefinitionId.toString()),
+          MetricAttribute(
+            MetricTags.COLUMN_TYPE_CHANGE,
+            "${ColumnTypeWidening.sourceTypeName(it.savedType)}->${ColumnTypeWidening.sourceTypeName(it.sourceType)}",
+          ),
+        )
+      }
       trackSchemaChange(workspaceId, connectionId, propagateResult)
-      return propagateResult.appliedDiff
+      return propagateResult
     }
 
     private fun validateCatalogSize(
@@ -2113,7 +2115,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
             payload["stream_namespace"] = streamDescriptor.namespace
           }
           payload["stream_name"] = streamDescriptor.name
-          if (streamTransform.transformType == StreamTransform.TransformTypeEnum.UPDATE_STREAM) {
+          if (streamTransform.transformType == StreamTransform.TransformType.UPDATE_STREAM) {
             payload["stream_field_changes"] =
               Jsons.serialize(streamTransform.updateStream)
           }
@@ -2124,9 +2126,9 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       }
     }
 
-    @Trace
+    @WithSpan
     fun getConnectionLastJobPerStream(req: ConnectionLastJobPerStreamRequestBody): List<ConnectionLastJobPerStreamReadItem> {
-      addTagsToTrace(java.util.Map.of(MetricTags.CONNECTION_ID, req.connectionId.toString()))
+      addTagsToTrace(mapOf(MetricTags.CONNECTION_ID to req.connectionId.toString()))
 
       // determine the latest job ID with stats for each stream by calling the streamStatsService
       val streamToLastJobIdWithStats =
@@ -2137,7 +2139,8 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       try {
         jobs = jobPersistence.listJobsLight(HashSet(streamToLastJobIdWithStats.values))
       } catch (e: IOException) {
-        throw UnexpectedProblem("Failed to retrieve the latest job per stream", ProblemMessageData().message(e.message))
+        log.error(e) { "Failed to retrieve the latest job per stream for connection ${req.connectionId}" }
+        throw UnexpectedProblem("The latest job for each stream could not be loaded. Retry; if it keeps failing, contact support.", null)
       }
 
       // hydrate those jobs with their aggregated stats
@@ -2160,7 +2163,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       // convert the hydrated jobs to the response format
       return streamToJobRead.entries
         .stream()
-        .map { entry: Map.Entry<StreamDescriptor, JobWithAttemptsRead?> -> buildLastJobPerStreamReadItem(entry.key, entry.value!!.job, memo) }
+        .map { entry: Map.Entry<StreamDescriptor, JobWithAttemptsRead?> -> buildLastJobPerStreamReadItem(entry.key, entry.value!!.job!!, memo) }
         .collect(Collectors.toList())
     }
 
@@ -2168,12 +2171,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      * Does all secondary steps from a source discover for a connection. Currently, it calculates the
      * diff, conditionally disables and auto-propagates schema changes.
      */
-    @Throws(
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      IOException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun postprocessDiscoveredCatalog(
       connectionId: UUID,
       discoveredCatalogId: UUID,
@@ -2184,10 +2181,10 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val read = diffCatalogAndConditionallyDisable(connectionId, mostRecentCatalogId)
 
       val autoPropResult =
-        applySchemaChange(connectionId, workspaceHelper.getWorkspaceForConnectionId(connectionId), mostRecentCatalogId, read.catalog, true)
+        applySchemaChange(connectionId, workspaceHelper.getWorkspaceForConnectionId(connectionId), mostRecentCatalogId, read.catalog!!, true)
       val diff = autoPropResult.propagatedDiff
 
-      return PostprocessDiscoveredCatalogResult().appliedDiff(diff)
+      return PostprocessDiscoveredCatalogResult(appliedDiff = diff)
     }
 
     /**
@@ -2196,12 +2193,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      * changes but the connection is configured to disable for any schema changes
      *
      */
-    @Throws(
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      IOException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun disableConnectionIfNeeded(
       connectionRead: ConnectionRead,
       containsBreakingChange: Boolean,
@@ -2224,21 +2215,23 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       }
       // Update connection
       // 1. update flag for breaking changes
-      val patch =
-        ConnectionUpdate()
-          .breakingChange(containsBreakingChange)
-          .connectionId(connectionId)
       // 2. disable connection and log a timeline event (connection_disabled) if needed
-      var autoDisabledReason: ConnectionAutoDisabledReason? = null
-      if (containsBreakingChange) {
-        patch.status(ConnectionStatus.INACTIVE)
-        autoDisabledReason = ConnectionAutoDisabledReason.SCHEMA_CHANGES_ARE_BREAKING
-      } else if (connectionRead.nonBreakingChangesPreference == NonBreakingChangesPreference.DISABLE &&
-        applySchemaChangeHelper.containsChanges(diff)
-      ) {
-        patch.status(ConnectionStatus.INACTIVE)
-        autoDisabledReason = ConnectionAutoDisabledReason.DISABLE_CONNECTION_IF_ANY_SCHEMA_CHANGES
-      }
+      val autoDisabledReason =
+        if (containsBreakingChange) {
+          ConnectionAutoDisabledReason.SCHEMA_CHANGES_ARE_BREAKING
+        } else if (connectionRead.nonBreakingChangesPreference == NonBreakingChangesPreference.DISABLE &&
+          applySchemaChangeHelper.containsChanges(diff)
+        ) {
+          ConnectionAutoDisabledReason.DISABLE_CONNECTION_IF_ANY_SCHEMA_CHANGES
+        } else {
+          null
+        }
+      val patch =
+        ConnectionUpdate(
+          breakingChange = containsBreakingChange,
+          connectionId = connectionId,
+          status = if (autoDisabledReason != null) ConnectionStatus.INACTIVE else null,
+        )
       val updated = updateConnection(patch, autoDisabledReason?.name, true)
       return updated
     }
@@ -2247,12 +2240,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      * For a given discovered catalog and connection, calculate a catalog diff, determine if there are
      * breaking changes then disable the connection if necessary.
      */
-    @Throws(
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      IOException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun diffCatalogAndConditionallyDisable(
       connectionId: UUID,
       discoveredCatalogId: UUID,
@@ -2267,12 +2254,13 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       val diff = getDiff(connectionRead, discoveredCatalog)
       val containsBreakingChange = applySchemaChangeHelper.containsBreakingChange(diff)
       val updatedConnection = disableConnectionIfNeeded(connectionRead, containsBreakingChange, diff)
-      return SourceDiscoverSchemaRead()
-        .breakingChange(containsBreakingChange)
-        .catalogDiff(diff)
-        .catalog(discoveredCatalog)
-        .catalogId(discoveredCatalogId)
-        .connectionStatus(updatedConnection.status)
+      return SourceDiscoverSchemaRead(
+        breakingChange = containsBreakingChange,
+        catalogDiff = diff,
+        catalog = discoveredCatalog,
+        catalogId = discoveredCatalogId,
+        connectionStatus = updatedConnection.status,
+      )
     }
 
     fun getConnectionContext(connectionId: UUID): ConnectionContextRead {
@@ -2280,7 +2268,6 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
       return domainModel.toServerApi()
     }
 
-    @Throws(IOException::class, ConfigNotFoundException::class)
     private fun retrieveDiscoveredCatalog(
       catalogId: UUID,
       sourceVersion: ActorDefinitionVersion,
@@ -2313,16 +2300,17 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
           memo[jobRead.id]!![streamDescriptor],
         )
 
-      return ConnectionLastJobPerStreamReadItem()
-        .streamName(streamDescriptor.name)
-        .streamNamespace(streamDescriptor.namespace)
-        .jobId(jobRead.id)
-        .configType(jobRead.configType)
-        .jobStatus(jobRead.status)
-        .startedAt(jobRead.startedAt)
-        .endedAt(jobRead.updatedAt) // assumes the job ended at the last updated time
-        .bytesCommitted(statsForThisStream.map { obj: StreamStats -> obj.bytesCommitted }.orElse(null))
-        .recordsCommitted(statsForThisStream.map { obj: StreamStats -> obj.recordsCommitted }.orElse(null))
+      return ConnectionLastJobPerStreamReadItem(
+        streamName = streamDescriptor.name,
+        streamNamespace = streamDescriptor.namespace,
+        jobId = jobRead.id,
+        configType = jobRead.configType.convertTo<io.airbyte.api.server.generated.models.JobConfigType>(),
+        jobStatus = jobRead.status.convertTo<io.airbyte.api.server.generated.models.JobStatus>(),
+        startedAt = jobRead.startedAt,
+        endedAt = jobRead.updatedAt,
+        bytesCommitted = statsForThisStream.map { obj: StreamStats -> obj.bytesCommitted }.orElse(null),
+        recordsCommitted = statsForThisStream.map { obj: StreamStats -> obj.recordsCommitted }.orElse(null),
+      )
     }
 
     /**
@@ -2331,7 +2319,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      */
     private fun buildStreamStatsMap(jobRead: JobRead): Map<StreamDescriptor, StreamStats> {
       val map: MutableMap<StreamDescriptor, StreamStats> = HashMap()
-      for (stat in jobRead.streamAggregatedStats) {
+      for (stat in jobRead.streamAggregatedStats.orEmpty()) {
         val streamDescriptor =
           StreamDescriptor()
             .withName(stat.streamName)
@@ -2346,7 +2334,7 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
      * Mainly here to apply includeFiles default logic — this can be deleted once we default to
      * includesFiles to true from the UI. Mutates!
      */
-    @VisibleForTesting
+    @InternalForTesting
     fun applyDefaultIncludeFiles(
       catalog: AirbyteCatalog,
       sourceVersion: ActorDefinitionVersion,
@@ -2356,16 +2344,19 @@ class ConnectionsHandler // TODO: Worth considering how we might refactor this. 
         return catalog
       }
 
-      for (pair in catalog.streams) {
-        val streamIsFileBased = pair.stream.isFileBased != null && pair.stream.isFileBased
-        val includeFilesIsUnset = pair.config.includeFiles == null
-        if (streamIsFileBased && includeFilesIsUnset) {
-          val defaultValue = destinationVersion.supportsFileTransfer
-          pair.config.includeFiles = defaultValue
-        }
-      }
-
-      return catalog
+      return catalog.copy(
+        streams =
+          catalog.streams.map { pair ->
+            val config = pair.config!!
+            val streamIsFileBased = pair.stream!!.isFileBased == true
+            val includeFilesIsUnset = config.includeFiles == null
+            if (streamIsFileBased && includeFilesIsUnset) {
+              pair.copy(config = config.copy(includeFiles = destinationVersion.supportsFileTransfer))
+            } else {
+              pair
+            }
+          },
+      )
     }
 
     companion object {

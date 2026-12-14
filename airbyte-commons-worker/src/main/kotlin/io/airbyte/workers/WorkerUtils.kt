@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers
@@ -53,10 +53,7 @@ object WorkerUtils {
 
     if (process.info() != null) {
       process.info().commandLine().ifPresent { commandLine: String? ->
-        log.debug(
-          "Gently closing process {}",
-          commandLine,
-        )
+        log.debug { "Gently closing process $commandLine" }
       }
     }
 
@@ -147,7 +144,7 @@ object WorkerUtils {
       .map { obj: AirbyteMessage -> obj.control }
       .filter { control: AirbyteControlMessage -> control.type == AirbyteControlMessage.Type.CONNECTOR_CONFIG }
       .map { obj: AirbyteControlMessage -> obj.connectorConfig }
-      .reduce { first: AirbyteControlConnectorConfigMessage?, second: AirbyteControlConnectorConfigMessage? -> second }
+      .reduce { _: AirbyteControlConnectorConfigMessage?, second: AirbyteControlConnectorConfigMessage? -> second }
 
   /**
    * Determine if a control message has updated the config for the connector.
@@ -174,7 +171,6 @@ object WorkerUtils {
    * @return map of message type to messages
    * @throws IOException exception while reading
    */
-  @Throws(IOException::class)
   fun getMessagesByType(
     process: Process,
     streamFactory: AirbyteStreamFactory,

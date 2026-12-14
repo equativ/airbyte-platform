@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -11,12 +11,8 @@ import org.jooq.impl.DSL
 
 @Suppress("ktlint:standard:class-naming")
 class V1_1_1_027__AddOriginIndexToScopedConfiguration : BaseJavaMigration() {
-  @Throws(Exception::class)
   override fun migrate(context: Context) {
-    log.info(
-      "Running migration: {}",
-      javaClass.simpleName,
-    )
+    log.info { "Running migration: ${javaClass.simpleName}" }
 
     val ctx = DSL.using(context.connection)
 

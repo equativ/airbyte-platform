@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
@@ -46,7 +46,6 @@ import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.SuggestedStreams
 import io.airbyte.config.SupportLevel
 import io.airbyte.config.Tag
-import io.airbyte.config.WorkspaceServiceAccount
 import io.airbyte.db.instance.configs.jooq.generated.Tables
 import io.airbyte.db.instance.configs.jooq.generated.enums.AutoPropagationStatus
 import io.airbyte.db.instance.configs.jooq.generated.enums.BackfillPreference
@@ -151,6 +150,7 @@ object DbConverter {
           Schedule::class.java,
         ),
       ).withManual(record.get(Tables.CONNECTION.MANUAL))
+      .withStatusReason(record.get(Tables.CONNECTION.STATUS_REASON))
       .withScheduleType(
         if (record.get(Tables.CONNECTION.SCHEDULE_TYPE) == null) {
           null
@@ -195,6 +195,9 @@ object DbConverter {
           .literal
           .toEnum<StandardSync.BackfillPreference>()!!,
       ).withTags(tags)
+      .withOnDemandEnabled(record.get(Tables.CONNECTION.ON_DEMAND_ENABLED) ?: false)
+      // Read-only here: enable_indexing is written exclusively through the Fusion connection enablement flow.
+      .withEnableIndexing(record.get(Tables.CONNECTION.ENABLE_INDEXING) ?: false)
   }
 
   private fun parseConfiguredAirbyteCatalog(configuredAirbyteCatalogString: String): ConfiguredAirbyteCatalog =
@@ -279,6 +282,7 @@ object DbConverter {
       .withWorkspaceId(record.get(Tables.ACTOR.WORKSPACE_ID))
       .withSourceDefinitionId(record.get(Tables.ACTOR.ACTOR_DEFINITION_ID))
       .withTombstone(record.get(Tables.ACTOR.TOMBSTONE))
+      .withIsDraft(record.get(Tables.ACTOR.IS_DRAFT))
       .withName(record.get(Tables.ACTOR.NAME))
       .withCreatedAt(record.get(Tables.ACTOR.CREATED_AT).toEpochSecond())
       .withUpdatedAt(record.get(Tables.ACTOR.UPDATED_AT).toEpochSecond())
@@ -306,6 +310,7 @@ object DbConverter {
       .withWorkspaceId(record.get(Tables.ACTOR.WORKSPACE_ID))
       .withDestinationDefinitionId(record.get(Tables.ACTOR.ACTOR_DEFINITION_ID))
       .withTombstone(record.get(Tables.ACTOR.TOMBSTONE))
+      .withIsDraft(record.get(Tables.ACTOR.IS_DRAFT))
       .withName(record.get(Tables.ACTOR.NAME))
       .withCreatedAt(record.get(Tables.ACTOR.CREATED_AT).toEpochSecond())
       .withUpdatedAt(record.get(Tables.ACTOR.UPDATED_AT).toEpochSecond())
@@ -520,31 +525,6 @@ object DbConverter {
             Tables.ACTOR_CATALOG_FETCH_EVENT.CREATED_AT,
             LocalDateTime::class.java,
           ).toEpochSecond(ZoneOffset.UTC),
-      )
-
-  /**
-   * Build workspace service account from db record.
-   *
-   * @param record db record
-   * @return workspace service account
-   */
-  fun buildWorkspaceServiceAccount(record: Record): WorkspaceServiceAccount =
-    WorkspaceServiceAccount()
-      .withWorkspaceId(record.get(Tables.WORKSPACE_SERVICE_ACCOUNT.WORKSPACE_ID))
-      .withServiceAccountId(record.get(Tables.WORKSPACE_SERVICE_ACCOUNT.SERVICE_ACCOUNT_ID))
-      .withServiceAccountEmail(record.get(Tables.WORKSPACE_SERVICE_ACCOUNT.SERVICE_ACCOUNT_EMAIL))
-      .withJsonCredential(
-        if (record.get(Tables.WORKSPACE_SERVICE_ACCOUNT.JSON_CREDENTIAL) == null) {
-          null
-        } else {
-          Jsons.deserialize(record.get(Tables.WORKSPACE_SERVICE_ACCOUNT.JSON_CREDENTIAL).data())
-        },
-      ).withHmacKey(
-        if (record.get(Tables.WORKSPACE_SERVICE_ACCOUNT.HMAC_KEY) == null) {
-          null
-        } else {
-          Jsons.deserialize(record.get(Tables.WORKSPACE_SERVICE_ACCOUNT.HMAC_KEY).data())
-        },
       )
 
   /**

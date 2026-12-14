@@ -7,14 +7,17 @@ plugins {
 dependencies {
   ksp(platform(libs.micronaut.platform))
   ksp(libs.bundles.micronaut.annotation.processor)
+  ksp(project(":oss:airbyte-configuration-processor"))
 
   implementation(platform(libs.micronaut.platform))
   implementation(libs.bundles.micronaut)
+  implementation(libs.bundles.micronaut.kotlin) // Explicitly needed for Micronaut Kotlin extensions
   implementation(libs.bundles.micronaut.metrics)
   implementation(libs.micronaut.security.jwt)
   implementation(libs.bundles.flyway)
   implementation(libs.bundles.kubernetes.client)
   implementation(libs.jooq)
+  implementation(libs.kotlin.logging) // Explicitly needed for KotlinLogging usage
 
   implementation(project(":oss:airbyte-commons"))
   implementation(project(":oss:airbyte-commons-micronaut"))
@@ -46,20 +49,19 @@ dependencies {
   testImplementation(libs.platform.testcontainers.postgresql)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
   testImplementation(libs.mockk)
-  testImplementation(libs.bundles.kotest)
 
   testRuntimeOnly(libs.junit.jupiter.engine)
+
+  integrationTestImplementation(libs.micronaut.data.tx)
 }
 
 airbyte {
   application {
     mainClass = "io.airbyte.bootloader.ApplicationKt"
-    defaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=75.0")
+
     localEnvVars.putAll(
       mapOf(
-        "AIRBYTE_ROLE" to "undefined",
         "AIRBYTE_VERSION" to "dev",
         "DATABASE_URL" to "jdbc:postgresql://localhost:5432/airbyte",
       ),

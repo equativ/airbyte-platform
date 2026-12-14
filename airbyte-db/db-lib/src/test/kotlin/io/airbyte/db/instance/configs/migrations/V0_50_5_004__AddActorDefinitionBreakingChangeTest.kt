@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -16,8 +16,6 @@ import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
-import java.io.IOException
-import java.sql.SQLException
 import java.time.LocalDate
 import java.util.UUID
 
@@ -41,7 +39,6 @@ internal class V0_50_5_004__AddActorDefinitionBreakingChangeTest : AbstractConfi
   }
 
   @Test
-  @Throws(SQLException::class, IOException::class)
   fun test() {
     val context = dslContext!!
     createBreakingChangesTable(context)

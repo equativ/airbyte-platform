@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
@@ -28,7 +28,7 @@ class StateCheckSumEventPubSubWriter(
 
   fun publishEvent(event: List<StateCheckSumCountEvent>) {
     try {
-      event.forEach { stateCheckSumEvent -> Jsons.serialize(stateCheckSumEvent)?.let { writeMessageToPubSub(it) } }
+      event.forEach { stateCheckSumEvent -> writeMessageToPubSub(Jsons.serialize(stateCheckSumEvent)) }
     } catch (e: Exception) {
       logger.error(e) { "Swallowed exception during publishing pubsub message" }
     }

@@ -1,19 +1,20 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.validation.json
 
-import io.airbyte.commons.io.IOs.writeFile
 import io.airbyte.commons.json.Jsons.deserialize
 import io.airbyte.validation.json.JsonSchemaValidator.Companion.getSchema
-import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
-import java.io.IOException
 import java.net.URI
-import java.net.URISyntaxException
 import java.nio.file.Files
+import kotlin.io.path.writeText
 
 internal class JsonSchemaValidatorTest {
   @Test
@@ -21,12 +22,12 @@ internal class JsonSchemaValidatorTest {
     val validator = JsonSchemaValidator()
 
     val object1 = deserialize("{\"host\":\"abc\"}")
-    Assertions.assertTrue(validator.validate(VALID_SCHEMA, object1).isEmpty())
-    Assertions.assertDoesNotThrow(Executable { validator.ensure(VALID_SCHEMA, object1) })
+    assertTrue(validator.validate(VALID_SCHEMA, object1).isEmpty())
+    assertDoesNotThrow({ validator.ensure(VALID_SCHEMA, object1) })
 
     val object2 = deserialize("{\"host\":\"abc\", \"port\":1}")
-    Assertions.assertTrue(validator.validate(VALID_SCHEMA, object2).isEmpty())
-    Assertions.assertDoesNotThrow(Executable { validator.ensure(VALID_SCHEMA, object2) })
+    assertTrue(validator.validate(VALID_SCHEMA, object2).isEmpty())
+    assertDoesNotThrow({ validator.ensure(VALID_SCHEMA, object2) })
   }
 
   @Test
@@ -34,16 +35,137 @@ internal class JsonSchemaValidatorTest {
     val validator = JsonSchemaValidator()
 
     val object1 = deserialize("{}")
-    Assertions.assertFalse(validator.validate(VALID_SCHEMA, object1).isEmpty())
-    Assertions.assertThrows<JsonValidationException?>(JsonValidationException::class.java, Executable { validator.ensure(VALID_SCHEMA, object1) })
+    assertFalse(validator.validate(VALID_SCHEMA, object1).isEmpty())
+    assertThrows(JsonValidationException::class.java, { validator.ensure(VALID_SCHEMA, object1) })
 
     val object2 = deserialize("{\"host\":\"abc\", \"port\":9999999}")
-    Assertions.assertFalse(validator.validate(VALID_SCHEMA, object2).isEmpty())
-    Assertions.assertThrows<JsonValidationException?>(JsonValidationException::class.java, Executable { validator.ensure(VALID_SCHEMA, object2) })
+    assertFalse(validator.validate(VALID_SCHEMA, object2).isEmpty())
+    assertThrows(JsonValidationException::class.java, { validator.ensure(VALID_SCHEMA, object2) })
   }
 
   @Test
-  @Throws(IOException::class)
+  fun `partial validation allows missing required fields but validates supplied fields`() {
+    val validator = JsonSchemaValidator()
+
+    assertDoesNotThrow { validator.ensurePartial(PARTIAL_SCHEMA, deserialize("{}")) }
+    assertDoesNotThrow { validator.ensurePartial(PARTIAL_SCHEMA, deserialize("""{"host":"db.example.com"}""")) }
+
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(PARTIAL_SCHEMA, deserialize("""{"host":42}"""))
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(PARTIAL_SCHEMA, deserialize("""{"mode":"unsupported"}"""))
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(PARTIAL_SCHEMA, deserialize("""{"port":0}"""))
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(PARTIAL_SCHEMA, deserialize("""{"tags":[]}"""))
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(PARTIAL_SCHEMA, deserialize("""{"options":{"unknown":true}}"""))
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(PARTIAL_SCHEMA, deserialize("""{"unknown":true}"""))
+    }
+  }
+
+  @Test
+  fun `partial validation permits an unselected oneOf and requires a valid selector for branch data`() {
+    val validator = JsonSchemaValidator()
+
+    assertDoesNotThrow { validator.ensurePartial(ONE_OF_SCHEMA, deserialize("""{"credentials":{}}""")) }
+    assertDoesNotThrow {
+      validator.ensurePartial(
+        ONE_OF_SCHEMA,
+        deserialize("""{"credentials":{"auth_type":"api_key","api_key":"secret"}}"""),
+      )
+    }
+    assertDoesNotThrow {
+      validator.ensurePartial(ONE_OF_SCHEMA, deserialize("""{"credentials":{"api_key":"secret"}}"""))
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(ONE_OF_SCHEMA, deserialize("""{"credentials":{"auth_type":"invalid"}}"""))
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(
+        ONE_OF_SCHEMA,
+        deserialize(
+          """{"credentials":{"auth_type":"api_key","api_key":"secret","client_id":"client","client_secret":"secret"}}""",
+        ),
+      )
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(ONE_OF_SCHEMA, deserialize("""{"credentials":{"unknown":"value"}}"""))
+    }
+  }
+
+  @Test
+  fun `partial validation uses the original oneOf rules`() {
+    val validator = JsonSchemaValidator()
+
+    listOf(OPTIONAL_SELECTOR_ONE_OF_SCHEMA, REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA).forEach { schema ->
+      assertDoesNotThrow { validator.ensurePartial(schema, deserialize("""{"auth_method":{}}""")) }
+      assertDoesNotThrow {
+        validator.ensurePartial(schema, deserialize("""{"auth_method":{"mode":"api_key_auth","api_key":"secret"}}"""))
+      }
+      assertDoesNotThrow { validator.ensurePartial(schema, deserialize("""{"auth_method":{"mode":"no_auth"}}""")) }
+      assertThrows(JsonValidationException::class.java) {
+        validator.ensurePartial(schema, deserialize("""{"auth_method":{"mode":"api_key_auth","api_key":42}}"""))
+      }
+    }
+
+    val configWithoutSelector = deserialize("""{"auth_method":{"api_key":"secret"}}""")
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(OPTIONAL_SELECTOR_ONE_OF_SCHEMA, configWithoutSelector)
+    }
+    assertDoesNotThrow { validator.ensurePartial(REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA, configWithoutSelector) }
+
+    val mixedBranch = deserialize("""{"auth_method":{"mode":"no_auth","api_key":"secret"}}""")
+    val unknownField = deserialize("""{"auth_method":{"unknown":"value"}}""")
+    assertDoesNotThrow { validator.ensurePartial(OPTIONAL_SELECTOR_ONE_OF_SCHEMA, mixedBranch) }
+    assertDoesNotThrow { validator.ensurePartial(OPTIONAL_SELECTOR_ONE_OF_SCHEMA, unknownField) }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA, mixedBranch)
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensurePartial(REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA, unknownField)
+    }
+  }
+
+  @Test
+  fun `partial validation allows a selected referenced oneOf branch to omit required data`() {
+    val validator = JsonSchemaValidator()
+    val selectedBranch = deserialize("""{"auth_method":{"mode":"api_key_auth"}}""")
+
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensure(REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA, selectedBranch)
+    }
+
+    assertDoesNotThrow {
+      validator.ensurePartial(REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA, selectedBranch)
+    }
+    assertThrows(JsonValidationException::class.java) {
+      validator.ensure(REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA, selectedBranch)
+    }
+  }
+
+  @Test
+  fun `partial validation follows local reference chains without losing oneOf rules`() {
+    val validator = JsonSchemaValidator()
+
+    assertDoesNotThrow {
+      validator.ensurePartial(
+        CHAINED_REFERENCED_ONE_OF_SCHEMA,
+        deserialize("""{"auth_method":{"mode":"api_key_auth"}}"""),
+      )
+    }
+    assertDoesNotThrow {
+      validator.ensurePartial(CHAINED_REFERENCED_ONE_OF_SCHEMA, deserialize("""{"auth_method":{"api_key":"secret"}}"""))
+    }
+  }
+
+  @Test
   fun test() {
     val schema = (
       "{\n" +
@@ -69,23 +191,22 @@ internal class JsonSchemaValidatorTest {
     )
 
     val schemaFile = Files.createTempDirectory("test").resolve("schema.json")
-    writeFile(schemaFile, schema)
+    schemaFile.writeText(schema)
 
     // outer object
-    Assertions.assertTrue(getSchema(schemaFile.toFile()).get(PROPERTIES).has("field1"))
-    Assertions.assertFalse(getSchema(schemaFile.toFile()).get(PROPERTIES).has("field2"))
+    assertTrue(getSchema(schemaFile.toFile()).get(PROPERTIES).has("field1"))
+    assertFalse(getSchema(schemaFile.toFile()).get(PROPERTIES).has("field2"))
     // inner object
-    Assertions.assertTrue(getSchema(schemaFile.toFile(), "InnerObject").get(PROPERTIES).has("field2"))
-    Assertions.assertFalse(getSchema(schemaFile.toFile(), "InnerObject").get(PROPERTIES).has("field1"))
+    assertTrue(getSchema(schemaFile.toFile(), "InnerObject").get(PROPERTIES).has("field2"))
+    assertFalse(getSchema(schemaFile.toFile(), "InnerObject").get(PROPERTIES).has("field1"))
     // non-existent object
-    Assertions.assertThrows<IllegalArgumentException?>(
+    assertThrows(
       IllegalArgumentException::class.java,
-      Executable { getSchema(schemaFile.toFile(), "NonExistentObject") },
+      { getSchema(schemaFile.toFile(), "NonExistentObject") },
     )
   }
 
   @Test
-  @Throws(IOException::class, URISyntaxException::class)
   fun testResolveReferences() {
     val referencableSchemas =
       """
@@ -98,7 +219,7 @@ internal class JsonSchemaValidatorTest {
       
       """.trimIndent()
     val schemaFile = Files.createTempDirectory("test").resolve("WellKnownTypes.json")
-    writeFile(schemaFile, referencableSchemas)
+    schemaFile.writeText(referencableSchemas)
     val jsonSchemaValidator =
       JsonSchemaValidator(URI("file://" + schemaFile.toFile().getParentFile().getAbsolutePath() + "/foo.json"))
 
@@ -127,20 +248,20 @@ internal class JsonSchemaValidatorTest {
         ),
       )
 
-    Assertions.assertEquals(setOf("$.prop2: string found, boolean expected"), validationResult)
+    assertEquals(setOf("$.prop2: string found, boolean expected"), validationResult)
   }
 
   @Test
   fun testIntializedMethodsShouldErrorIfNotInitialised() {
     val validator = JsonSchemaValidator()
 
-    Assertions.assertThrows<NullPointerException?>(
-      NullPointerException::class.java,
-      Executable { validator.testInitializedSchema("uninitialised", deserialize("{}")) },
+    assertThrows(
+      IllegalArgumentException::class.java,
+      { validator.testInitializedSchema("uninitialised", deserialize("{}")) },
     )
-    Assertions.assertThrows<NullPointerException?>(
-      NullPointerException::class.java,
-      Executable { validator.validateInitializedSchema("uninitialised", deserialize("{}")) },
+    assertThrows(
+      IllegalArgumentException::class.java,
+      { validator.validateInitializedSchema("uninitialised", deserialize("{}")) },
     )
   }
 
@@ -152,14 +273,14 @@ internal class JsonSchemaValidatorTest {
 
     validator.initializeSchemaValidator(schemaName, VALID_SCHEMA)
 
-    Assertions.assertTrue(validator.testInitializedSchema(schemaName, goodJson))
-    Assertions.assertDoesNotThrow(Executable { validator.validateInitializedSchema(schemaName, goodJson) })
+    assertTrue(validator.testInitializedSchema(schemaName, goodJson))
+    assertDoesNotThrow({ validator.validateInitializedSchema(schemaName, goodJson) })
 
     val badJson = deserialize("{\"host\":1}")
-    Assertions.assertFalse(validator.testInitializedSchema(schemaName, badJson))
+    assertFalse(validator.testInitializedSchema(schemaName, badJson))
 
     val errorMessages: Set<String> = validator.validateInitializedSchema(schemaName, badJson)
-    assert(!errorMessages.isEmpty())
+    assertFalse(errorMessages.isEmpty())
   }
 
   companion object {
@@ -186,6 +307,174 @@ internal class JsonSchemaValidatorTest {
             "    }\n" +
             "  }"
         ),
+      )
+
+    private val PARTIAL_SCHEMA =
+      deserialize(
+        """
+        {
+          "${'$'}schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "required": ["host", "mode", "port", "tags", "options"],
+          "additionalProperties": false,
+          "properties": {
+            "host": {"type": "string", "pattern": "^[a-z.]+${'$'}"},
+            "mode": {"type": "string", "enum": ["read", "write"]},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "tags": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+            "options": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": {"enabled": {"type": "boolean"}}
+            }
+          }
+        }
+        """.trimIndent(),
+      )
+
+    private val ONE_OF_SCHEMA =
+      deserialize(
+        """
+        {
+          "${'$'}schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "credentials": {
+              "type": "object",
+              "oneOf": [
+                {
+                  "title": "API key",
+                  "required": ["auth_type", "api_key"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "auth_type": {"const": "api_key"},
+                    "api_key": {"type": "string", "minLength": 1}
+                  }
+                },
+                {
+                  "title": "OAuth",
+                  "required": ["auth_type", "client_id", "client_secret"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "auth_type": {"const": "oauth"},
+                    "client_id": {"type": "string", "minLength": 1},
+                    "client_secret": {"type": "string", "minLength": 1}
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """.trimIndent(),
+      )
+
+    private val OPTIONAL_SELECTOR_ONE_OF_SCHEMA =
+      deserialize(
+        """
+        {
+          "${'$'}schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "auth_method": {
+              "type": "object",
+              "oneOf": [
+                {
+                  "title": "ApiKeyAuth",
+                  "required": ["api_key"],
+                  "properties": {
+                    "api_key": {"type": "string", "minLength": 1},
+                    "mode": {"type": "string", "const": "api_key_auth"}
+                  }
+                },
+                {
+                  "title": "NoAuth",
+                  "properties": {
+                    "mode": {"type": "string", "const": "no_auth"}
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """.trimIndent(),
+      )
+
+    private val REFERENCED_OPTIONAL_SELECTOR_ONE_OF_SCHEMA =
+      deserialize(
+        """
+        {
+          "${'$'}schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "auth_method": {
+              "type": "object",
+              "oneOf": [
+                {"${'$'}ref": "#/definitions/api_key_auth"},
+                {"${'$'}ref": "#/definitions/no_auth"}
+              ]
+            }
+          },
+          "definitions": {
+            "api_key_auth": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["api_key"],
+              "properties": {
+                "api_key": {"type": "string", "minLength": 1},
+                "mode": {"type": "string", "enum": ["api_key_auth"]}
+              }
+            },
+            "no_auth": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": {"type": "string", "enum": ["no_auth"]}
+              }
+            }
+          }
+        }
+        """.trimIndent(),
+      )
+
+    private val CHAINED_REFERENCED_ONE_OF_SCHEMA =
+      deserialize(
+        """
+        {
+          "${'$'}schema": "http://json-schema.org/draft-07/schema#",
+          "type": "object",
+          "properties": {
+            "auth_method": {
+              "type": "object",
+              "oneOf": [
+                {"${'$'}ref": "#/definitions/api_key_auth_alias"},
+                {"${'$'}ref": "#/definitions/no_auth_alias"}
+              ]
+            }
+          },
+          "definitions": {
+            "api_key_auth_alias": {"${'$'}ref": "#/definitions/api_key_auth"},
+            "no_auth_alias": {"${'$'}ref": "#/definitions/no_auth"},
+            "api_key_auth": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["api_key"],
+              "properties": {
+                "api_key": {"type": "string", "minLength": 1},
+                "mode": {"type": "string", "enum": ["api_key_auth"]}
+              }
+            },
+            "no_auth": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": {"type": "string", "enum": ["no_auth"]}
+              }
+            }
+          }
+        }
+        """.trimIndent(),
       )
   }
 }

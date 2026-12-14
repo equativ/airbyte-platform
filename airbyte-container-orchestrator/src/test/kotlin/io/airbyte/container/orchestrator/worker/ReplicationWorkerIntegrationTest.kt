@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
@@ -29,6 +29,7 @@ import io.airbyte.container.orchestrator.bookkeeping.StateCheckSumCountEventHand
 import io.airbyte.container.orchestrator.bookkeeping.SyncStatsTracker
 import io.airbyte.container.orchestrator.bookkeeping.events.ReplicationAirbyteMessageEventPublishingHelper
 import io.airbyte.container.orchestrator.bookkeeping.state.DefaultStateAggregator
+import io.airbyte.container.orchestrator.bookkeeping.state.MissingStateInjector
 import io.airbyte.container.orchestrator.bookkeeping.state.SingleStateAggregator
 import io.airbyte.container.orchestrator.bookkeeping.state.StreamStateAggregator
 import io.airbyte.container.orchestrator.bookkeeping.streamstatus.StreamStatusTracker
@@ -44,12 +45,16 @@ import io.airbyte.container.orchestrator.worker.fixtures.EmptyAirbyteDestination
 import io.airbyte.container.orchestrator.worker.io.AirbyteDestination
 import io.airbyte.container.orchestrator.worker.io.AirbyteSource
 import io.airbyte.container.orchestrator.worker.io.EmptyAirbyteSource
+import io.airbyte.container.orchestrator.worker.state.StateEnricher
 import io.airbyte.container.orchestrator.worker.util.ClosableChannelQueue
 import io.airbyte.container.orchestrator.worker.util.ReplicationMetricReporter
 import io.airbyte.mappers.application.RecordMapper
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator
 import io.airbyte.mappers.transformations.Mapper
 import io.airbyte.metrics.MetricClient
+import io.airbyte.micronaut.runtime.AirbyteContainerOrchestratorConfig
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
+import io.airbyte.micronaut.runtime.AirbyteWorkerConfig
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.protocol.models.v0.AirbyteErrorTraceMessage
@@ -80,7 +85,7 @@ import java.util.concurrent.Executors
 /**
  * This class is mostly just a demo of [ReplicationWorkerIntegrationTestUtil].
  */
-class ReplicationWorkerIntegrationTest {
+internal class ReplicationWorkerIntegrationTest {
   @Test
   fun emptySource() =
     runTest {
@@ -234,8 +239,9 @@ object ReplicationWorkerIntegrationTestUtil {
       Files
         .createTempDirectory("replication-worker-integration-test-jobRoot")
         .also { it.toFile().deleteOnExit() }
-    // CommonBeanFactory.replicationWorkerDispatcher defaults to 4 threads
-    val replicationWorkerDispatcher = Executors.newFixedThreadPool(4)
+    // CommonBeanFactory.replicationWorkerExecutor defaults to 4 threads
+    val replicationWorkerExecutor = Executors.newFixedThreadPool(4)
+    val heartbeatWorkerExecutor = Executors.newSingleThreadScheduledExecutor()
     val stateFlushExecutorService = Executors.newSingleThreadScheduledExecutor()
 
     val bufferConfiguration = BufferConfiguration()
@@ -278,12 +284,10 @@ object ReplicationWorkerIntegrationTestUtil {
               )
           }
         }
-    val jobId = 1234L
-    val attempt = 5678
+
     // TODO in principle we might want to capture the metrics / state checksum / attemptApi calls
     //   but for now, meh
     val metricClient = mockk<MetricClient>(relaxed = true)
-    val platformMode = ArchitectureConstants.ORCHESTRATOR
     val syncStatsTracker =
       ParallelStreamStatsTracker(
         metricClient = metricClient,
@@ -292,7 +296,20 @@ object ReplicationWorkerIntegrationTestUtil {
             every { validateStateChecksum(any(), any(), any(), any(), any(), any(), any(), any()) } just Runs
             every { close(any()) } just Runs
           },
-        platformMode = platformMode,
+        airbyteContainerOrchestratorConfig = AirbyteContainerOrchestratorConfig(platformMode = ArchitectureConstants.ORCHESTRATOR),
+      )
+    val airbyteContextConfig =
+      AirbyteContextConfig(
+        attemptId = 5678,
+        connectionId = connectionId.toString(),
+        jobId = 1234L,
+      )
+    val airbyteWorkerConfig =
+      AirbyteWorkerConfig(
+        replication =
+          AirbyteWorkerConfig.AirbyteWorkerReplicationConfig(
+            persistenceFlushPeriodSec = 1,
+          ),
       )
     val syncPersistence =
       SyncPersistenceImpl(
@@ -302,14 +319,16 @@ object ReplicationWorkerIntegrationTestUtil {
           },
         stateBuffer = DefaultStateAggregator(StreamStateAggregator(), SingleStateAggregator()),
         stateFlushExecutorService = stateFlushExecutorService,
-        stateFlushPeriodInSeconds = 1,
         metricClient = metricClient,
         syncStatsTracker = syncStatsTracker,
-        connectionId = connectionId,
-        jobId = jobId,
-        attemptNumber = attempt,
+        airbyteContextConfig = airbyteContextConfig,
+        airbyteWorkerConfig = airbyteWorkerConfig,
       )
     val replicationInputFeatureFlagReader = ReplicationInputFeatureFlagReader(replicationInput)
+    val context =
+      ReplicationContextProvider(
+        airbyteContextConfig = airbyteContextConfig,
+      ).provideContext(replicationInput)
     val replicationWorkerHelper =
       ReplicationWorkerHelper(
         fieldSelector =
@@ -326,7 +345,7 @@ object ReplicationWorkerIntegrationTestUtil {
           replicationInputFeatureFlagReader,
           replicationInput,
           syncPersistence,
-          platformMode = platformMode,
+          airbyteContainerOrchestratorConfig = AirbyteContainerOrchestratorConfig(platformMode = ArchitectureConstants.ORCHESTRATOR),
         ),
         mockk<ReplicationAirbyteMessageEventPublishingHelper>(),
         ThreadedTimeTracker(),
@@ -341,14 +360,14 @@ object ReplicationWorkerIntegrationTestUtil {
         },
         RecordMapper(mappers),
         replicationWorkerState,
-        ReplicationContextProvider(attempt = attempt, jobId = jobId).provideContext(replicationInput),
+        context,
+        StateEnricher(syncStatsTracker),
         DestinationCatalogGenerator(mappers = mappers, MoreMappers.initMapper()),
         metricClient,
       )
     val replicationWorkerContext =
       ReplicationWorkerContext(
-        jobId = jobId,
-        attempt = attempt,
+        airbyteContextConfig = airbyteContextConfig,
         bufferConfiguration,
         replicationWorkerHelper,
         replicationWorkerState,
@@ -371,6 +390,7 @@ object ReplicationWorkerIntegrationTestUtil {
         source,
         ClosableChannelQueue(bufferConfiguration.sourceMaxBufferSize),
         streamStatusCompletionTracker,
+        missingStateInjector = MissingStateInjector(context),
       )
     val replicationWorker =
       ReplicationWorker(
@@ -388,14 +408,15 @@ object ReplicationWorkerIntegrationTestUtil {
         replicationWorkerContext,
         startReplicationJobs = startReplicationJobs,
         syncReplicationJobs = syncReplicationJobs,
-        replicationWorkerDispatcher,
+        replicationWorkerExecutor,
+        heartbeatWorkerExecutor,
         MdcScope.Builder(),
       )
     try {
       val replicationOutput = replicationWorker.run(jobRoot)
       return ReplicationWorkerInfo(replicationWorker, syncStatsTracker, replicationWorkerState, replicationOutput)
     } finally {
-      replicationWorkerDispatcher.shutdown()
+      replicationWorkerExecutor.shutdown()
       stateFlushExecutorService.shutdown()
     }
   }

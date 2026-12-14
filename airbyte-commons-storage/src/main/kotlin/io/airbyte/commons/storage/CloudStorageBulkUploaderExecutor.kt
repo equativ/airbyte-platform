@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.storage
 
-import com.google.common.util.concurrent.ThreadFactoryBuilder
+import io.airbyte.commons.concurrent.ThreadFactoryBuilder
 import io.airbyte.commons.envvar.EnvVar
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -21,7 +21,7 @@ object CloudStorageBulkUploaderExecutor {
   private val executorService =
     Executors.newScheduledThreadPool(
       EnvVar.CLOUD_STORAGE_APPENDER_THREADS.fetch(default = "20")!!.toInt(),
-      ThreadFactoryBuilder().setNameFormat("airbyte-cloud-storage-appender-%d").build(),
+      ThreadFactoryBuilder().withThreadNameFormat("airbyte-cloud-storage-appender-%d").build(),
     )
 
   /**
@@ -39,6 +39,11 @@ object CloudStorageBulkUploaderExecutor {
     period: Long,
     unit: TimeUnit,
   ): ScheduledFuture<*> = executorService.scheduleAtFixedRate(runnable, initDelay, period, unit)
+
+  /** Executes a one-time upload task on the shared appender executor. */
+  fun executeTask(runnable: Runnable) {
+    executorService.execute(runnable)
+  }
 
   /**
    * Stops the shared executor service.  This method should be called from a JVM shutdown hook

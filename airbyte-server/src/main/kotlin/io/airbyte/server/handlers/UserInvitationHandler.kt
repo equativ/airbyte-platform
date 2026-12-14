@@ -1,18 +1,21 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.handlers
 
 import io.airbyte.analytics.TrackingClient
 import io.airbyte.api.client.WebUrlHelper
-import io.airbyte.api.model.generated.InviteCodeRequestBody
-import io.airbyte.api.model.generated.PermissionType
-import io.airbyte.api.model.generated.ScopeType
-import io.airbyte.api.model.generated.UserInvitationCreateRequestBody
-import io.airbyte.api.model.generated.UserInvitationCreateResponse
-import io.airbyte.api.model.generated.UserInvitationListRequestBody
-import io.airbyte.api.model.generated.UserInvitationRead
+import io.airbyte.api.server.generated.models.InviteCodeRequestBody
+import io.airbyte.api.server.generated.models.PermissionType
+import io.airbyte.api.server.generated.models.ScopeType
+import io.airbyte.api.server.generated.models.UserInvitationAdminRead
+import io.airbyte.api.server.generated.models.UserInvitationCancelRequestBody
+import io.airbyte.api.server.generated.models.UserInvitationCreateRequestBody
+import io.airbyte.api.server.generated.models.UserInvitationCreateResponse
+import io.airbyte.api.server.generated.models.UserInvitationListRequestBody
+import io.airbyte.api.server.generated.models.UserInvitationRead
+import io.airbyte.commons.server.errors.BadRequestException
 import io.airbyte.commons.server.errors.ConflictException
 import io.airbyte.commons.server.errors.OperationNotAllowedException
 import io.airbyte.commons.server.handlers.PermissionHandler
@@ -24,6 +27,7 @@ import io.airbyte.config.User
 import io.airbyte.config.UserInvitation
 import io.airbyte.config.persistence.UserPersistence
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.services.InactiveUserAccessException
 import io.airbyte.data.services.InvitationDuplicateException
 import io.airbyte.data.services.InvitationPermissionOverlapException
 import io.airbyte.data.services.InvitationStatusUnexpectedException
@@ -65,11 +69,12 @@ class UserInvitationHandler(
     return mapper.toApi(invitation)
   }
 
-  fun getPendingInvitations(invitationListRequestBody: UserInvitationListRequestBody): List<UserInvitationRead> {
-    val scopeType = mapper.toDomain(invitationListRequestBody.scopeType)
-    val invitations = service.getPendingInvitations(scopeType, invitationListRequestBody.scopeId)
+  fun getPendingInvitations(invitationListRequestBody: UserInvitationListRequestBody?): List<UserInvitationAdminRead> {
+    val requestBody = invitationListRequestBody ?: throw BadRequestException("Request body is required.")
+    val scopeType = mapper.toDomain(requestBody.scopeType)
+    val invitations = service.getPendingInvitations(scopeType, requestBody.scopeId)
 
-    return invitations.map { domain -> mapper.toApi(domain) }
+    return invitations.map { domain -> mapper.toAdminApi(domain) }
   }
 
   /**
@@ -85,11 +90,11 @@ class UserInvitationHandler(
     val wasDirectAdd = attemptDirectAddEmailToOrg(req, currentUser)
 
     if (wasDirectAdd) {
-      return UserInvitationCreateResponse().directlyAdded(true)
+      return UserInvitationCreateResponse(directlyAdded = true)
     } else {
       try {
-        val invitation = createUserInvitationForNewOrgEmail(req, currentUser)
-        response = UserInvitationCreateResponse().directlyAdded(false).inviteCode(invitation.inviteCode)
+        createUserInvitationForNewOrgEmail(req, currentUser)
+        response = UserInvitationCreateResponse(directlyAdded = false)
         trackUserInvited(req, currentUser)
         return response
       } catch (e: InvitationDuplicateException) {
@@ -226,7 +231,7 @@ class UserInvitationHandler(
   }
 
   private fun getOrgIdFromCreateRequest(req: UserInvitationCreateRequestBody): UUID? =
-    when (req.scopeType!!) {
+    when (req.scopeType) {
       ScopeType.ORGANIZATION -> req.scopeId
       ScopeType.WORKSPACE -> workspaceService.getOrganizationIdFromWorkspaceId(req.scopeId).orElse(null)
     }
@@ -278,13 +283,42 @@ class UserInvitationHandler(
 
     log.info { "${"created invitation {}"} $saved" }
 
-    // send invite email to the user
-    // the email content includes the name of the inviter and the invite link
-    // the invite link should look like cloud.airbyte.com/accept-invite?inviteCode=randomCodeHere
-    val inviteLink = webUrlHelper.baseUrl + ACCEPT_INVITE_PATH + saved.inviteCode
-    customerIoEmailNotificationSender.sendInviteToUser(CustomerIoEmailConfig(req.invitedEmail), currentUser.name, inviteLink)
+    // Agentic orgs (Airbyte Agents) get accept-invite links pointing at app.airbyte.ai when
+    // AIRBYTE_AGENTS_URL is configured; everything else continues to use AIRBYTE_URL.
+    val isAgentic = getOrgIdFromCreateRequest(req)?.let(::isAgenticOrg) ?: false
+    val inviteLink = getAcceptInviteUrl(saved.inviteCode, isAgentic)
+    customerIoEmailNotificationSender.sendInviteToUser(
+      CustomerIoEmailConfig(req.invitedEmail),
+      currentUser.name,
+      inviteLink,
+      getInvitedResourceName(req),
+      isAgentic = isAgentic,
+    )
 
     return saved
+  }
+
+  /**
+   * Looks up an organization by id and returns whether it is flagged as agentic (i.e. an
+   * Airbyte Agents org). Returns `false` if the organization cannot be found so the legacy
+   * Cloud-branded invitation flow remains the safe default.
+   */
+  private fun isAgenticOrg(orgId: UUID): Boolean =
+    organizationService
+      .getOrganization(orgId)
+      .map { it.isAgentic }
+      .orElse(false)
+
+  /**
+   * Build the accept-invite URL for a user invitation. Routes agentic organizations to the
+   * Airbyte Agents host (e.g. app.airbyte.ai) and all other invitations to the Cloud host.
+   */
+  private fun getAcceptInviteUrl(
+    inviteCode: String,
+    isAgentic: Boolean,
+  ): String {
+    val host = if (isAgentic) webUrlHelper.agentsBaseUrl else webUrlHelper.baseUrl
+    return "$host$ACCEPT_INVITE_PATH$inviteCode"
   }
 
   /**
@@ -325,21 +359,26 @@ class UserInvitationHandler(
       return mapper.toApi(accepted)
     } catch (e: InvitationStatusUnexpectedException) {
       throw ConflictException(e.message)
+    } catch (e: InactiveUserAccessException) {
+      throw ConflictException(e.message)
     }
   }
 
-  fun cancel(req: InviteCodeRequestBody): UserInvitationRead {
+  fun cancel(req: UserInvitationCancelRequestBody): UserInvitationAdminRead {
     try {
-      val canceled = service.cancelUserInvitation(req.inviteCode)
-      return mapper.toApi(canceled)
+      val canceled =
+        req.id?.let { service.cancelUserInvitation(it) }
+          ?: req.inviteCode?.let { service.cancelUserInvitation(it) }
+          ?: throw BadRequestException("Either id or inviteCode must be provided.")
+      return mapper.toAdminApi(canceled)
     } catch (e: InvitationStatusUnexpectedException) {
       throw ConflictException(e.message)
     }
   } // TODO implement `decline`
 
   companion object {
-    const val ACCEPT_INVITE_PATH: String = "/accept-invite?inviteCode="
     const val INVITE_EXPIRATION_DAYS: Int = 7
     const val USER_INVITED: String = "User Invited"
+    private const val ACCEPT_INVITE_PATH: String = "/accept-invite?inviteCode="
   }
 }

@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.converters
 
-import com.google.common.base.Preconditions
-import io.airbyte.api.model.generated.AirbyteCatalog
+import io.airbyte.api.server.generated.models.AirbyteCatalog
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.BasicSchedule
@@ -14,8 +13,8 @@ import io.airbyte.config.Schedule
 import io.airbyte.config.ScheduleData
 import io.airbyte.config.StandardSync
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.ConnectionService
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.validation.json.JsonValidationException
 import jakarta.annotation.Nullable
 import jakarta.inject.Singleton
@@ -33,7 +32,6 @@ class ConnectionHelper(
   private val connectionService: ConnectionService,
   private val workspaceHelper: WorkspaceHelper,
 ) {
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun deleteConnection(connectionId: UUID) {
     val update = Jsons.clone(connectionService.getStandardSync(connectionId).withStatus(StandardSync.Status.DEPRECATED))
     updateConnection(update)
@@ -49,7 +47,6 @@ class ConnectionHelper(
    * @throws ConfigNotFoundException - if there is no sync already persisted
    * @throws IOException - you never know when you io
    */
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   fun updateConnection(update: StandardSync): StandardSync {
     val original = connectionService.getStandardSync(update.connectionId)
     val newConnection = updateConnectionObject(workspaceHelper, original, update)
@@ -57,7 +54,6 @@ class ConnectionHelper(
     return newConnection
   }
 
-  @JvmRecord
   data class StreamName(
     val namespace: String?,
     val name: String,
@@ -151,35 +147,22 @@ class ConnectionHelper(
       val sourceWorkspace = workspaceHelper.getWorkspaceForSourceIdIgnoreExceptions(sourceId)
       val destinationWorkspace = workspaceHelper.getWorkspaceForDestinationIdIgnoreExceptions(destinationId)
 
-      Preconditions.checkArgument(
-        sourceWorkspace == destinationWorkspace,
-        String.format(
-          (
-            "Source and destination do not belong to the same workspace. " +
-              "Source id: %s, " +
-              "Source workspace id: %s, " +
-              "Destination id: %s, " +
-              "Destination workspace id: %s"
-          ),
-          sourceId,
-          sourceWorkspace,
-          destinationId,
-          destinationWorkspace,
-        ),
-      )
+      require(sourceWorkspace == destinationWorkspace) {
+        """
+        Source and destination do not belong to the same workspace.
+          Source id: $sourceId, 
+          Source workspace id: $sourceWorkspace, 
+          Destination id: $destinationId, 
+          Destination workspace id: $destinationWorkspace
+        """.trimIndent()
+      }
 
       if (operationIds != null) {
         for (operationId in operationIds) {
           val operationWorkspace = workspaceHelper.getWorkspaceForOperationIdIgnoreExceptions(operationId)
-          Preconditions.checkArgument(
-            sourceWorkspace == operationWorkspace,
-            String.format(
-              "Operation and connection do not belong to the same workspace. Workspace id: %s, Operation id: %s, Operation workspace id: %s",
-              sourceWorkspace,
-              operationId,
-              operationWorkspace,
-            ),
-          )
+          require(sourceWorkspace == operationWorkspace) {
+            "Operation and connection do not belong to the same workspace. Workspace id: $sourceWorkspace, Operation id: $operationId, Operation workspace id: $operationWorkspace"
+          }
         }
       }
     }
@@ -199,7 +182,7 @@ class ConnectionHelper(
     fun validateCatalogDoesntContainDuplicateStreamNames(syncCatalog: AirbyteCatalog) {
       val streamNames: MutableSet<StreamName> = HashSet()
       for (s in syncCatalog.streams) {
-        val stream = s.stream
+        val stream = s.stream!!
         require(streamNames.add(StreamName(stream.namespace, stream.name))) {
           String.format(
             "Catalog contains duplicate stream names: %s.%s",

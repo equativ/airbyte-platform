@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.helper
 
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.constants.WorkerConstants
 import io.fabric8.kubernetes.api.model.EnvVar
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -64,7 +64,7 @@ class ConnectorApmSupportHelper {
     }
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getEnv(): MutableMap<String?, String?> = System.getenv()
 
   /**

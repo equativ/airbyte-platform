@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config;
@@ -58,6 +58,8 @@ public class Permission implements Serializable {
   private UUID organizationId;
   @JsonProperty("serviceAccountId")
   private UUID serviceAccountId;
+  @JsonProperty("groupId")
+  private UUID groupId;
   private final static long serialVersionUID = -1382855757141512537L;
 
   /**
@@ -172,6 +174,21 @@ public class Permission implements Serializable {
     return this;
   }
 
+  @JsonProperty("groupId")
+  public UUID getGroupId() {
+    return groupId;
+  }
+
+  @JsonProperty("groupId")
+  public void setGroupId(UUID groupId) {
+    this.groupId = groupId;
+  }
+
+  public Permission withGroupId(UUID groupId) {
+    this.groupId = groupId;
+    return this;
+  }
+
   @Override
   public String toString() {
     StringBuilder sb = new StringBuilder();
@@ -255,6 +272,8 @@ public class Permission implements Serializable {
     WORKSPACE_ADMIN("workspace_admin"),
     WORKSPACE_OWNER("workspace_owner"),
     WORKSPACE_EDITOR("workspace_editor"),
+    WORKSPACE_SOURCE_EDITOR("workspace_source_editor"),
+    WORKSPACE_DESTINATION_EDITOR("workspace_destination_editor"),
     WORKSPACE_RUNNER("workspace_runner"),
     WORKSPACE_READER("workspace_reader"),
     DATAPLANE("dataplane");

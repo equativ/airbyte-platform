@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.validation
 
-import com.google.common.collect.Iterators
-import io.airbyte.api.model.generated.AirbyteCatalog
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.commons.server.runtime.AirbyteServerConfiguration
 import io.airbyte.commons.server.validation.CatalogValidator.Constants.FIELD_COUNT_LIMIT_KEY
 import io.airbyte.commons.server.validation.CatalogValidator.Constants.FIELD_COUNT_PROVIDED_KEY
 import io.airbyte.commons.server.validation.CatalogValidator.Constants.PROPERTIES_KEY
@@ -15,7 +15,6 @@ import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Singleton
 
 /**
@@ -23,7 +22,7 @@ import jakarta.inject.Singleton
  */
 @Singleton
 class CatalogValidator(
-  @Value("\${airbyte.server.connection.limits.max-fields-per-connection}") private val maxFieldLimit: Int,
+  private val airbyteServerConfiguration: AirbyteServerConfiguration,
   private val metricClient: MetricClient,
   private val featureFlagClient: FeatureFlagClient,
 ) {
@@ -34,20 +33,24 @@ class CatalogValidator(
     val fieldLimit = resolveLimit(ctx)
     val fieldCount =
       catalog.streams
-        .filter { s -> s.config.selected }
+        .filter { s -> s.config!!.selected == true }
         .sumOf { s ->
-          if (s.config.fieldSelectionEnabled == true) {
-            s.config.selectedFields.size
+          if (s.config!!.fieldSelectionEnabled == true) {
+            s.config!!
+              .selectedFields
+              .orEmpty()
+              .size
           } else {
             val fieldNames: Iterator<String> =
-              if (s.stream.jsonSchema.get(PROPERTIES_KEY) != null) {
-                s.stream.jsonSchema
+              if (s.stream!!.jsonSchema!!.get(PROPERTIES_KEY) != null) {
+                s.stream!!
+                  .jsonSchema!!
                   .get(PROPERTIES_KEY)
                   .fieldNames()
               } else {
                 emptyList<String>().iterator()
               }
-            Iterators.size(fieldNames)
+            fieldNames.asSequence().count()
           }
         }
 
@@ -56,7 +59,11 @@ class CatalogValidator(
     metricClient.distribution(
       OssMetricsRegistry.EXCESSIVE_CATALOG_SIZE,
       fieldCount.toDouble(),
-      MetricAttribute(FIELD_COUNT_LIMIT_KEY, maxFieldLimit.toString()),
+      MetricAttribute(
+        FIELD_COUNT_LIMIT_KEY,
+        airbyteServerConfiguration.connectionLimits.limits.maxFieldsPerConnection
+          .toString(),
+      ),
       MetricAttribute(FIELD_COUNT_PROVIDED_KEY, fieldCount.toString()),
     )
 
@@ -72,7 +79,8 @@ class CatalogValidator(
     return if (override > 0) {
       override
     } else {
-      maxFieldLimit
+      airbyteServerConfiguration.connectionLimits.limits.maxFieldsPerConnection
+        .toInt()
     }
   }
 

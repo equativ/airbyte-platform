@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pipeline.stages.model
 
+import io.airbyte.config.ConnectInput
 import io.airbyte.featureflag.Context
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.workers.models.CheckConnectionInput
@@ -48,6 +49,7 @@ sealed class WorkloadPayload
 data class SyncPayload(
   var input: ReplicationInput,
   var architectureEnvironmentVariables: ArchitectureEnvironmentVariables? = null,
+  var fusionDestinationEnvironment: Map<String, String> = emptyMap(),
 ) : WorkloadPayload()
 
 data class CheckPayload(
@@ -60,4 +62,8 @@ data class DiscoverCatalogPayload(
 
 data class SpecPayload(
   var input: SpecInput,
+) : WorkloadPayload()
+
+data class ConnectPayload(
+  var input: ConnectInput,
 ) : WorkloadPayload()

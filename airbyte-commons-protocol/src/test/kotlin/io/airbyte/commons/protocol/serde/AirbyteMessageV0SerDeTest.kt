@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.protocol.serde
@@ -9,11 +9,9 @@ import io.airbyte.protocol.models.v0.ConnectorSpecification
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 import java.net.URI
-import java.net.URISyntaxException
 
 internal class AirbyteMessageV0SerDeTest {
   @Test
-  @Throws(URISyntaxException::class)
   fun v0SerDeRoundTripTest() {
     val deser = AirbyteMessageV0Deserializer()
     val ser = AirbyteMessageV0Serializer()

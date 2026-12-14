@@ -1,0 +1,10 @@
+@use "scss/colors";
+@use "scss/variables";
+
+.subscription__header {
+  row-gap: variables.$spacing-lg;
+
+  .subscription__changePlanLink:hover {
+    color: colors.$white;
+  }
+}

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 @file:JvmName("SyncStatsBuilder")
@@ -29,6 +29,7 @@ fun SyncStatsTracker.getPerStreamStats(hasReplicationCompleted: Boolean): List<S
           .withRecordsEmitted(stats.recordsEmitted)
           .withRecordsFilteredOut(stats.recordsFilteredOut)
           .withRecordsRejected(stats.recordsRejected.takeIf { it > 0 })
+          .withAdditionalStats(stats.additionalStats)
           .apply {
             if (hasReplicationCompleted) {
               bytesCommitted = stats.bytesEmitted - stats.bytesFilteredOut

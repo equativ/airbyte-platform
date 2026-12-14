@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
 
-import datadog.trace.api.Trace
-import io.airbyte.api.model.generated.ActorStatus
+import io.airbyte.api.server.generated.models.ActorStatus
 import io.airbyte.config.ConfigNotFoundType
 import io.airbyte.config.JobStatus
 import io.airbyte.data.ConfigNotFoundException
@@ -14,11 +13,11 @@ import io.airbyte.db.Database
 import io.airbyte.db.ExceptionWrappingDatabase
 import io.airbyte.db.instance.configs.jooq.generated.enums.ActorType
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
-import java.io.IOException
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -171,7 +170,6 @@ class ActorServicePaginationHelper(
       }
     }
 
-  @Throws(IOException::class)
   fun countWorkspaceActorsFiltered(
     workspaceId: UUID,
     workspaceResourceCursorPagination: WorkspaceResourceCursorPagination,
@@ -238,16 +236,16 @@ class ActorServicePaginationHelper(
           $actorDefinitionField ILIKE ?
         )
         """.trimIndent()
-      params += "%${filters?.searchTerm}%"
-      params += "%${filters?.searchTerm}%"
+      params += "%${filters.searchTerm}%"
+      params += "%${filters.searchTerm}%"
     }
 
     if (!filters?.states.isNullOrEmpty()) {
-      val activeStates = filters?.states?.filter { it == ActorStatus.ACTIVE }
-      val inactiveStates = filters?.states?.filter { it == ActorStatus.INACTIVE }
+      val activeStates = filters.states.filter { it == ActorStatus.ACTIVE }
+      val inactiveStates = filters.states.filter { it == ActorStatus.INACTIVE }
 
       when {
-        activeStates!!.isNotEmpty() && inactiveStates!!.isNotEmpty() -> {
+        activeStates.isNotEmpty() && inactiveStates.isNotEmpty() -> {
           // no filter
         }
         activeStates.isNotEmpty() -> {
@@ -262,7 +260,7 @@ class ActorServicePaginationHelper(
             )
             """.trimIndent()
         }
-        inactiveStates!!.isNotEmpty() -> {
+        inactiveStates.isNotEmpty() -> {
           conditions +=
             """
             NOT EXISTS (
@@ -467,8 +465,7 @@ class ActorServicePaginationHelper(
     return getCursorActor(cursorId, internalSortKey, filters, ascending, pageSize, actorType)
   }
 
-  @Trace
-  @Throws(IOException::class, ConfigNotFoundException::class)
+  @WithSpan
   fun getCursorActor(
     cursorId: UUID?,
     internalSortKey: SortKey,

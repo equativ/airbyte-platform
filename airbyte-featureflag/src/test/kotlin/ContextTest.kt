@@ -1,17 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.featureflag
 
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
 import java.util.UUID
-import java.util.stream.Stream
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 
 class MultiTest {
   @Test
@@ -20,7 +20,7 @@ class MultiTest {
     val workspace = Workspace("workspace")
 
     Multi(listOf(source, workspace)).also {
-      assert(it.kind == "multi")
+      assertEquals("multi", it.kind)
     }
   }
 
@@ -30,7 +30,7 @@ class MultiTest {
     val workspace = Workspace("workspace")
     val multi = Multi(listOf(source, workspace))
 
-    assertFailsWith<IllegalArgumentException> {
+    assertThrows<IllegalArgumentException> {
       Multi(listOf(source, workspace, multi))
     }
   }
@@ -42,9 +42,9 @@ class MultiTest {
     val workspace = Workspace("workspace")
     val multi = Multi(listOf(source1, source2, workspace))
 
-    assertEquals(listOf(source1, source2), multi.fetchContexts(), "two source contexts")
-    assertEquals(listOf(workspace), multi.fetchContexts(), "one workspace context")
-    assertEquals(listOf(), multi.fetchContexts<Connection>(), "should be empty as no connection context was provided")
+    assertEquals(listOf(source1, source2), multi.fetchContexts<Source>(), "two source contexts")
+    assertEquals(listOf(workspace), multi.fetchContexts<Workspace>(), "one workspace context")
+    assertEquals(listOf<Connection>(), multi.fetchContexts<Connection>(), "should be empty as no connection context was provided")
   }
 
   @Test
@@ -56,14 +56,14 @@ class MultiTest {
     val user = User("user")
 
     Multi(listOf(user, destination, source, connection, workspace)).also {
-      assert(it.key.isEmpty())
-      assert(it.attrs.isEmpty())
+      assertTrue(it.key.isEmpty())
+      assertTrue(it.attrs.isEmpty())
     }
   }
 
   @Test
   fun `no contexts is an exception`() {
-    assertFailsWith<IllegalArgumentException> {
+    assertThrows<IllegalArgumentException> {
       Multi(listOf())
     }
   }
@@ -115,9 +115,9 @@ class WorkspaceTest {
   @Test
   fun `verify data`() {
     Workspace("workspace key").also {
-      assert(it.kind == "workspace")
-      assert(it.key == "workspace key")
-      assert(it.attrs.isEmpty())
+      assertEquals("workspace", it.kind)
+      assertEquals("workspace key", it.key)
+      assertTrue(it.attrs.isEmpty())
     }
   }
 }
@@ -126,9 +126,9 @@ class UserTest {
   @Test
   fun `verify data`() {
     User("user key").also {
-      assert(it.kind == "user")
-      assert(it.key == "user key")
-      assert(it.attrs.isEmpty())
+      assertEquals("user", it.kind)
+      assertEquals("user key", it.key)
+      assertTrue(it.attrs.isEmpty())
     }
   }
 
@@ -136,13 +136,13 @@ class UserTest {
   fun `verify data with email`() {
     val userId = UUID.randomUUID()
     User(userId, EmailAttribute("user@airbyte.io")).also {
-      assert(it.kind == "user")
-      assert(it.key == userId.toString())
+      assertEquals("user", it.kind)
+      assertEquals(userId.toString(), it.key)
 
       val emailAttr = it.attrs.firstOrNull()
-      assert(emailAttr?.key == "email")
-      assert(emailAttr?.value == "user@airbyte.io")
-      assert(emailAttr?.private == true)
+      assertEquals("email", emailAttr?.key)
+      assertEquals("user@airbyte.io", emailAttr?.value)
+      assertEquals(true, emailAttr?.private)
     }
   }
 }
@@ -151,9 +151,9 @@ class ConnectionTest {
   @Test
   fun `verify data`() {
     Connection("connection key").also {
-      assert(it.kind == "connection")
-      assert(it.key == "connection key")
-      assert(it.attrs.isEmpty())
+      assertEquals("connection", it.kind)
+      assertEquals("connection key", it.key)
+      assertTrue(it.attrs.isEmpty())
     }
   }
 }
@@ -162,9 +162,9 @@ class SourceTest {
   @Test
   fun `verify data`() {
     Source("source key").also {
-      assert(it.kind == "source")
-      assert(it.key == "source key")
-      assert(it.attrs.isEmpty())
+      assertEquals("source", it.kind)
+      assertEquals("source key", it.key)
+      assertTrue(it.attrs.isEmpty())
     }
   }
 }
@@ -173,9 +173,9 @@ class DestinationTest {
   @Test
   fun `verify data`() {
     Destination("destination key").also {
-      assert(it.kind == "destination")
-      assert(it.key == "destination key")
-      assert(it.attrs.isEmpty())
+      assertEquals("destination", it.kind)
+      assertEquals("destination key", it.key)
+      assertTrue(it.attrs.isEmpty())
     }
   }
 }
@@ -184,9 +184,9 @@ class SourceDefinitionTest {
   @Test
   fun `verify data`() {
     SourceDefinition("source definition key").also {
-      assert(it.kind == "source-definition")
-      assert(it.key == "source definition key")
-      assert(it.attrs.isEmpty())
+      assertEquals("source-definition", it.kind)
+      assertEquals("source definition key", it.key)
+      assertTrue(it.attrs.isEmpty())
     }
   }
 }
@@ -195,9 +195,9 @@ class DestinationDefinitionTest {
   @Test
   fun `verify data`() {
     DestinationDefinition("destination definition key").also {
-      assert(it.kind == "destination-definition")
-      assert(it.key == "destination definition key")
-      assert(it.attrs.isEmpty())
+      assertEquals("destination-definition", it.kind)
+      assertEquals("destination definition key", it.key)
+      assertTrue(it.attrs.isEmpty())
     }
   }
 }
@@ -226,8 +226,8 @@ class MonoidTests {
 
   companion object {
     @JvmStatic
-    fun mergeMatrix(): Stream<Arguments> =
-      Stream.of(
+    fun mergeMatrix() =
+      listOf(
         Arguments.of(Workspace(""), Connection(""), Multi(listOf(Workspace(""), Connection("")))),
         Arguments.of(Workspace(""), Organization(""), Multi(listOf(Workspace(""), Organization("")))),
         Arguments.of(Destination(""), SourceDefinition(""), Multi(listOf(Destination(""), SourceDefinition("")))),
@@ -248,8 +248,8 @@ class MonoidTests {
       )
 
     @JvmStatic
-    fun identityMatrix(): Stream<Arguments> =
-      Stream.of(
+    fun identityMatrix() =
+      listOf(
         Arguments.of(Empty),
         Arguments.of(Workspace(UUID.randomUUID())),
         Arguments.of(Connection(UUID.randomUUID())),

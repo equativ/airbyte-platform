@@ -1,12 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling.activities
 
-import io.airbyte.commons.temporal.exception.RetryableException
 import io.airbyte.config.AttemptFailureSummary
+import io.airbyte.config.JobConfig.ConfigType
 import io.airbyte.config.StandardSyncOutput
+import io.airbyte.metrics.MetricAttribute
 import io.temporal.activity.ActivityInterface
 import io.temporal.activity.ActivityMethod
 import java.util.Objects
@@ -17,6 +18,10 @@ import java.util.UUID
  */
 @ActivityInterface
 interface JobCreationAndStatusUpdateActivity {
+  companion object {
+    const val ATTEMPT_CREATION_CONFLICT_FAILURE_TYPE = "attempt-creation-conflict"
+  }
+
   /**
    * JobCreationInput.
    */
@@ -65,10 +70,18 @@ interface JobCreationAndStatusUpdateActivity {
     @JvmField
     var jobId: Long? = null
 
+    @JvmField
+    var jobConfigType: ConfigType? = null
+
     constructor()
 
     constructor(jobId: Long?) {
       this.jobId = jobId
+    }
+
+    constructor(jobId: Long?, jobConfigType: ConfigType?) {
+      this.jobId = jobId
+      this.jobConfigType = jobConfigType
     }
 
     override fun equals(o: Any?): Boolean {
@@ -76,12 +89,12 @@ interface JobCreationAndStatusUpdateActivity {
         return false
       }
       val that = o as JobCreationOutput
-      return jobId == that.jobId
+      return jobId == that.jobId && jobConfigType == that.jobConfigType
     }
 
-    override fun hashCode(): Int = Objects.hashCode(jobId)
+    override fun hashCode(): Int = Objects.hash(jobId, jobConfigType)
 
-    override fun toString(): String = "JobCreationOutput{jobId=" + jobId + '}'
+    override fun toString(): String = "JobCreationOutput{jobId=" + jobId + ", jobConfigType=" + jobConfigType + '}'
   }
 
   /**
@@ -100,10 +113,22 @@ interface JobCreationAndStatusUpdateActivity {
     @JvmField
     var jobId: Long? = null
 
+    @JvmField
+    var metricAttributes: Array<MetricAttribute>? = null
+
+    @JvmField
+    var queueDurationSeconds: Double? = null
+
     constructor()
 
     constructor(jobId: Long?) {
       this.jobId = jobId
+    }
+
+    constructor(jobId: Long?, metricAttributes: Array<MetricAttribute>?, queueDurationSeconds: Double?) {
+      this.jobId = jobId
+      this.metricAttributes = metricAttributes
+      this.queueDurationSeconds = queueDurationSeconds
     }
 
     override fun equals(o: Any?): Boolean {
@@ -111,12 +136,15 @@ interface JobCreationAndStatusUpdateActivity {
         return false
       }
       val that = o as AttemptCreationInput
-      return jobId == that.jobId
+      return jobId == that.jobId &&
+        Objects.deepEquals(metricAttributes, that.metricAttributes) &&
+        queueDurationSeconds == that.queueDurationSeconds
     }
 
-    override fun hashCode(): Int = Objects.hashCode(jobId)
+    override fun hashCode(): Int = Objects.hash(jobId, metricAttributes.contentHashCode(), queueDurationSeconds)
 
-    override fun toString(): String = "AttemptCreationInput{jobId=" + jobId + '}'
+    override fun toString(): String =
+      "AttemptCreationInput{jobId=$jobId, metricAttributes=${metricAttributes.contentToString()}, queueDurationSeconds=$queueDurationSeconds}"
   }
 
   /**
@@ -152,7 +180,6 @@ interface JobCreationAndStatusUpdateActivity {
    * @return A POJO containing the attemptNumber
    */
   @ActivityMethod
-  @Throws(RetryableException::class)
   fun createNewAttemptNumber(input: AttemptCreationInput): AttemptNumberCreationOutput
 
   /**
@@ -481,5 +508,120 @@ interface JobCreationAndStatusUpdateActivity {
   }
 
   @ActivityMethod
-  fun isLastJobOrAttemptFailure(input: JobCheckFailureInput): Boolean
+  fun shouldRunSourceCheck(input: JobCheckFailureInput): Boolean
+
+  @ActivityMethod
+  fun shouldRunDestinationCheck(input: JobCheckFailureInput): Boolean
+
+  /**
+   * SetJobQueuedInput.
+   */
+  class SetJobQueuedInput {
+    @JvmField
+    var jobId: Long? = null
+
+    @JvmField
+    var metricAttributes: Array<MetricAttribute>? = null
+
+    constructor()
+
+    constructor(jobId: Long?) {
+      this.jobId = jobId
+    }
+
+    constructor(jobId: Long?, metricAttributes: Array<MetricAttribute>?) {
+      this.jobId = jobId
+      this.metricAttributes = metricAttributes
+    }
+
+    override fun equals(o: Any?): Boolean {
+      if (o == null || javaClass != o.javaClass) {
+        return false
+      }
+      val that = o as SetJobQueuedInput
+      return jobId == that.jobId && Objects.deepEquals(metricAttributes, that.metricAttributes)
+    }
+
+    override fun hashCode(): Int = Objects.hash(jobId, metricAttributes.contentHashCode())
+
+    override fun toString(): String = "SetJobQueuedInput{jobId=$jobId, metricAttributes=${metricAttributes.contentToString()}}"
+  }
+
+  /**
+   * Set a job status to QUEUED, indicating it is waiting for Data Worker capacity.
+   */
+  @ActivityMethod
+  fun setJobQueued(input: SetJobQueuedInput)
+
+  /**
+   * CancelJobInput.
+   */
+  class CancelJobInput {
+    @JvmField
+    var jobId: Long? = null
+
+    @JvmField
+    var connectionId: UUID? = null
+
+    @JvmField
+    var reason: String? = null
+
+    @JvmField
+    var metricAttributes: Array<MetricAttribute>? = null
+
+    @JvmField
+    var queueDurationSeconds: Double? = null
+
+    @JvmField
+    var queueExitReason: String? = null
+
+    constructor()
+
+    constructor(jobId: Long?, connectionId: UUID?, reason: String?) {
+      this.jobId = jobId
+      this.connectionId = connectionId
+      this.reason = reason
+    }
+
+    constructor(
+      jobId: Long?,
+      connectionId: UUID?,
+      reason: String?,
+      metricAttributes: Array<MetricAttribute>?,
+      queueDurationSeconds: Double?,
+      queueExitReason: String?,
+    ) {
+      this.jobId = jobId
+      this.connectionId = connectionId
+      this.reason = reason
+      this.metricAttributes = metricAttributes
+      this.queueDurationSeconds = queueDurationSeconds
+      this.queueExitReason = queueExitReason
+    }
+
+    override fun equals(o: Any?): Boolean {
+      if (o == null || javaClass != o.javaClass) {
+        return false
+      }
+      val that = o as CancelJobInput
+      return jobId == that.jobId &&
+        connectionId == that.connectionId &&
+        reason == that.reason &&
+        Objects.deepEquals(metricAttributes, that.metricAttributes) &&
+        queueDurationSeconds == that.queueDurationSeconds &&
+        queueExitReason == that.queueExitReason
+    }
+
+    override fun hashCode(): Int =
+      Objects.hash(jobId, connectionId, reason, metricAttributes.contentHashCode(), queueDurationSeconds, queueExitReason)
+
+    override fun toString(): String =
+      "CancelJobInput{jobId=$jobId, connectionId=$connectionId, reason=$reason, metricAttributes=${metricAttributes.contentToString()}, queueDurationSeconds=$queueDurationSeconds, queueExitReason=$queueExitReason}"
+  }
+
+  /**
+   * Cancel a job that has no attempts (e.g., when cancelled while waiting for capacity).
+   */
+  @ActivityMethod
+  fun cancelJob(input: CancelJobInput)
 }

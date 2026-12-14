@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal.factories
@@ -91,7 +91,7 @@ class WorkflowServiceStubsFactory(
       try {
         SimpleSslContextBuilder.forPKCS8(clientCert, clientKey).build()
       } catch (e: SSLException) {
-        log.error("SSL Exception occurred attempting to establish Temporal Cloud options.", e)
+        log.error(e) { "SSL Exception occurred attempting to establish Temporal Cloud options." }
         throw RuntimeException(e)
       }
 

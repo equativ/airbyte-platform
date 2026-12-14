@@ -1,13 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.services
 
 import io.airbyte.commons.enums.convertTo
+import io.airbyte.config.WorkloadConstants.Companion.LAUNCH_ERROR_SOURCE
 import io.airbyte.config.WorkloadPriority
 import io.airbyte.config.WorkloadType
-import io.airbyte.featureflag.FeatureFlagClient
+import io.airbyte.metrics.MetricAttribute
+import io.airbyte.metrics.MetricClient
+import io.airbyte.metrics.OssMetricsRegistry
+import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.workload.common.DefaultDeadlineValues
 import io.airbyte.workload.repository.WorkloadQueueRepository
 import io.airbyte.workload.repository.WorkloadRepository
@@ -44,7 +48,7 @@ class WorkloadService(
   private val workloadQueueRepository: WorkloadQueueRepository,
   private val signalSender: SignalSender,
   private val defaultDeadlineValues: DefaultDeadlineValues,
-  private val featureFlagClient: FeatureFlagClient,
+  private val metricClient: MetricClient,
 ) {
   fun createWorkload(
     workloadId: String,
@@ -66,6 +70,8 @@ class WorkloadService(
       throw ConflictException("Workload with id: $workloadId already exists")
     }
 
+    val labelsMap = labels?.associate { it.key to it.value }
+
     // Create the workload and then check for mutexKey uniqueness.
     // This will lead to a more deterministic concurrency resolution in the event of concurrent create calls.
     val savedWorkload =
@@ -74,7 +80,7 @@ class WorkloadService(
           id = workloadId,
           dataplaneId = null,
           status = WorkloadStatus.PENDING,
-          workloadLabels = labels,
+          labels = labelsMap,
           inputPayload = input,
           workspaceId = workspaceId,
           organizationId = organizationId,
@@ -98,7 +104,8 @@ class WorkloadService(
         .forEach {
           try {
             logger.info { "${it.id} violates the $mutexKey uniqueness constraint, failing in favor of $workloadId before continuing." }
-            failWorkload(it.id, source = "workload-api", reason = "Superseded by $workloadId")
+            // dataplaneVersion is null in this context because a createWorkload call doesn't come from a dataplane.
+            failWorkload(it.id, source = "workload-api", reason = "Superseded by $workloadId", dataplaneVersion = null)
           } catch (_: InvalidStatusTransitionException) {
             // This edge case happens if the workload reached a terminal state through another path.
             // This would be unusual but not actionable, so we're logging a message rather than failing the call.
@@ -131,20 +138,48 @@ class WorkloadService(
               logger.info {
                 "Workload $workloadId is already cancelled. Cancelling an already cancelled workload is a noop"
               }
-            else -> logger.error { "Cancelling workload $workloadId failed to update its status, status is ${w.status}" }
+            else -> logger.error { "Failed to update workload ($workloadId) to cancelled. Current status is ${w.status}." }
           }
         }.orElseThrow { NotFoundException("Workload $workloadId not found") }
     }
+  }
+
+  /**
+   * Claim a workload for [dataplaneId].
+   *
+   * Returns the workload if the claim was successful, null otherwise.
+   */
+  fun claimWorkload(
+    workloadId: String,
+    dataplaneId: String,
+    deadline: OffsetDateTime,
+    dataplaneVersion: String?,
+  ): Workload? {
+    val workload = workloadRepository.claim(workloadId, dataplaneId, deadline)
+    if (workload != null) {
+      val claimed = workload.status == WorkloadStatus.CLAIMED && workload.dataplaneId == dataplaneId
+      if (claimed) {
+        emitTimeToTransitionMetric(workload, WorkloadStatus.CLAIMED, dataplaneVersion)
+        workloadQueueRepository.ackWorkloadQueueItem(workloadId)
+        return workload
+      }
+    }
+    return null
   }
 
   fun failWorkload(
     workloadId: String,
     source: String?,
     reason: String?,
+    dataplaneVersion: String?,
   ) {
     val workload = workloadRepository.fail(workloadId, reason = reason, source = source)
     if (workload != null) {
       workloadQueueRepository.ackWorkloadQueueItem(workloadId)
+      emitTimeToTransitionMetric(workload, WorkloadStatus.FAILURE, dataplaneVersion)
+      if (source == LAUNCH_ERROR_SOURCE) {
+        emitWorkloadLaunchMetric(workload, MetricTags.FAILURE, dataplaneVersion)
+      }
       signalSender.sendSignal(workload.type, workload.signalInput)
     } else {
       workloadRepository
@@ -158,7 +193,7 @@ class WorkloadService(
               logger.info {
                 "Workload $workloadId is already failed. Failing an already failed workload is a noop"
               }
-            else -> logger.error { "Failed workload $workloadId failed to update its status, status is ${w.status}" }
+            else -> logger.error { "Failed to update workload ($workloadId) to failed. Current status is ${w.status}." }
           }
         }.orElseThrow { NotFoundException("Workload $workloadId not found") }
     }
@@ -167,31 +202,43 @@ class WorkloadService(
   fun launchWorkload(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   ) {
-    val workload = workloadRepository.launch(workloadId, deadline)
-    if (workload == null) {
-      workloadRepository
-        .findById(workloadId)
-        .map { w ->
-          when (w.status) {
-            WorkloadStatus.CANCELLED, WorkloadStatus.FAILURE, WorkloadStatus.SUCCESS -> throw InvalidStatusTransitionException(
-              "Trying to set a workload in a terminal state (${w.status}) to launched",
-            )
-            WorkloadStatus.PENDING -> throw InvalidStatusTransitionException(
-              "Can't set a workload status to running on a workload that hasn't been claimed",
-            )
-            else -> logger.error { "Failed workload $workloadId failed to update its status, status is ${w.status}" }
-          }
-        }.orElseThrow { NotFoundException("Workload $workloadId not found") }
+    val workload =
+      workloadRepository.launch(workloadId, deadline)
+        ?: workloadRepository.findById(workloadId).orElseThrow { NotFoundException("Workload $workloadId not found") }
+
+    // Always emit this metric. Even though the workload state transition may have failed because the workload was already in a further state,
+    // this reflects when the launcher finished launching.
+    emitTimeToTransitionMetric(workload, WorkloadStatus.LAUNCHED, dataplaneVersion)
+    emitWorkloadLaunchMetric(workload, MetricTags.SUCCESS, dataplaneVersion)
+
+    when (workload.status) {
+      WorkloadStatus.CANCELLED, WorkloadStatus.FAILURE, WorkloadStatus.SUCCESS -> throw InvalidStatusTransitionException(
+        "Trying to set a workload in a terminal state (${workload.status}) to launched",
+      )
+      WorkloadStatus.PENDING -> throw InvalidStatusTransitionException(
+        "Can't set a workload status to running on a workload that hasn't been claimed",
+      )
+      else -> logger.error { "Failed to update workload ($workloadId) to launched. Current status is ${workload.status}." }
     }
   }
 
   fun heartbeatWorkload(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   ) {
-    val workload = workloadRepository.heartbeat(workloadId, deadline)
-    if (workload == null) {
+    // Heartbeat only updates timestamps, does NOT change status
+    // Callers must call runningWorkload() first to transition to running state
+    val rowsAffected = workloadRepository.heartbeat(workloadId, deadline)
+    if (rowsAffected == 0) {
+      metricClient.count(
+        OssMetricsRegistry.WORKLOAD_HEARTBEAT,
+        1L,
+        MetricAttribute(MetricTags.DATA_PLANE_VERSION, dataplaneVersion ?: MetricTags.UNKNOWN),
+        MetricAttribute(MetricTags.STATUS_TAG, MetricTags.FAILURE),
+      )
       workloadRepository
         .findById(workloadId)
         .map { w ->
@@ -199,39 +246,57 @@ class WorkloadService(
             WorkloadStatus.CANCELLED, WorkloadStatus.FAILURE, WorkloadStatus.SUCCESS -> throw InvalidStatusTransitionException(
               "Heartbeat a workload in a terminal state (${w.status})",
             )
-            WorkloadStatus.PENDING -> throw InvalidStatusTransitionException("Heartbeat a non claimed workload")
-            else -> logger.error { "Failed workload $workloadId failed to update its status, status is ${w.status}" }
+            WorkloadStatus.PENDING -> throw InvalidStatusTransitionException(
+              "Heartbeat a workload that is not claimed.",
+            )
+            WorkloadStatus.CLAIMED, WorkloadStatus.LAUNCHED -> throw InvalidStatusTransitionException(
+              "Heartbeat a workload that is not running (${w.status}). /running must be called before heartbeat.",
+            )
+            else -> logger.error { "Failed to heartbeat workload ($workloadId). Current status is ${w.status}." }
           }
         }.orElseThrow { NotFoundException("Workload $workloadId not found") }
+    } else {
+      metricClient.count(
+        OssMetricsRegistry.WORKLOAD_HEARTBEAT,
+        1L,
+        MetricAttribute(MetricTags.DATA_PLANE_VERSION, dataplaneVersion ?: MetricTags.UNKNOWN),
+        MetricAttribute(MetricTags.STATUS_TAG, MetricTags.SUCCESS),
+      )
     }
   }
 
   fun runningWorkload(
     workloadId: String,
     deadline: OffsetDateTime,
+    dataplaneVersion: String?,
   ) {
-    val workload = workloadRepository.running(workloadId, deadline)
-    if (workload == null) {
-      workloadRepository
-        .findById(workloadId)
-        .map { w ->
-          when (w.status) {
-            WorkloadStatus.CANCELLED, WorkloadStatus.FAILURE, WorkloadStatus.SUCCESS -> throw InvalidStatusTransitionException(
-              "Trying to set a workload in a terminal state (${w.status}) to running",
-            )
-            WorkloadStatus.PENDING -> throw InvalidStatusTransitionException(
-              "Can't set a workload status to running on a workload that hasn't been claimed",
-            )
-            else -> logger.error { "Failed workload $workloadId failed to update its status, status is ${w.status}" }
-          }
-        }.orElseThrow { NotFoundException("Workload $workloadId not found") }
+    val workload =
+      workloadRepository.running(workloadId, deadline)
+        ?: workloadRepository.findById(workloadId).orElseThrow { NotFoundException("Workload $workloadId not found") }
+
+    // Always emit this metric. Even though the workload state transition may have failed because the workload was already in a further state,
+    // this reflects when the workload reported it was up and running.
+    emitTimeToTransitionMetric(workload, WorkloadStatus.RUNNING, dataplaneVersion)
+
+    when (workload.status) {
+      WorkloadStatus.CANCELLED, WorkloadStatus.FAILURE, WorkloadStatus.SUCCESS -> throw InvalidStatusTransitionException(
+        "Trying to set a workload in a terminal state (${workload.status}) to running",
+      )
+      WorkloadStatus.PENDING -> throw InvalidStatusTransitionException(
+        "Can't set a workload status to running on a workload that hasn't been claimed",
+      )
+      else -> logger.error { "Failed to update workload ($workloadId) to running. Current status is ${workload.status}." }
     }
   }
 
-  fun succeedWorkload(workloadId: String) {
+  fun succeedWorkload(
+    workloadId: String,
+    dataplaneVersion: String?,
+  ) {
     val workload = workloadRepository.succeed(workloadId)
     if (workload != null) {
       workloadQueueRepository.ackWorkloadQueueItem(workloadId)
+      emitTimeToTransitionMetric(workload, WorkloadStatus.SUCCESS, dataplaneVersion)
       signalSender.sendSignal(workload.type, workload.signalInput)
     } else {
       workloadRepository
@@ -247,7 +312,7 @@ class WorkloadService(
                 "Workload $workloadId is already successful. Succeeding an already successful workload is a noop"
               }
 
-            else -> logger.error { "Failed workload $workloadId failed to update its status, status is ${w.status}" }
+            else -> logger.error { "Failed to update workload ($workloadId) to success. Current status is ${w.status}." }
           }
         }.orElseThrow { NotFoundException("Workload $workloadId not found") }
     }
@@ -256,6 +321,60 @@ class WorkloadService(
   fun getWorkload(workloadId: String): Workload =
     workloadRepository.findById(workloadId).orElseThrow {
       NotFoundException("Could not find workload with id: $workloadId")
+    }
+
+  /**
+   * Get all non-terminal workloads for a specific connection.
+   * Used for administrative operations like force cleanup.
+   */
+  fun getNonTerminalWorkloadsByConnection(connectionId: UUID): List<Workload> =
+    workloadRepository.findByConnectionIdAndStatuses(
+      connectionId = connectionId.toString(),
+      statuses = ACTIVE_STATUSES,
+    )
+
+  private fun emitTimeToTransitionMetric(
+    workload: Workload,
+    status: WorkloadStatus,
+    dataplaneVersion: String?,
+  ) {
+    workload.timeSinceCreateInMillis()?.let {
+      metricClient.distribution(
+        OssMetricsRegistry.WORKLOAD_TIME_TO_TRANSITION_FROM_CREATE,
+        it.toDouble(),
+        MetricAttribute(MetricTags.WORKLOAD_TYPE_TAG, workload.type.name),
+        MetricAttribute(MetricTags.DATA_PLANE_GROUP_TAG, workload.dataplaneGroup ?: MetricTags.UNKNOWN),
+        MetricAttribute(MetricTags.DATA_PLANE_ID_TAG, workload.dataplaneId ?: MetricTags.UNKNOWN),
+        MetricAttribute(MetricTags.DATA_PLANE_VERSION, dataplaneVersion ?: MetricTags.UNKNOWN),
+        MetricAttribute(MetricTags.STATUS_TAG, status.name),
+      )
+    }
+  }
+
+  /**
+   * Add a metric to ease tracking launch success rate from the control plane.
+   */
+  private fun emitWorkloadLaunchMetric(
+    workload: Workload,
+    status: String,
+    dataplaneVersion: String?,
+  ) {
+    metricClient.count(
+      OssMetricsRegistry.WORKLOAD_LAUNCH_STATUS,
+      1L,
+      MetricAttribute(MetricTags.WORKLOAD_TYPE_TAG, workload.type.name),
+      MetricAttribute(MetricTags.DATA_PLANE_GROUP_TAG, workload.dataplaneGroup ?: MetricTags.UNKNOWN),
+      MetricAttribute(MetricTags.DATA_PLANE_ID_TAG, workload.dataplaneId ?: MetricTags.UNKNOWN),
+      MetricAttribute(MetricTags.DATA_PLANE_VERSION, dataplaneVersion ?: MetricTags.UNKNOWN),
+      MetricAttribute(MetricTags.STATUS_TAG, status),
+    )
+  }
+
+  private fun Workload.timeSinceCreateInMillis(): Long? =
+    createdAt?.let { createdAt ->
+      updatedAt?.let { updatedAt ->
+        updatedAt.toInstant().toEpochMilli() - createdAt.toInstant().toEpochMilli()
+      }
     }
 
   companion object {

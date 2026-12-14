@@ -46,7 +46,7 @@ components:
               default: invalid-api-key
             detail:
               type: string
-              default: The API key in the Authorization header is invalid.
+              default: The request is not authenticated. Provide a valid, unexpired API key or access token in the Authorization header and retry.
     ForbiddenProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -65,7 +65,7 @@ components:
               default: forbidden
             detail:
               type: string
-              default: The request is forbidden.
+              default: You do not have permission to perform this action on this resource. Check the credentials and access permissions for this request.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     SSORequiredProblemResponse:
@@ -105,7 +105,7 @@ components:
               default: Airbyte Embedded Endpoint Moved
             detail:
               type: string
-              default: This endpoint for Airbyte Embedded has moved.  Please see https://api.airbyte.ai/api/v1/redoc for the latest Airbyte Embedded API documentation and update your configuration.
+              default: This Airbyte Embedded endpoint has moved to the Airbyte Embedded API. Update your integration to use the new API.
             documentationUrl:
               type: string
               default: "https://api.airbyte.ai/api/v1/redoc"
@@ -167,7 +167,7 @@ components:
               default: Failed Precondition
             detail:
               type: string
-              default: A condition required for this endpoint was not met.
+              default: A condition required for this request is not met. Resolve the reported condition, then retry.
             data:
               $ref: "#/components/schemas/FailedPreconditionData"
     OAuthCallbackFailureProblemResponse:
@@ -188,7 +188,7 @@ components:
               default: oauth-callback-failure
             detail:
               type: string
-              default: Unexpected problem completing OAuth
+              default: The OAuth authorization could not be completed with the provider. Start the OAuth flow again; if it keeps failing, check the connector's OAuth credentials.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     InvalidConsentUrlProblemResponse:
@@ -209,7 +209,7 @@ components:
               default: invalid-consent-url
             detail:
               type: string
-              default: Unexpected problem generating consent URL
+              default: The OAuth consent URL could not be generated for this connector. Start the OAuth flow again; if it keeps failing, contact support.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     InvalidRedirectUrlProblemResponse:
@@ -251,7 +251,7 @@ components:
               default: unprocessable-entity
             detail:
               type: string
-              default: The body of the request was not understood
+              default: The request could not be processed. Check the supplied information; if the problem persists, contact support.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     UnknownValueProblemResponse:
@@ -272,7 +272,7 @@ components:
               default: value-not-found
             detail:
               type: string
-              default: The submitted value could not be found.
+              default: The submitted value is not one of the supported values. Check the value, for example the connector name, and retry.
             data:
               $ref: "#/components/schemas/ProblemValueData"
     StateConflictProblemResponse:
@@ -293,9 +293,72 @@ components:
               default: state-conflict
             detail:
               type: string
-              default: State conflict
+              default: The request conflicts with the current state of the resource. Resolve the conflict before retrying.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
+    ActorNotReadyProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 409
+            type:
+              type: string
+              default: https://reference.airbyte.com/reference/errors#409-actor-not-ready
+            title:
+              type: string
+              default: actor-not-ready
+            detail:
+              type: string
+              default: The source or destination is still a draft and cannot be used yet. Finish its setup with a successful connection check, then retry.
+            data:
+              $ref: "#/components/schemas/ProblemMessageData"
+    ManualSyncTooFrequentProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 429
+            type:
+              type: string
+              default: https://reference.airbyte.com/reference/errors#429-manual-sync-too-frequent
+            title:
+              type: string
+              default: manual-sync-too-frequent
+            detail:
+              type: string
+              default: Please wait 1 hour between syncs.
+            data:
+              $ref: "#/components/schemas/ProblemManualSyncTooFrequentData"
+    ConnectionLockedProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 409
+            type:
+              type: string
+              default: error:connection/locked
+            title:
+              type: string
+              default: Connection is locked
+            detail:
+              type: string
+              default: The connection is locked and cannot be modified right now. Resolve the condition that locked it, then retry.
+            data:
+              $ref: "#/components/schemas/ProblemConnectionLockedData"
     TryAgainLaterConflictProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -314,7 +377,7 @@ components:
               default: try-again-later
             detail:
               type: string
-              default: Please try again later.
+              default: The request conflicts with an operation that is still in progress or with an existing value. Wait a moment and retry; if the conflict persists, change the conflicting value.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     UnexpectedProblemResponse:
@@ -335,7 +398,7 @@ components:
               default: unexpected-problem
             detail:
               type: string
-              default: An unexpected problem has occurred. If this is an error that needs to be addressed, please submit a pull request or github issue.
+              default: An unexpected error occurred while processing the request. Retry; if it keeps failing, contact support and include the time of the request.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     BadRequestProblemResponse:
@@ -356,7 +419,7 @@ components:
               default: bad-request
             detail:
               type: string
-              default: The request could not be understood by the server due to malformed syntax.
+              default: The request could not be completed. Check the request parameters and resource configuration; if the problem persists, contact support.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     ApiNotImplementedInOssProblemResponse:
@@ -396,7 +459,7 @@ components:
               default: Incorrect integration credentials
             detail:
               type: string
-              default: The integration service denied access.
+              default: The dbt Cloud credentials could not be verified. Check the access token and host; if the problem persists, retry later.
             data:
               $ref: "#/components/schemas/DbtCloudIntegrationData"
     DbtCloudPaidPlanRequiredProblemResponse:
@@ -499,7 +562,7 @@ components:
               default: Unsupported cron timezone
             detail:
               type: string
-              default: Etc/ timezones are not supported
+              default: Time zones in the Etc/ family are not supported. Use a region time zone such as America/New_York.
             data:
               $ref: "#/components/schemas/ProblemCronTimezoneData"
     CronValidationInvalidExpressionProblemResponse:
@@ -520,7 +583,7 @@ components:
               default: Invalid cron expression
             detail:
               type: string
-              default: The cron expression is invalid
+              default: The cron expression is invalid or runs too frequently. Use a valid Quartz cron expression that runs at most once per minute.
             data:
               $ref: "#/components/schemas/ProblemCronExpressionData"
     CronValidationInvalidTimezoneProblemResponse:
@@ -541,7 +604,7 @@ components:
               default: Invalid cron timezone
             detail:
               type: string
-              default: The specified cron timezone is invalid
+              default: The cron time zone is not a recognized time zone or uses the unsupported Etc/ family. Use a region time zone such as America/New_York.
             data:
               $ref: "#/components/schemas/ProblemCronTimezoneData"
     CronValidationUnderOneHourNotAllowedProblemResponse:
@@ -562,9 +625,30 @@ components:
               default: Cron sync schedules more frequent than once per hour are not allowed
             detail:
               type: string
-              default: Syncs
+              default: This cron schedule runs more often than your plan allows. Increase the interval between syncs or upgrade your plan.
             data:
               $ref: "#/components/schemas/ProblemCronExpressionData"
+    BasicScheduleValidationUnderOneHourNotAllowedProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 400
+            type:
+              type: string
+              default: error:basic-schedule-validation/under-one-hour-not-allowed
+            title:
+              type: string
+              default: Basic sync schedules more frequent than once per hour are not allowed
+            detail:
+              type: string
+              default: This schedule runs more often than your plan allows. Increase the interval between syncs or upgrade your plan.
+            data:
+              $ref: "#/components/schemas/ProblemBasicScheduleData"
     MapperValidationProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -583,7 +667,7 @@ components:
               default: Mapper validation failed
             detail:
               type: string
-              default: The mapper configuration is invalid
+              default: One or more mappers on this connection have invalid configuration. Fix the reported mapper errors and retry.
             data:
               $ref: "#/components/schemas/ProblemMapperErrorsData"
     MapperValidationMissingRequiredParamProblemResponse:
@@ -604,7 +688,7 @@ components:
               default: Mapper configuration missing required parameter
             detail:
               type: string
-              default: The mapper configuration is missing a required parameter
+              default: The mapper configuration is missing a required parameter. Add the missing parameter to the affected mapper and retry.
             data:
               $ref: "#/components/schemas/ProblemMapperIdData"
     MapperValidationInvalidConfigProblemResponse:
@@ -625,7 +709,7 @@ components:
               default: Invalid Mapper Configuration
             detail:
               type: string
-              default: The mapper configuration is invalid and cannot be parsed
+              default: The mapper configuration could not be parsed for its mapper type. Check the mapper's fields against the mapper schema and retry.
             data:
               $ref: "#/components/schemas/ProblemMapperIdData"
     MapperSecretNotFoundProblemResponse:
@@ -709,7 +793,7 @@ components:
               default: Connection contains conflicting stream(s).
             detail:
               type: string
-              default: This connection contains stream(s) that conflict with existing connection(s).
+              default: One or more streams in this connection write to a destination location that another connection already uses. Choose a different namespace or stream prefix for the conflicting streams.
             documentationUrl:
               type: string
               default: "https://docs.airbyte.com/using-airbyte/configuring-schema#stream-uniqueness"
@@ -752,7 +836,7 @@ components:
               default: service-unavailable
             detail:
               type: string
-              default: The server is currently unable to handle the request.
+              default: The service is temporarily unavailable. Retry after a short wait.
     ResourceNotFoundProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -771,7 +855,7 @@ components:
               default: resource-not-found
             detail:
               type: string
-              default: The requested resource could not be found.
+              default: The requested resource does not exist or is not accessible with these credentials. Check the ID and that you have access to the resource.
             data:
               $ref: "#/components/schemas/ProblemResourceData"
     ConnectorImageNameInUseProblemResponse:
@@ -790,6 +874,9 @@ components:
             title:
               type: string
               default: The image name provided is already in use.
+            detail:
+              type: string
+              default: A connector with this image name already exists. Choose a different connector name.
     InvalidGithubTokenProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -806,6 +893,9 @@ components:
             title:
               type: string
               default: Invalid GitHub token provided.
+            detail:
+              type: string
+              default: The GitHub token is invalid or expired. Provide a valid GitHub personal access token and retry.
     InsufficientGithubTokenPermissionsProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -841,6 +931,9 @@ components:
             title:
               type: string
               default: An unexpected error occurred when creating your GitHub contribution.
+            detail:
+              type: string
+              default: GitHub returned an error while creating the contribution. Retry; if it keeps failing, check the GitHub token and the connector name.
             data:
               $ref: "#/components/schemas/GithubContributionProblemData"
     BillingSubscriptionRequiredProblemResponse:
@@ -859,6 +952,9 @@ components:
             title:
               type: string
               default: A subscription is required for this operation to succeed.
+            detail:
+              type: string
+              default: This operation requires an active subscription. Set up a subscription for the organization, then retry.
     BillingInvalidStatusProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -875,6 +971,9 @@ components:
             title:
               type: string
               default: The payment status of the associated Organization is insufficient.
+            detail:
+              type: string
+              default: The organization's payment or subscription status does not allow this operation. Update billing details for the organization, then retry.
             data:
               $ref: "#/components/schemas/BillingInvalidStatusProblemData"
     BillingInsufficientCreditBalanceProblemResponse:
@@ -893,6 +992,9 @@ components:
             title:
               type: string
               default: The credit balance of the associated Workspace or Organization is insufficient.
+            detail:
+              type: string
+              default: There are not enough credits for this operation. Add credits or update billing, then retry.
             data:
               $ref: "#/components/schemas/BillingInsufficientCreditBalanceProblemData"
     BillingNoActiveSubscriptionProblemResponse:
@@ -911,6 +1013,9 @@ components:
             title:
               type: string
               default: The organization doesn't have an active subscription.
+            detail:
+              type: string
+              default: The organization has no active subscription.
     BillingNoCancelableSubscriptionProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -927,6 +1032,9 @@ components:
             title:
               type: string
               default: The organization doesn't have any active cancelable subscription.
+            detail:
+              type: string
+              default: The organization has no active subscription that can be canceled.
     BillingNoScheduledCancellationSubscriptionProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -943,6 +1051,28 @@ components:
             title:
               type: string
               default: The organization doesn't have any cancelable subscription with a scheduled cancellation.
+            detail:
+              type: string
+              default: The organization has no scheduled subscription cancellation that can be undone through this operation.
+    BillingNoScheduledPlanChangeProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 400
+            type:
+              type: string
+              default: error:billing/no-scheduled-plan-change
+            title:
+              type: string
+              default: The organization doesn't have any self-serve subscription with a scheduled plan change.
+            detail:
+              type: string
+              default: The organization has no scheduled subscription plan change that can be undone through this operation.
     ConnectorRolloutInvalidRequestProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -961,7 +1091,7 @@ components:
               default: Invalid Connector Rollout request
             detail:
               type: string
-              default: Invalid connector rollout request.
+              default: The connector rollout request is not valid. Check the request fields and rollout state, then retry.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     ConnectorRolloutMaximumRolloutPercentageReachedProblemResponse:
@@ -982,7 +1112,7 @@ components:
               default: Max rollout percentage already reached
             detail:
               type: string
-              default: Cannot pin more actors; the maximum rollout percentage was already reached
+              default: No more actors can be pinned because the rollout has already reached its maximum rollout percentage.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     ConnectorRolloutNotEnoughActorsProblemResponse:
@@ -1069,6 +1199,90 @@ components:
               default: A tag with this name already exists in this workspace.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
+    GroupAlreadyExistsProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 409
+            type:
+              type: string
+              default: error:group-already-exists
+            title:
+              type: string
+              default: Group already exists
+            detail:
+              type: string
+              default: A group with this name already exists in this organization.
+            data:
+              $ref: "#/components/schemas/ProblemMessageData"
+    GroupPermissionAlreadyExistsProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 409
+            type:
+              type: string
+              default: error:group-permission-already-exists
+            title:
+              type: string
+              default: Group permission already exists
+            detail:
+              type: string
+              default: An equivalent permission already exists for this group.
+            data:
+              $ref: "#/components/schemas/ProblemMessageData"
+    GroupManagedByScimProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 409
+            type:
+              type: string
+              default: error:group-managed-by-scim
+            title:
+              type: string
+              default: Group managed by SCIM
+            detail:
+              type: string
+              default: This group is managed by SCIM and cannot be modified.
+            data:
+              $ref: "#/components/schemas/ProblemMessageData"
+    GroupMemberAlreadyExistsProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 409
+            type:
+              type: string
+              default: error:group-member-already-exists
+            title:
+              type: string
+              default: Group member already exists
+            detail:
+              type: string
+              default: This user is already a member of this group.
+            data:
+              $ref: "#/components/schemas/ProblemMessageData"
     TagInvalidHexColorProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -1087,7 +1301,7 @@ components:
               default: Invalid hex color
             detail:
               type: string
-              default: The hex color provided is invalid.
+              default: The tag color must be a 6-character hexadecimal color code.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     TagNameTooLongProblemResponse:
@@ -1108,7 +1322,7 @@ components:
               default: Tag name too long
             detail:
               type: string
-              default: The tag name can be maximum 30 characters.
+              default: The tag name must be 30 characters or fewer.
             data:
               $ref: "#/components/schemas/ProblemMessageData"
     TagLimitForWorkspaceReachedProblemResponse:
@@ -1130,6 +1344,27 @@ components:
             detail:
               type: string
               default: The workspace has reached the maximum number of tags.
+    WorkspaceLimitForOrganizationReachedProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 403
+            type:
+              type: string
+              default: error:workspace-limit-for-organization-reached
+            title:
+              type: string
+              default: Workspace limit for organization reached
+            detail:
+              type: string
+              default: The organization has reached the maximum number of workspaces allowed by its plan.
+            data:
+              $ref: "#/components/schemas/ProblemWorkspaceLimitData"
     RequestTimeoutExceededProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -1165,6 +1400,18 @@ components:
       properties:
         cronExpression:
           type: string
+        validationErrorMessage:
+          type: string
+    ProblemBasicScheduleData:
+      type: object
+      required:
+        - timeUnit
+        - units
+      properties:
+        timeUnit:
+          type: string
+        units:
+          type: integer
         validationErrorMessage:
           type: string
     ProblemCronTimezoneData:
@@ -1266,6 +1513,32 @@ components:
       properties:
         value:
           type: string
+    ProblemConnectionLockedData:
+      type: object
+      required:
+        - connectionId
+      properties:
+        connectionId:
+          type: string
+          format: uuid
+        statusReason:
+          type: string
+    ProblemManualSyncTooFrequentData:
+      type: object
+      required:
+        - connectionId
+        - minimumIntervalMinutes
+        - retryAfterSeconds
+      properties:
+        connectionId:
+          type: string
+          format: uuid
+        minimumIntervalMinutes:
+          type: integer
+          format: int64
+        retryAfterSeconds:
+          type: integer
+          format: int64
     ProblemLicenseEntitlementData:
       type: object
       required:
@@ -1275,6 +1548,14 @@ components:
           type: string
         resourceId:
           type: string
+    ProblemWorkspaceLimitData:
+      type: object
+      required:
+        - limit
+      properties:
+        limit:
+          type: integer
+          format: int64
     DbtCloudIntegrationData:
       type: object
       required:
@@ -1475,7 +1756,7 @@ components:
               default: Destination catalog not found
             detail:
               type: string
-              default: This connection has not been configured with a destination catalog.
+              default: No destination catalog is available for this connection or destination. Check the destination configuration and retry schema discovery.
             data:
               $ref: "#/components/schemas/ProblemDestinationCatalogNotFoundData"
     ProblemDestinationCatalogNotFoundData:
@@ -1525,7 +1806,7 @@ components:
               default: Invalid destination operation configuration
             detail:
               type: string
-              default: Configured stream's destination object name and sync mode does not match any destination operation.
+              default: The configured stream's destination object name and sync mode do not match any operation supported by the destination.
             data:
               $ref: "#/components/schemas/ProblemDestinationCatalogOperationData"
     DestinationCatalogMissingRequiredFieldProblemResponse:
@@ -1591,6 +1872,48 @@ components:
               default: A destination catalog is required for data activation connections.
             data:
               $ref: "#/components/schemas/ProblemDestinationCatalogRequiredData"
+    DestinationCatalogMissingPrimaryKeyProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 400
+            type:
+              type: string
+              default: error:connection/destination-catalog/missing-primary-key
+            title:
+              type: string
+              default: Primary key required when matching keys are defined
+            detail:
+              type: string
+              default: When the destination operation defines matching keys, the stream must have a primary key configured.
+            data:
+              $ref: "#/components/schemas/ProblemDestinationCatalogMatchingKeyData"
+    DestinationCatalogInvalidPrimaryKeyProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 400
+            type:
+              type: string
+              default: error:connection/destination-catalog/invalid-primary-key
+            title:
+              type: string
+              default: Primary key must match one of the matching keys
+            detail:
+              type: string
+              default: The configured primary key must be one of the supported matching keys defined in the destination operation.
+            data:
+              $ref: "#/components/schemas/ProblemDestinationCatalogMatchingKeyData"
     ProblemDestinationCatalogStreamData:
       type: object
       required:
@@ -1668,6 +1991,32 @@ components:
           type: string
           format: uuid
           description: The ID of the destination
+    ProblemDestinationCatalogMatchingKeyData:
+      type: object
+      required:
+        - streamName
+        - matchingKeys
+      properties:
+        streamName:
+          type: string
+          description: Name of the configured stream
+        streamNamespace:
+          type: string
+          description: Namespace of the configured stream
+        matchingKeys:
+          type: array
+          items:
+            type: array
+            items:
+              type: string
+          description: The list of supported matching keys defined in the destination operation
+        primaryKey:
+          type: array
+          items:
+            type: array
+            items:
+              type: string
+          description: The configured primary key for the stream
     SSOConfigRetrievalProblemResponse:
       x-implements: io.airbyte.api.problems.ProblemResponse
       type: object
@@ -1686,7 +2035,7 @@ components:
               default: SSO config retrieval error
             detail:
               type: string
-              default: An error occurred when attempting to retrieve sso config data
+              default: The SSO configuration for this organization could not be retrieved. Retry; if it keeps failing, contact support.
             data:
               $ref: "#/components/schemas/ProblemSSOConfigRetrievalData"
     ProblemSSOConfigRetrievalData:
@@ -1716,7 +2065,7 @@ components:
               default: SSO setup configuration error
             detail:
               type: string
-              default: An error occurred when performing a SSO setup
+              default: The SSO configuration could not be created or updated. Check the organization's existing SSO configuration and the settings in the request.
             data:
               $ref: "#/components/schemas/ProblemSSOSetupData"
     ProblemSSOSetupData:
@@ -1746,7 +2095,7 @@ components:
               default: SSO deletion failed
             detail:
               type: string
-              default: An error occurred when performing an SSO config delete
+              default: The SSO configuration could not be deleted. Check that the organization has an SSO configuration and that the request identifies it correctly.
             data:
               $ref: "#/components/schemas/ProblemSSODeletionData"
     ProblemSSODeletionData:
@@ -1780,7 +2129,7 @@ components:
               default: SSO credential update failed
             detail:
               type: string
-              default: An error occurred when performing an SSO IDP credentials update
+              default: The SSO identity provider credentials could not be updated. Check the organization's SSO configuration; if the problem persists, contact support.
             data:
               $ref: "#/components/schemas/ProblemSSOCredentialUpdateData"
     ProblemSSOCredentialUpdateData:
@@ -1789,6 +2138,120 @@ components:
         - companyIdentifier
       properties:
         companyIdentifier:
+          type: string
+        errorMessage:
+          type: string
+    SSOActivationProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 500
+            type:
+              type: string
+              default: error:sso-activation
+            title:
+              type: string
+              default: SSO Activation Error
+            detail:
+              type: string
+              default: The SSO configuration could not be activated. Resolve the reported condition and retry.
+            data:
+              $ref: "#/components/schemas/ProblemSSOActivationData"
+    ProblemSSOActivationData:
+      type: object
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        companyIdentifier:
+          type: string
+        errorMessage:
+          type: string
+    SSOTokenValidationProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 401
+            type:
+              type: string
+              default: error:sso-token-validation
+            title:
+              type: string
+              default: SSO Token Validation Failed
+            detail:
+              type: string
+              default: The SSO access token could not be validated. Check the organization's SSO configuration and use a valid access token.
+            data:
+              $ref: "#/components/schemas/ProblemSSOTokenValidationData"
+    ProblemSSOTokenValidationData:
+      type: object
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        errorMessage:
+          type: string
+    EntitlementServiceUnableToAddOrganizationProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 503
+            type:
+              type: string
+              default: error:entitlement-service/error-adding-organization
+            title:
+              type: string
+              default: entitlement-service-error-adding-organization
+            detail:
+              type: string
+              default: The organization could not be registered with the entitlement service, so some features may be unavailable. Retry later or contact support.
+            data:
+              $ref: "#/components/schemas/ProblemEntitlementServiceData"
+    EntitlementServiceInvalidOrganizationStateProblemResponse:
+      x-implements: io.airbyte.api.problems.ProblemResponse
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/BaseProblemFields"
+        - type: object
+          properties:
+            status:
+              type: integer
+              default: 500
+            type:
+              type: string
+              default: error:entitlement-service/invalid-organization-state
+            title:
+              type: string
+              default: entitlement-service-invalid-organization-state
+            detail:
+              type: string
+              default: The organization's plan data is in an inconsistent state. Contact support to resolve it.
+            data:
+              $ref: "#/components/schemas/ProblemEntitlementServiceData"
+    ProblemEntitlementServiceData:
+      type: object
+      required:
+        - organizationId
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        planId:
           type: string
         errorMessage:
           type: string

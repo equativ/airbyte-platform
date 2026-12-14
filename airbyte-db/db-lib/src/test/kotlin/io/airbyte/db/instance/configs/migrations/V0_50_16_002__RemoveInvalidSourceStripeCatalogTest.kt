@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -93,7 +93,6 @@ internal class V0_50_16_002__RemoveInvalidSourceStripeCatalogTest : AbstractConf
   }
 
   @Test
-  @Throws(Exception::class)
   fun testRemoveInvalidSourceStripeCatalog() {
     val ctx = dslContext!!
 

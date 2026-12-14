@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.notification
@@ -9,15 +9,14 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
-import com.google.common.annotations.VisibleForTesting
 import io.airbyte.api.common.StreamDescriptorUtils.buildFieldName
 import io.airbyte.api.common.StreamDescriptorUtils.buildFullyQualifiedName
-import io.airbyte.api.model.generated.FieldTransform
-import io.airbyte.api.model.generated.StreamAttributeTransform
-import io.airbyte.api.model.generated.StreamTransform
+import io.airbyte.api.server.generated.models.FieldTransform
+import io.airbyte.api.server.generated.models.StreamAttributeTransform
+import io.airbyte.api.server.generated.models.StreamTransform
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.envvar.EnvVar
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.lang.Exceptions
 import io.airbyte.config.ActorDefinitionBreakingChange
 import io.airbyte.config.ActorType
 import io.airbyte.metrics.MetricAttribute
@@ -73,7 +72,6 @@ class CustomerioNotificationClient(
    * sleep for 10 seconds if a broadcast request fails with a 429 error.
    */
   private class CampaignsRateLimitInterceptor : Interceptor {
-    @Throws(IOException::class)
     override fun intercept(chain: Interceptor.Chain): Response {
       val request = chain.request()
       var response = chain.proceed(request)
@@ -88,7 +86,8 @@ class CustomerioNotificationClient(
         )
       ) {
         log.info { "sleeping for 10s due to rate limit hit when sending broadcast..." }
-        Exceptions.swallow { Thread.sleep(10000) }
+        runCatching { Thread.sleep(10000) }
+          .onFailure { log.error(it) { "Interrupted while waiting to retry after a rate limit" } }
         response = chain.proceed(request)
         retryCount++
       }
@@ -99,8 +98,11 @@ class CustomerioNotificationClient(
 
   override fun notifyJobFailure(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
+    if (receiverEmail == null) {
+      return false
+    }
     val node = buildSyncCompletedJson(summary, receiverEmail, SYNC_FAILURE_MESSAGE_ID)
     val payload = Jsons.serialize(node)
     return try {
@@ -113,8 +115,11 @@ class CustomerioNotificationClient(
 
   override fun notifyJobSuccess(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
+    if (receiverEmail == null) {
+      return false
+    }
     val node = buildSyncCompletedJson(summary, receiverEmail, SYNC_SUCCEED_MESSAGE_ID)
     val payload = Jsons.serialize(node)
     return try {
@@ -125,13 +130,40 @@ class CustomerioNotificationClient(
     }
   }
 
+  override fun notifyJobQueued(
+    summary: SyncSummary,
+    receiverEmail: String?,
+  ): Boolean {
+    if (receiverEmail == null) {
+      return false
+    }
+    val node =
+      buildDefaultEmailJson(
+        receiverEmail,
+        DEFAULT_NOTIFICATION_MESSAGE_ID,
+        "Sync queued - waiting for capacity",
+        "Sync queued - waiting for capacity",
+        buildQueuedSyncEmailBody(summary),
+      )
+    val payload = Jsons.serialize(node)
+    return try {
+      notifyByEmail(payload, summary.workspace.id)
+    } catch (e: IOException) {
+      log.error(e) { "Error sending queued sync email notification for workspaceId ${summary.workspace.id}" }
+      false
+    }
+  }
+
   // Once the configs are editable through the UI, the reciever email should be stored in
   // airbyte-config/models/src/main/resources/types/CustomerioNotificationConfiguration.yaml
   // instead of being passed in
   override fun notifyConnectionDisabled(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
+    if (receiverEmail == null) {
+      return false
+    }
     val node = buildSyncCompletedJson(summary, receiverEmail, AUTO_DISABLE_TRANSACTION_MESSAGE_ID)
     val payload = Jsons.serialize(node)
     return try {
@@ -144,8 +176,11 @@ class CustomerioNotificationClient(
 
   override fun notifyConnectionDisableWarning(
     summary: SyncSummary,
-    receiverEmail: String,
+    receiverEmail: String?,
   ): Boolean {
+    if (receiverEmail == null) {
+      return false
+    }
     val node = buildSyncCompletedJson(summary, receiverEmail, AUTO_DISABLE_WARNING_TRANSACTION_MESSAGE_ID)
     val payload = Jsons.serialize(node)
     return try {
@@ -166,19 +201,13 @@ class CustomerioNotificationClient(
       return notifyByEmailBroadcast(
         BREAKING_CHANGE_WARNING_BROADCAST_ID,
         receiverEmails,
-        java.util.Map.of(
-          CONNECTOR_NAME,
-          connectorName,
-          CONNECTOR_TYPE,
-          actorType.value(),
-          CONNECTOR_VERSION_NEW,
-          breakingChange.version.serialize(),
-          CONNECTOR_VERSION_UPGRADE_DEADLINE,
-          formatDate(breakingChange.upgradeDeadline),
-          CONNECTOR_VERSION_CHANGE_DESCRIPTION,
-          convertMarkdownToHtml(breakingChange.message),
-          CONNECTOR_VERSION_MIGRATION_URL,
-          breakingChange.migrationDocumentationUrl,
+        mapOf(
+          CONNECTOR_NAME to connectorName,
+          CONNECTOR_TYPE to actorType.value(),
+          CONNECTOR_VERSION_NEW to breakingChange.version.serialize(),
+          CONNECTOR_VERSION_UPGRADE_DEADLINE to formatDate(breakingChange.upgradeDeadline),
+          CONNECTOR_VERSION_CHANGE_DESCRIPTION to convertMarkdownToHtml(breakingChange.message),
+          CONNECTOR_VERSION_MIGRATION_URL to breakingChange.migrationDocumentationUrl,
         ),
       )
     } catch (e: IOException) {
@@ -197,17 +226,12 @@ class CustomerioNotificationClient(
       return notifyByEmailBroadcast(
         BREAKING_CHANGE_SYNCS_DISABLED_BROADCAST_ID,
         receiverEmails,
-        java.util.Map.of(
-          CONNECTOR_NAME,
-          connectorName,
-          CONNECTOR_TYPE,
-          actorType.value(),
-          CONNECTOR_VERSION_NEW,
-          breakingChange.version.serialize(),
-          CONNECTOR_VERSION_CHANGE_DESCRIPTION,
-          convertMarkdownToHtml(breakingChange.message),
-          CONNECTOR_VERSION_MIGRATION_URL,
-          breakingChange.migrationDocumentationUrl,
+        mapOf(
+          CONNECTOR_NAME to connectorName,
+          CONNECTOR_TYPE to actorType.value(),
+          CONNECTOR_VERSION_NEW to breakingChange.version.serialize(),
+          CONNECTOR_VERSION_CHANGE_DESCRIPTION to convertMarkdownToHtml(breakingChange.message),
+          CONNECTOR_VERSION_MIGRATION_URL to breakingChange.migrationDocumentationUrl,
         ),
       )
     } catch (e: IOException) {
@@ -226,19 +250,13 @@ class CustomerioNotificationClient(
       return notifyByEmailBroadcast(
         BREAKING_CHANGE_SYNCS_UPCOMING_UPGRADE_BROADCAST_ID,
         receiverEmails,
-        java.util.Map.of(
-          CONNECTOR_NAME,
-          connectorName,
-          CONNECTOR_TYPE,
-          actorType.value(),
-          CONNECTOR_VERSION_NEW,
-          breakingChange.version.serialize(),
-          CONNECTOR_VERSION_UPGRADE_DEADLINE,
-          formatDate(breakingChange.upgradeDeadline),
-          CONNECTOR_VERSION_CHANGE_DESCRIPTION,
-          convertMarkdownToHtml(breakingChange.message),
-          CONNECTOR_VERSION_MIGRATION_URL,
-          breakingChange.migrationDocumentationUrl,
+        mapOf(
+          CONNECTOR_NAME to connectorName,
+          CONNECTOR_TYPE to actorType.value(),
+          CONNECTOR_VERSION_NEW to breakingChange.version.serialize(),
+          CONNECTOR_VERSION_UPGRADE_DEADLINE to formatDate(breakingChange.upgradeDeadline),
+          CONNECTOR_VERSION_CHANGE_DESCRIPTION to convertMarkdownToHtml(breakingChange.message),
+          CONNECTOR_VERSION_MIGRATION_URL to breakingChange.migrationDocumentationUrl,
         ),
       )
     } catch (e: IOException) {
@@ -257,17 +275,12 @@ class CustomerioNotificationClient(
       return notifyByEmailBroadcast(
         BREAKING_CHANGE_SYNCS_UPGRADED_BROADCAST_ID,
         receiverEmails,
-        java.util.Map.of(
-          CONNECTOR_NAME,
-          connectorName,
-          CONNECTOR_TYPE,
-          actorType.value(),
-          CONNECTOR_VERSION_NEW,
-          breakingChange.version.serialize(),
-          CONNECTOR_VERSION_CHANGE_DESCRIPTION,
-          convertMarkdownToHtml(breakingChange.message),
-          CONNECTOR_VERSION_MIGRATION_URL,
-          breakingChange.migrationDocumentationUrl,
+        mapOf(
+          CONNECTOR_NAME to connectorName,
+          CONNECTOR_TYPE to actorType.value(),
+          CONNECTOR_VERSION_NEW to breakingChange.version.serialize(),
+          CONNECTOR_VERSION_CHANGE_DESCRIPTION to convertMarkdownToHtml(breakingChange.message),
+          CONNECTOR_VERSION_MIGRATION_URL to breakingChange.migrationDocumentationUrl,
         ),
       )
     } catch (e: IOException) {
@@ -335,14 +348,12 @@ class CustomerioNotificationClient(
 
   override fun getNotificationClientType(): String = CUSTOMERIO_TYPE
 
-  @Throws(IOException::class)
   private fun notifyByEmail(
     requestPayload: String,
     workspaceId: UUID?,
   ): Boolean = sendNotifyRequest(CUSTOMERIO_EMAIL_API_ENDPOINT, requestPayload, workspaceId)
 
-  @VisibleForTesting
-  @Throws(IOException::class)
+  @InternalForTesting
   fun notifyByEmailBroadcast(
     broadcastId: String?,
     emails: List<String>,
@@ -357,25 +368,19 @@ class CustomerioNotificationClient(
 
     val payload =
       Jsons.serialize(
-        java.util.Map.of(
-          "emails",
-          emails,
-          "data",
-          data,
-          "email_add_duplicates",
-          true,
-          "email_ignore_missing",
-          true,
-          "id_ignore_missing",
-          true,
+        mapOf(
+          "emails" to emails,
+          "data" to data,
+          "email_add_duplicates" to true,
+          "email_ignore_missing" to true,
+          "id_ignore_missing" to true,
         ),
       )
 
     return sendNotifyRequest(broadcastTriggerUrl, payload, null)
   }
 
-  @VisibleForTesting
-  @Throws(IOException::class)
+  @InternalForTesting
   fun sendNotifyRequest(
     urlEndpoint: String,
     payload: String,
@@ -442,7 +447,7 @@ class CustomerioNotificationClient(
     workspaceId: UUID?,
     response: Response,
   ): String {
-    val body = if (response.body != null) response.body!!.string() else ""
+    val body = response.body.string()
     val errorMessage = String.format("Failed to deliver notification (%s): %s", response.code, body)
     log.info { "Error sending notification workspaceId $workspaceId (${response.code}): $errorMessage" }
     metricClient?.count(
@@ -473,6 +478,7 @@ class CustomerioNotificationClient(
     private const val BREAKING_CHANGE_SYNCS_DISABLED_BROADCAST_ID = "33"
     private const val BREAKING_CHANGE_SYNCS_UPCOMING_UPGRADE_BROADCAST_ID = "48"
     private const val BREAKING_CHANGE_SYNCS_UPGRADED_BROADCAST_ID = "47"
+    private const val DEFAULT_NOTIFICATION_MESSAGE_ID = "6"
     private const val SCHEMA_CHANGE_TRANSACTION_ID = "25"
     private const val SCHEMA_BREAKING_CHANGE_TRANSACTION_ID = "24"
     private const val SCHEMA_CHANGE_DETECTED_TRANSACTION_ID = "31"
@@ -519,7 +525,50 @@ class CustomerioNotificationClient(
     }
 
     @JvmStatic
-    @VisibleForTesting
+    fun buildDefaultEmailJson(
+      recipient: String,
+      transactionMessageId: String,
+      subject: String,
+      emailTitle: String,
+      emailBody: String,
+    ): ObjectNode {
+      val node = MAPPER.createObjectNode()
+      node.put("transactional_message_id", transactionMessageId)
+      node.put("to", recipient)
+
+      val identifiersNode = MAPPER.createObjectNode()
+      identifiersNode.put("email", recipient)
+      node.set<JsonNode>("identifiers", identifiersNode)
+
+      node.put("subject", subject)
+      val messageDataNode = MAPPER.createObjectNode()
+      messageDataNode.put("email_title", emailTitle)
+      messageDataNode.put("email_body", emailBody.replace("\n", "<br>"))
+      node.set<JsonNode>("message_data", messageDataNode)
+
+      node.put("disable_message_retention", false)
+      node.put("send_to_unsubscribed", true)
+      node.put("tracked", true)
+      node.put("queue_draft", false)
+      node.put("disable_css_preprocessing", true)
+
+      return node
+    }
+
+    private fun buildQueuedSyncEmailBody(summary: SyncSummary): String =
+      """
+      This sync is queued because your organization is currently using all committed Data Worker capacity.
+      Airbyte will start it automatically when capacity becomes available.
+
+      Connection: ${summary.connection.name}
+      Source: ${summary.source.name}
+      Destination: ${summary.destination.name}
+      Job ID: ${summary.jobId}
+      Connection URL: ${summary.connection.url}
+      """.trimIndent()
+
+    @JvmStatic
+    @InternalForTesting
     fun buildSchemaChangeJson(
       notification: SchemaUpdateNotification,
       recipient: String,
@@ -547,7 +596,7 @@ class CustomerioNotificationClient(
       val newStreams =
         diff.transforms
           .stream()
-          .filter { t: StreamTransform -> t.transformType == StreamTransform.TransformTypeEnum.ADD_STREAM }
+          .filter { t: StreamTransform -> t.transformType == StreamTransform.TransformType.ADD_STREAM }
           .toList()
       log.info { "Notify schema changes on new streams: $newStreams" }
       val newStreamsNodes = MAPPER.createArrayNode()
@@ -559,7 +608,7 @@ class CustomerioNotificationClient(
       val deletedStreams =
         diff.transforms
           .stream()
-          .filter { t: StreamTransform -> t.transformType == StreamTransform.TransformTypeEnum.REMOVE_STREAM }
+          .filter { t: StreamTransform -> t.transformType == StreamTransform.TransformType.REMOVE_STREAM }
           .toList()
       log.info { "Notify schema changes on deleted streams: $deletedStreams" }
       val deletedStreamsNodes = MAPPER.createArrayNode()
@@ -571,7 +620,7 @@ class CustomerioNotificationClient(
       val alteredStreams =
         diff.transforms
           .stream()
-          .filter { t: StreamTransform -> t.transformType == StreamTransform.TransformTypeEnum.UPDATE_STREAM }
+          .filter { t: StreamTransform -> t.transformType == StreamTransform.TransformType.UPDATE_STREAM }
           .toList()
       log.info { "Notify schema changes on altered streams: $alteredStreams" }
       val modifiedStreamsNodes = MAPPER.createObjectNode()
@@ -591,17 +640,18 @@ class CustomerioNotificationClient(
         streamNode.set<JsonNode>("updated_primary_key", updatedPrimaryKeyInfo)
 
         val primaryKeyChangeOptional =
-          stream.updateStream.streamAttributeTransforms
+          stream.updateStream!!
+            .streamAttributeTransforms
             .stream()
-            .filter { t: StreamAttributeTransform -> t.transformType == StreamAttributeTransform.TransformTypeEnum.UPDATE_PRIMARY_KEY }
+            .filter { t: StreamAttributeTransform -> t.transformType == StreamAttributeTransform.TransformType.UPDATE_PRIMARY_KEY }
             .findFirst()
 
         if (primaryKeyChangeOptional.isPresent) {
           val primaryKeyChange = primaryKeyChangeOptional.get()
-          val oldPrimaryKey = primaryKeyChange.updatePrimaryKey.oldPrimaryKey
+          val oldPrimaryKey = primaryKeyChange.updatePrimaryKey!!.oldPrimaryKey.orEmpty()
           val oldPrimaryKeyString = formatPrimaryKeyString(oldPrimaryKey)
 
-          val newPrimaryKey = primaryKeyChange.updatePrimaryKey.newPrimaryKey
+          val newPrimaryKey = primaryKeyChange.updatePrimaryKey!!.newPrimaryKey.orEmpty()
           val newPrimaryKeyString = formatPrimaryKeyString(newPrimaryKey)
 
           if (!oldPrimaryKeyString.isEmpty() && newPrimaryKeyString.isEmpty()) {
@@ -613,12 +663,12 @@ class CustomerioNotificationClient(
           }
         }
 
-        for (fieldChange in stream.updateStream.fieldTransforms) {
+        for (fieldChange in stream.updateStream!!.fieldTransforms) {
           val fieldName = buildFieldName(fieldChange.fieldName)
           when (fieldChange.transformType) {
-            FieldTransform.TransformTypeEnum.ADD_FIELD -> newFields.add(fieldName)
-            FieldTransform.TransformTypeEnum.REMOVE_FIELD -> deletedFields.add(fieldName)
-            FieldTransform.TransformTypeEnum.UPDATE_FIELD_SCHEMA -> modifiedFields.add(fieldName)
+            FieldTransform.TransformType.ADD_FIELD -> newFields.add(fieldName)
+            FieldTransform.TransformType.REMOVE_FIELD -> deletedFields.add(fieldName)
+            FieldTransform.TransformType.UPDATE_FIELD_SCHEMA -> modifiedFields.add(fieldName)
             else -> log.warn { "Unknown TransformType: 'fieldChange.transformType}'" }
           }
         }

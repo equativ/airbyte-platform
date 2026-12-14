@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.controllers
@@ -7,33 +7,33 @@ package io.airbyte.server.apis.publicapi.controllers
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
-import io.airbyte.api.model.generated.ConnectorBuilderProjectDetails
-import io.airbyte.api.model.generated.ConnectorBuilderProjectIdWithWorkspaceId
-import io.airbyte.api.model.generated.ConnectorBuilderProjectRead
-import io.airbyte.api.model.generated.ConnectorBuilderProjectWithWorkspaceId
-import io.airbyte.api.model.generated.ConnectorBuilderPublishRequestBody
-import io.airbyte.api.model.generated.CustomDestinationDefinitionCreate
-import io.airbyte.api.model.generated.CustomSourceDefinitionCreate
-import io.airbyte.api.model.generated.DeclarativeSourceDefinitionCreateManifestRequestBody
-import io.airbyte.api.model.generated.DeclarativeSourceManifest
-import io.airbyte.api.model.generated.DestinationDefinitionCreate
-import io.airbyte.api.model.generated.DestinationDefinitionRead
-import io.airbyte.api.model.generated.DestinationDefinitionUpdate
-import io.airbyte.api.model.generated.SourceDefinitionCreate
-import io.airbyte.api.model.generated.SourceDefinitionRead
-import io.airbyte.api.model.generated.SourceDefinitionUpdate
-import io.airbyte.api.model.generated.WorkspaceIdActorDefinitionRequestBody
 import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.throwable.generated.BadRequestProblem
-import io.airbyte.commons.auth.roles.AuthRoleConstants
+import io.airbyte.api.server.generated.models.ConnectorBuilderProjectDetails
+import io.airbyte.api.server.generated.models.ConnectorBuilderProjectIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.ConnectorBuilderProjectRead
+import io.airbyte.api.server.generated.models.ConnectorBuilderProjectWithWorkspaceId
+import io.airbyte.api.server.generated.models.ConnectorBuilderPublishRequestBody
+import io.airbyte.api.server.generated.models.CustomDestinationDefinitionCreate
+import io.airbyte.api.server.generated.models.CustomSourceDefinitionCreate
+import io.airbyte.api.server.generated.models.DeclarativeSourceDefinitionCreateManifestRequestBody
+import io.airbyte.api.server.generated.models.DeclarativeSourceManifest
+import io.airbyte.api.server.generated.models.DestinationDefinitionCreate
+import io.airbyte.api.server.generated.models.DestinationDefinitionRead
+import io.airbyte.api.server.generated.models.DestinationDefinitionUpdate
+import io.airbyte.api.server.generated.models.SourceDefinitionCreate
+import io.airbyte.api.server.generated.models.SourceDefinitionRead
+import io.airbyte.api.server.generated.models.SourceDefinitionUpdate
+import io.airbyte.api.server.generated.models.WorkspaceIdActorDefinitionRequestBody
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
 import io.airbyte.commons.constants.AirbyteCatalogConstants
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.server.authorization.RoleResolver
 import io.airbyte.commons.server.handlers.ConnectorBuilderProjectsHandler
 import io.airbyte.commons.server.handlers.DeclarativeSourceDefinitionsHandler
 import io.airbyte.commons.server.handlers.DestinationDefinitionsHandler
 import io.airbyte.commons.server.handlers.SourceDefinitionsHandler
-import io.airbyte.commons.server.support.AuthenticationId
+import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
 import io.airbyte.commons.server.support.CurrentUserService
 import io.airbyte.config.ConfigNotFoundType
 import io.airbyte.config.Configs.AirbyteEdition
@@ -55,10 +55,18 @@ import io.airbyte.server.apis.publicapi.apiTracking.TrackingHelper
 import io.airbyte.server.apis.publicapi.constants.API_PATH
 import io.airbyte.server.apis.publicapi.errorHandlers.ConfigClientErrorHandler
 import io.airbyte.server.apis.publicapi.services.UserService
+import io.airbyte.server.auth.PublicDeclarativeDefinitionReadRule
+import io.airbyte.server.auth.PublicDeclarativeDefinitionWriteRule
+import io.airbyte.server.auth.PublicDestinationDefinitionReadRule
+import io.airbyte.server.auth.PublicDestinationDefinitionWriteRule
+import io.airbyte.server.auth.PublicSourceDefinitionReadRule
+import io.airbyte.server.auth.PublicSourceDefinitionWriteRule
+import io.airbyte.server.auth.PublicWorkspaceReadRule
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.http.BasicHttpAttributes
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.context.ServerRequestContext
+import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.security.annotation.Secured
 import io.micronaut.security.rules.SecurityRule
 import jakarta.ws.rs.core.Response
@@ -67,8 +75,8 @@ import java.util.UUID
 
 @Controller(API_PATH)
 @Secured(SecurityRule.IS_AUTHENTICATED)
+@ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
 class DefinitionsController(
-  val roleResolver: RoleResolver,
   val currentUserService: CurrentUserService,
   val sourceDefinitionsHandler: SourceDefinitionsHandler,
   val destinationDefinitionsHandler: DestinationDefinitionsHandler,
@@ -81,6 +89,10 @@ class DefinitionsController(
 ) : PublicSourceDefinitionsApi,
   PublicDestinationDefinitionsApi,
   PublicDeclarativeSourceDefinitionsApi {
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceDefinitionWriteRule::class,
+  )
   override fun publicCreateSourceDefinition(
     workspaceId: UUID,
     createDefinitionRequest: CreateDefinitionRequest,
@@ -90,7 +102,6 @@ class DefinitionsController(
         ProblemMessageData().message("Non-declarative definitions cannot be created or updated in Airbyte Cloud."),
       )
     }
-    ensureUserCanWrite(workspaceId)
 
     sourceDefinitionsHandler
       .createCustomSourceDefinition(
@@ -99,12 +110,14 @@ class DefinitionsController(
       .ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDeclarativeDefinitionWriteRule::class,
+  )
   override fun publicCreateDeclarativeSourceDefinition(
     workspaceId: UUID,
     request: CreateDeclarativeSourceDefinitionRequest,
   ) = wrap {
-    ensureUserCanWrite(workspaceId)
-
     val manifest: JsonNode = ObjectMapper().valueToTree(request.manifest)
 
     // The "manifest" field contains the "spec", but it has a snake_case connection_specification
@@ -114,39 +127,36 @@ class DefinitionsController(
 
     val res =
       connectorBuilderProjectsHandler.createConnectorBuilderProject(
-        ConnectorBuilderProjectWithWorkspaceId()
-          .workspaceId(workspaceId)
-          .builderProject(
-            ConnectorBuilderProjectDetails()
-              .name(request.name)
-              .draftManifest(manifest),
-          ),
+        ConnectorBuilderProjectWithWorkspaceId(
+          workspaceId = workspaceId,
+          builderProject = ConnectorBuilderProjectDetails(name = request.name, draftManifest = manifest),
+        ),
       )
 
     connectorBuilderProjectsHandler.publishConnectorBuilderProject(
-      ConnectorBuilderPublishRequestBody()
-        .builderProjectId(res.builderProjectId)
-        .workspaceId(res.workspaceId)
-        .name(request.name)
-        .initialDeclarativeManifest(
-          DeclarativeSourceManifest()
-            .manifest(manifest)
-            .spec(spec)
-            .description("")
-            .version(1),
-        ),
+      ConnectorBuilderPublishRequestBody(
+        builderProjectId = res.builderProjectId,
+        workspaceId = res.workspaceId,
+        name = request.name,
+        initialDeclarativeManifest = DeclarativeSourceManifest(manifest = manifest, spec = spec, description = "", version = 1),
+      ),
     )
 
     connectorBuilderProjectsHandler
       .getConnectorBuilderProjectWithManifest(
-        ConnectorBuilderProjectIdWithWorkspaceId()
-          .workspaceId(workspaceId)
-          .builderProjectId(res.builderProjectId)
-          .version(1),
+        ConnectorBuilderProjectIdWithWorkspaceId(
+          workspaceId = workspaceId,
+          builderProjectId = res.builderProjectId,
+          version = 1,
+        ),
       ).toPublicApi()
       .ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDestinationDefinitionWriteRule::class,
+  )
   override fun publicCreateDestinationDefinition(
     workspaceId: UUID,
     createDefinitionRequest: CreateDefinitionRequest,
@@ -156,7 +166,6 @@ class DefinitionsController(
         ProblemMessageData().message("Non-declarative definitions cannot be created or updated in Airbyte Cloud."),
       )
     }
-    ensureUserCanWrite(workspaceId)
 
     destinationDefinitionsHandler
       .createCustomDestinationDefinition(
@@ -165,6 +174,10 @@ class DefinitionsController(
       .ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceDefinitionWriteRule::class,
+  )
   override fun publicDeleteSourceDefinition(
     workspaceId: UUID,
     definitionId: UUID,
@@ -174,18 +187,19 @@ class DefinitionsController(
     if (def.dockerRepository == AirbyteCatalogConstants.AIRBYTE_SOURCE_DECLARATIVE_MANIFEST_IMAGE) {
       throw ConfigNotFoundException(ConfigNotFoundType.STANDARD_SOURCE_DEFINITION, definitionId.toString())
     }
-    ensureUserCanWrite(workspaceId, def.custom)
 
     sourceDefinitionsHandler.deleteSourceDefinition(definitionId)
     def.toPublicApiModel().ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDeclarativeDefinitionWriteRule::class,
+  )
   override fun publicDeleteDeclarativeSourceDefinition(
     workspaceId: UUID,
     definitionId: UUID,
   ) = wrap {
-    ensureUserCanWrite(workspaceId)
-
     val def = sourceDefinitionsHandler.getSourceDefinition(definitionId, false)
     val proj = connectorBuilderService.getConnectorBuilderProjectIdForActorDefinitionId(definitionId)
     if (proj.isEmpty) {
@@ -204,27 +218,33 @@ class DefinitionsController(
     return@wrap response
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDestinationDefinitionWriteRule::class,
+  )
   override fun publicDeleteDestinationDefinition(
     workspaceId: UUID,
     definitionId: UUID,
   ) = wrap {
     val def = destinationDefinitionsHandler.getDestinationDefinition(definitionId, false)
-    ensureUserCanWrite(workspaceId, def.custom)
+
     destinationDefinitionsHandler.deleteDestinationDefinition(definitionId)
     def.toPublicApiModel().ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceDefinitionReadRule::class,
+  )
   override fun publicGetSourceDefinition(
     workspaceId: UUID,
     definitionId: UUID,
   ) = wrap {
-    ensureUserCanRead(workspaceId)
-
     // Use the listSourceDefinitionsForWorkspace function so that version pins, entitlements,
     // and other details are taken into account.
     val defs =
       sourceDefinitionsHandler
-        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
         .sourceDefinitions
 
     val def = defs.firstOrNull { it.sourceDefinitionId == definitionId }
@@ -240,12 +260,14 @@ class DefinitionsController(
     def.toPublicApiModel().ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDeclarativeDefinitionReadRule::class,
+  )
   override fun publicGetDeclarativeSourceDefinition(
     workspaceId: UUID,
     definitionId: UUID,
   ) = wrap {
-    ensureUserCanRead(workspaceId)
-
     val def = sourceDefinitionsHandler.getSourceDefinition(definitionId, false)
     connectorBuilderService
       .getCurrentlyActiveDeclarativeManifestsByActorDefinitionId(definitionId)
@@ -253,17 +275,19 @@ class DefinitionsController(
       .ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDestinationDefinitionReadRule::class,
+  )
   override fun publicGetDestinationDefinition(
     workspaceId: UUID,
     definitionId: UUID,
   ) = wrap {
-    ensureUserCanRead(workspaceId)
-
     // Use the listDestinationDefinitionsForWorkspace function so that version pins, entitlements,
     // and other details are taken into account.
     val defs =
       destinationDefinitionsHandler
-        .listDestinationDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+        .listDestinationDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
         .destinationDefinitions
 
     val def = defs.firstOrNull { it.destinationDefinitionId == definitionId }
@@ -274,26 +298,30 @@ class DefinitionsController(
     def.toPublicApiModel().ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicWorkspaceReadRule::class,
+  )
   override fun publicListSourceDefinitions(workspaceId: UUID) =
     wrap {
-      ensureUserCanRead(workspaceId)
-
       DefinitionsResponse(
         sourceDefinitionsHandler
-          .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+          .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
           .sourceDefinitions
           .filter { it.dockerRepository != AirbyteCatalogConstants.AIRBYTE_SOURCE_DECLARATIVE_MANIFEST_IMAGE }
           .map { it.toPublicApiModel() },
       ).ok()
     }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicWorkspaceReadRule::class,
+  )
   override fun publicListDeclarativeSourceDefinitions(workspaceId: UUID) =
     wrap {
-      ensureUserCanRead(workspaceId)
-
       DeclarativeSourceDefinitionsResponse(
         sourceDefinitionsHandler
-          .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+          .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
           .sourceDefinitions
           .filter { it.dockerRepository == AirbyteCatalogConstants.AIRBYTE_SOURCE_DECLARATIVE_MANIFEST_IMAGE }
           .map {
@@ -308,18 +336,24 @@ class DefinitionsController(
       ).ok()
     }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicWorkspaceReadRule::class,
+  )
   override fun publicListDestinationDefinitions(workspaceId: UUID) =
     wrap {
-      ensureUserCanRead(workspaceId)
-
       DefinitionsResponse(
         destinationDefinitionsHandler
-          .listDestinationDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+          .listDestinationDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
           .destinationDefinitions
           .map { it.toPublicApiModel() },
       ).ok()
     }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceDefinitionWriteRule::class,
+  )
   override fun publicUpdateSourceDefinition(
     workspaceId: UUID,
     definitionId: UUID,
@@ -331,20 +365,22 @@ class DefinitionsController(
       )
     }
 
-    val def = sourceDefinitionsHandler.getSourceDefinition(definitionId, false)
-    ensureUserCanWrite(workspaceId, def.custom)
-
     sourceDefinitionsHandler
       .updateSourceDefinition(
-        SourceDefinitionUpdate()
-          .sourceDefinitionId(definitionId)
-          .name(updateDefinitionRequest.name)
-          .dockerImageTag(updateDefinitionRequest.dockerImageTag)
-          .workspaceId(workspaceId),
+        SourceDefinitionUpdate(
+          sourceDefinitionId = definitionId,
+          name = updateDefinitionRequest.name,
+          dockerImageTag = updateDefinitionRequest.dockerImageTag,
+          workspaceId = workspaceId,
+        ),
       ).toPublicApiModel()
       .ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDeclarativeDefinitionWriteRule::class,
+  )
   override fun publicUpdateDeclarativeSourceDefinition(
     workspaceId: UUID,
     definitionId: UUID,
@@ -355,8 +391,6 @@ class DefinitionsController(
       throw ConfigNotFoundException(ConfigNotFoundType.STANDARD_SOURCE_DEFINITION, definitionId.toString())
     }
     val projId = proj.get()
-
-    ensureUserCanWrite(workspaceId)
 
     val maxVersion =
       connectorBuilderService
@@ -373,29 +407,29 @@ class DefinitionsController(
     spec.replace("connectionSpecification", spec.get("connection_specification"))
 
     declarativeSourceDefinitionsHandler.createDeclarativeSourceDefinitionManifest(
-      DeclarativeSourceDefinitionCreateManifestRequestBody()
-        .sourceDefinitionId(definitionId)
-        .workspaceId(workspaceId)
-        .setAsActiveManifest(true)
-        .declarativeManifest(
-          DeclarativeSourceManifest()
-            .manifest(manifest)
-            .spec(spec)
-            .description("")
-            .version(nextVersion),
-        ),
+      DeclarativeSourceDefinitionCreateManifestRequestBody(
+        sourceDefinitionId = definitionId,
+        workspaceId = workspaceId,
+        setAsActiveManifest = true,
+        declarativeManifest = DeclarativeSourceManifest(manifest = manifest, spec = spec, description = "", version = nextVersion),
+      ),
     )
 
     connectorBuilderProjectsHandler
       .getConnectorBuilderProjectWithManifest(
-        ConnectorBuilderProjectIdWithWorkspaceId()
-          .workspaceId(workspaceId)
-          .builderProjectId(projId)
-          .version(nextVersion),
+        ConnectorBuilderProjectIdWithWorkspaceId(
+          workspaceId = workspaceId,
+          builderProjectId = projId,
+          version = nextVersion,
+        ),
       ).toPublicApi()
       .ok()
   }
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicDestinationDefinitionWriteRule::class,
+  )
   override fun publicUpdateDestinationDefinition(
     workspaceId: UUID,
     definitionId: UUID,
@@ -406,16 +440,15 @@ class DefinitionsController(
         ProblemMessageData().message("Non-declarative definitions cannot be created or updated in Airbyte Cloud."),
       )
     }
-    val def = destinationDefinitionsHandler.getDestinationDefinition(definitionId, false)
-    ensureUserCanWrite(workspaceId, def.custom)
 
     destinationDefinitionsHandler
       .updateDestinationDefinition(
-        DestinationDefinitionUpdate()
-          .destinationDefinitionId(definitionId)
-          .name(updateDefinitionRequest.name)
-          .dockerImageTag(updateDefinitionRequest.dockerImageTag)
-          .workspaceId(workspaceId),
+        DestinationDefinitionUpdate(
+          destinationDefinitionId = definitionId,
+          name = updateDefinitionRequest.name,
+          dockerImageTag = updateDefinitionRequest.dockerImageTag,
+          workspaceId = workspaceId,
+        ),
       ).toPublicApiModel()
       .ok()
   }
@@ -442,31 +475,6 @@ class DefinitionsController(
     trackingHelper.trackSuccess(template, method, userId)
     return res
   }
-
-  private fun ensureUserCanRead(workspaceId: UUID) {
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.WORKSPACE_ID, workspaceId)
-      .requireRole(AuthRoleConstants.WORKSPACE_READER)
-  }
-
-  private fun ensureUserCanWrite(
-    workspaceId: UUID,
-    isCustom: Boolean = true,
-  ) {
-    if (!isCustom) {
-      throw BadRequestProblem(
-        ProblemMessageData().message("Public definitions cannot be modified."),
-      )
-    }
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.WORKSPACE_ID, workspaceId)
-      .requireRole(AuthRoleConstants.WORKSPACE_EDITOR)
-  }
 }
 
 private val logger = KotlinLogging.logger {}
@@ -479,7 +487,7 @@ private fun SourceDefinitionRead.toPublicApiModel(): DefinitionResponse =
     name = this.name,
     dockerRepository = this.dockerRepository,
     dockerImageTag = this.dockerImageTag,
-    documentationUrl = this.documentationUrl.toString(),
+    documentationUrl = this.documentationUrl?.toString(),
   )
 
 private fun DestinationDefinitionRead.toPublicApiModel(): DefinitionResponse =
@@ -492,33 +500,36 @@ private fun DestinationDefinitionRead.toPublicApiModel(): DefinitionResponse =
   )
 
 private fun CreateDefinitionRequest.toCustomSourceDefinitionCreate(workspaceId: UUID) =
-  CustomSourceDefinitionCreate()
-    .workspaceId(workspaceId)
-    .sourceDefinition(
-      SourceDefinitionCreate()
-        .name(this.name)
-        .dockerImageTag(this.dockerImageTag)
-        .dockerRepository(this.dockerRepository)
-        .documentationUrl(this.documentationUrl ?: URI.create("")),
-    )
+  CustomSourceDefinitionCreate(
+    workspaceId = workspaceId,
+    sourceDefinition =
+      SourceDefinitionCreate(
+        name = this.name,
+        dockerImageTag = this.dockerImageTag,
+        dockerRepository = this.dockerRepository,
+        documentationUrl = this.documentationUrl ?: URI.create(""),
+      ),
+  )
 
 private fun CreateDefinitionRequest.toCustomDestinationDefinitionCreate(workspaceId: UUID) =
-  CustomDestinationDefinitionCreate()
-    .workspaceId(workspaceId)
-    .destinationDefinition(
-      DestinationDefinitionCreate()
-        .name(this.name)
-        .dockerImageTag(this.dockerImageTag)
-        .dockerRepository(this.dockerRepository)
-        .documentationUrl(this.documentationUrl ?: URI.create("")),
-    )
+  CustomDestinationDefinitionCreate(
+    workspaceId = workspaceId,
+    destinationDefinition =
+      DestinationDefinitionCreate(
+        name = this.name,
+        dockerImageTag = this.dockerImageTag,
+        dockerRepository = this.dockerRepository,
+        documentationUrl = this.documentationUrl ?: URI.create(""),
+      ),
+  )
 
 private fun ConnectorBuilderProjectRead.toPublicApi() =
   DeclarativeSourceDefinitionResponse(
     id = builderProject.sourceDefinitionId.toString(),
     name = builderProject.name,
-    manifest = declarativeManifest.manifest,
-    version = builderProject.activeDeclarativeManifestVersion,
+    // the public API model requires these; a missing value fails here as it did before
+    manifest = declarativeManifest!!.manifest!!,
+    version = builderProject.activeDeclarativeManifestVersion!!,
   )
 
 private fun DeclarativeManifest.toPublicApi(name: String) =

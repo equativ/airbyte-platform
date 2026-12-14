@@ -1,18 +1,26 @@
 import { ColumnSort, createColumnHelper } from "@tanstack/react-table";
 import React, { useContext, useMemo } from "react";
-import { FormattedMessage } from "react-intl";
+import { FormattedMessage, useIntl } from "react-intl";
 
-import { AllConnectionsStatusCell } from "components/EntityTable/components/AllConnectionsStatusCell";
-import { ConnectorName } from "components/EntityTable/components/ConnectorName";
-import { EntityNameCell } from "components/EntityTable/components/EntityNameCell";
-import { LastSyncCell } from "components/EntityTable/components/LastSyncCell";
-import { NumberOfConnectionsCell } from "components/EntityTable/components/NumberOfConnectionsCell";
+import { Badge } from "components/ui/Badge";
 import { Icon } from "components/ui/Icon";
 import { Link } from "components/ui/Link";
 import { ScrollParentContext } from "components/ui/ScrollParent";
 import { Table } from "components/ui/Table";
+import { Text } from "components/ui/Text";
 import { Tooltip } from "components/ui/Tooltip";
 
+import { AllConnectionsStatusCell } from "area/connection/components/EntityTable/components/AllConnectionsStatusCell";
+import { ConnectorName } from "area/connection/components/EntityTable/components/ConnectorName";
+import { EntityNameCell } from "area/connection/components/EntityTable/components/EntityNameCell";
+import { LastSyncCell } from "area/connection/components/EntityTable/components/LastSyncCell";
+import { NumberOfConnectionsCell } from "area/connection/components/EntityTable/components/NumberOfConnectionsCell";
+import { useShowActorContextLayerToggles } from "cloud/components/AgentsOptIn/ActorContextLayerToggles";
+import {
+  useAgentsSupportedDestinationDefinitionIds,
+  useAgentsSupportedSourceDefinitionIds,
+  useFusionActorEnablement,
+} from "core/api";
 import {
   ActorDefinitionVersionBreakingChanges,
   ActorListSortKey,
@@ -42,11 +50,14 @@ function isSourceReadList(list: SourceReadList | DestinationReadList): list is S
 interface ActorTableDataItem {
   actorType: "source" | "destination";
   id: string;
+  workspaceId: string;
   actorName: string;
   actorDefinitionName: string;
+  actorDefinitionId: string;
   enabled: boolean;
   connectorIcon?: string;
   isActive: boolean;
+  isDraft: boolean;
   breakingChanges?: ActorDefinitionVersionBreakingChanges;
   isVersionOverrideApplied: boolean;
   supportState?: SupportState;
@@ -79,11 +90,14 @@ export function createActorTableData(actorReadList: SourceReadList | Destination
     return actorReadList.sources.map((source) => ({
       actorType: "source",
       id: source.sourceId,
+      workspaceId: source.workspaceId,
       actorName: source.name,
       actorDefinitionName: source.sourceName,
+      actorDefinitionId: source.sourceDefinitionId,
       enabled: true,
       connectorIcon: source.icon,
       isActive: source.status === ActorStatus.active,
+      isDraft: source.isDraft ?? false,
       breakingChanges: source.breakingChanges,
       isVersionOverrideApplied: source.isVersionOverrideApplied ?? false,
       supportState: source.supportState,
@@ -95,11 +109,14 @@ export function createActorTableData(actorReadList: SourceReadList | Destination
   return actorReadList.destinations.map((destination) => ({
     actorType: "destination",
     id: destination.destinationId,
+    workspaceId: destination.workspaceId,
     actorName: destination.name,
     actorDefinitionName: destination.destinationName,
+    actorDefinitionId: destination.destinationDefinitionId,
     enabled: true,
     connectorIcon: destination.icon,
     isActive: destination.status === ActorStatus.active,
+    isDraft: destination.isDraft ?? false,
     breakingChanges: destination.breakingChanges,
     isVersionOverrideApplied: destination.isVersionOverrideApplied ?? false,
     supportState: destination.supportState,
@@ -111,6 +128,46 @@ export function createActorTableData(actorReadList: SourceReadList | Destination
 
 const columnHelper = createColumnHelper<ActorTableDataItem>();
 
+const ActorFeatureStatus: React.FC<{
+  actor: ActorTableDataItem;
+  supported: boolean;
+}> = ({ actor, supported }) => {
+  const { formatMessage } = useIntl();
+  const { data, isLoading, isError } = useFusionActorEnablement(
+    { actorId: actor.id, actorKind: actor.actorType, workspaceId: actor.workspaceId },
+    supported
+  );
+  const label = formatMessage({ id: "tables.agentAccess" });
+  const state = !supported
+    ? "notApplicable"
+    : isLoading
+    ? "loading"
+    : isError
+    ? "unavailable"
+    : data?.enable_agent_access
+    ? "configured"
+    : "notConfigured";
+  const title = formatMessage({ id: `tables.featureStatus.${state}` }, { feature: label });
+
+  return (
+    <span className={styles.featureStatus} role="img" aria-label={title} title={title}>
+      {state === "configured" ? (
+        <Icon type="statusSuccess" color="success" size="sm" />
+      ) : state === "notConfigured" ? (
+        <Icon type="statusError" color="disabled" size="sm" />
+      ) : state === "loading" ? (
+        <Icon type="loading" color="disabled" size="sm" />
+      ) : state === "unavailable" ? (
+        <Icon type="statusWarning" color="disabled" size="sm" />
+      ) : (
+        <Text as="span" size="sm" color="grey">
+          –
+        </Text>
+      )}
+    </span>
+  );
+};
+
 export const ActorTable: React.FC<ActorTableProps> = ({
   actorReadList,
   hasNextPage,
@@ -119,6 +176,9 @@ export const ActorTable: React.FC<ActorTableProps> = ({
   setSortKey,
 }) => {
   const connectorBreakingChangeDeadlinesEnabled = useFeature(FeatureItem.ConnectorBreakingChangeDeadlines);
+  const showActorContextLayerToggles = useShowActorContextLayerToggles();
+  const supportedSourceDefinitionIds = useAgentsSupportedSourceDefinitionIds();
+  const supportedDestinationDefinitionIds = useAgentsSupportedDestinationDefinitionIds();
 
   const tableData = useMemo(() => createActorTableData(actorReadList), [actorReadList]);
 
@@ -183,7 +243,7 @@ export const ActorTable: React.FC<ActorTableProps> = ({
         sortUndefined: 1,
       }),
       columnHelper.accessor("connectionJobStatuses", {
-        header: () => <FormattedMessage id="sources.status" />,
+        header: () => <FormattedMessage id="tables.syncStatus" />,
         id: "status",
         meta: {
           noPadding: true,
@@ -191,11 +251,38 @@ export const ActorTable: React.FC<ActorTableProps> = ({
         },
         cell: (props) => (
           <Link to={props.row.original.id} variant="primary" className={styles.cellContent}>
-            <AllConnectionsStatusCell statuses={props.cell.getValue()} />
+            {props.row.original.isDraft ? (
+              <Badge variant="grey">
+                <FormattedMessage id="tables.draft" />
+              </Badge>
+            ) : (
+              <AllConnectionsStatusCell statuses={props.cell.getValue()} />
+            )}
           </Link>
         ),
         enableSorting: false,
       }),
+      ...(showActorContextLayerToggles
+        ? [
+            columnHelper.display({
+              header: () => <FormattedMessage id="tables.agentAccess" />,
+              id: "agentAccess",
+              meta: {
+                noPadding: false,
+              },
+              cell: (props) => (
+                <ActorFeatureStatus
+                  actor={props.row.original}
+                  supported={(props.row.original.actorType === "source"
+                    ? supportedSourceDefinitionIds
+                    : supportedDestinationDefinitionIds
+                  ).has(props.row.original.actorDefinitionId)}
+                />
+              ),
+              enableSorting: false,
+            }),
+          ]
+        : []),
       columnHelper.accessor("breakingChanges", {
         header: () => null,
         id: "breakingChanges",
@@ -238,7 +325,12 @@ export const ActorTable: React.FC<ActorTableProps> = ({
         enableSorting: false,
       }),
     ],
-    [connectorBreakingChangeDeadlinesEnabled]
+    [
+      connectorBreakingChangeDeadlinesEnabled,
+      showActorContextLayerToggles,
+      supportedSourceDefinitionIds,
+      supportedDestinationDefinitionIds,
+    ]
   );
 
   const customScrollParent = useContext(ScrollParentContext);

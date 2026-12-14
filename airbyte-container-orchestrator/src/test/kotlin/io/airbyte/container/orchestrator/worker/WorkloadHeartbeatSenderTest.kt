@@ -1,13 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
 
 import io.airbyte.api.client.ApiException
+import io.airbyte.container.orchestrator.worker.context.ReplicationInputFeatureFlagReader
+import io.airbyte.container.orchestrator.worker.io.AirbyteDestination
 import io.airbyte.container.orchestrator.worker.io.AirbyteSource
 import io.airbyte.container.orchestrator.worker.io.DestinationTimeoutMonitor
 import io.airbyte.container.orchestrator.worker.io.HeartbeatMonitor
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
+import io.airbyte.workers.exception.WorkerException
 import io.airbyte.workload.api.client.WorkloadApiClient
 import io.micronaut.http.HttpStatus
 import io.mockk.clearAllMocks
@@ -16,9 +20,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -30,13 +34,15 @@ import java.util.Optional
 import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class WorkloadHeartbeatSenderTest {
+internal class WorkloadHeartbeatSenderTest {
   private lateinit var mockWorkloadApiClient: WorkloadApiClient
   private lateinit var mockReplicationWorkerState: ReplicationWorkerState
   private lateinit var mockDestinationTimeoutMonitor: DestinationTimeoutMonitor
   private lateinit var mockSourceTimeoutMonitor: HeartbeatMonitor
+  private lateinit var mockReplicationInputFeatureFlagReader: ReplicationInputFeatureFlagReader
   private lateinit var hardExitCallable: () -> Unit
   private lateinit var source: AirbyteSource
+  private lateinit var destination: AirbyteDestination
 
   private val testWorkloadId = "test-workload"
   private val testJobId = 0L
@@ -50,11 +56,14 @@ class WorkloadHeartbeatSenderTest {
     mockReplicationWorkerState = mockk(relaxed = true)
     mockDestinationTimeoutMonitor = mockk(relaxed = true)
     mockSourceTimeoutMonitor = mockk(relaxed = true)
+    mockReplicationInputFeatureFlagReader = mockk(relaxed = true)
     hardExitCallable = mockk(relaxed = true)
     source = mockk(relaxed = true)
+    destination = mockk(relaxed = true)
 
     every { mockDestinationTimeoutMonitor.hasTimedOut() } returns false
     every { mockSourceTimeoutMonitor.hasTimedOut() } returns false
+    every { mockReplicationInputFeatureFlagReader.read<Boolean>(any()) } returns false
   }
 
   @AfterEach
@@ -65,29 +74,35 @@ class WorkloadHeartbeatSenderTest {
   /**
    * Demonstrates a normal single iteration: no timeouts, no errors, no abort.
    * We force the loop to break by letting the second iteration trigger a "workload in terminal state" (HTTP 410).
-   * This ensures we only see one successful heartbeat call first.
+   * This ensures we only see one successful workloadRunning call and one successful heartbeat call first.
    */
   @Test
   fun `test normal flow - single successful heartbeat then GONE`() =
     runTest {
-      // On the first call, workloadHeartbeat returns successfully
-      every { mockWorkloadApiClient.workloadHeartbeat(any()) } returns Unit
-      // On the second call, it throws a ClientException with 410 => we markCancelled() and break
-      every { mockWorkloadApiClient.workloadHeartbeat(any()) } throws ApiException(HttpStatus.GONE.code, "http://localhost.test", "")
+      // First call transitions to running, subsequent calls are heartbeats
+      every { mockWorkloadApiClient.workloadRunning(any()) } returns Unit
+      every { mockWorkloadApiClient.workloadHeartbeat(any()) } returns Unit andThen
+        { throw ApiException(HttpStatus.GONE.code, "http://localhost.test", "") }
 
       val sender = getSender()
 
       // Launch the heartbeat in a child job so we can let it run, then see how it breaks on 2nd iteration
       val job = backgroundScope.launch { sender.sendHeartbeat() }
 
-      // Advance enough time for the first heartbeat call, then the second iteration that triggers GONE
-      advanceTimeBy(100) // ms
+      // Iteration 0 (0ms): workloadRunning() succeeds
+      // Iteration 1 (10ms): workloadHeartbeat() succeeds
+      // Iteration 2 (20ms): workloadHeartbeat() throws GONE → exit
+      advanceTimeBy(30) // ms - enough for 3 iterations
 
-      // The job should complete because we get a GONE on second iteration
+      // The job should complete because we get a GONE on second heartbeat
       assertTrue(job.isCompleted)
 
-      // First call => success
+      // First call => workloadRunning
       verify(exactly = 1) {
+        mockWorkloadApiClient.workloadRunning(match { it.workloadId == testWorkloadId })
+      }
+      // Heartbeat called once successfully, second call throws GONE
+      verify(exactly = 2) {
         mockWorkloadApiClient.workloadHeartbeat(match { it.workloadId == testWorkloadId })
       }
       // Then we see a ClientException(410) => exit
@@ -103,12 +118,14 @@ class WorkloadHeartbeatSenderTest {
   @Test
   fun `fail the Workload if destinationTimeoutMonitor hasTimedOut`() =
     runTest {
-      // We want the first iteration to see "hasTimedOut = true" => skip heartbeat, but not break out yet
-      every { mockDestinationTimeoutMonitor.hasTimedOut() } returnsMany listOf(false, true)
-      every { mockDestinationTimeoutMonitor.timeSinceLastAction } returnsMany listOf(AtomicLong(0), AtomicLong(0))
+      // Running transition happens (hasTimedOut not checked during transition)
+      // First iteration of main loop: timeout detected (hasTimedOut=true) → fail and break
+      every { mockDestinationTimeoutMonitor.hasTimedOut() } returns true
+      every { mockDestinationTimeoutMonitor.timeSinceLastAction } returns AtomicLong(0)
 
       // We'll ensure that only a small time elapses so that we do NOT exceed the heartbeatTimeout
       // In this scenario, heartbeat as usual
+      every { mockWorkloadApiClient.workloadRunning(any()) } returns Unit
       every { mockWorkloadApiClient.workloadHeartbeat(any()) } returns Unit
 
       val sender = getSender(heartbeatTimeoutDuration = Duration.ofMinutes(1))
@@ -118,19 +135,48 @@ class WorkloadHeartbeatSenderTest {
           sender.sendHeartbeat()
         }
 
-      // Let the test time move enough for 2 iterations
-      advanceTimeBy(200)
+      // Let the test time move enough for running transition + first loop iteration that detects timeout
+      advanceTimeBy(20)
 
       // The job completes due to the destination heartbeat timeout
       assertTrue(job.isCompleted)
 
-      // There should be one successful heartbeat before the destination timeout kicked in
+      // There should be one running call and no heartbeat before the destination timeout kicked in
       verify(exactly = 1) {
+        mockWorkloadApiClient.workloadRunning(any())
+      }
+      verify(exactly = 0) {
         mockWorkloadApiClient.workloadHeartbeat(any())
       }
 
       // We should have failed the workload because of the destination timeout failure
       verify(exactly = 1) { mockReplicationWorkerState.markFailed() }
+
+      // Verify destination.cancel() was called to unblock any stuck reader threads
+      verify(exactly = 1) { destination.cancel() }
+    }
+
+  @Test
+  fun `destination timeout exits heartbeat loop even if destination cancel throws`() =
+    runTest {
+      every { mockDestinationTimeoutMonitor.hasTimedOut() } returns true
+      every { mockDestinationTimeoutMonitor.timeSinceLastAction } returns AtomicLong(0)
+      every { mockWorkloadApiClient.workloadRunning(any()) } returns Unit
+      every { destination.cancel() } throws WorkerException("Destination has not terminated.")
+
+      val sender = getSender(heartbeatTimeoutDuration = Duration.ofMinutes(1))
+
+      val job =
+        backgroundScope.launch {
+          sender.sendHeartbeat()
+        }
+
+      advanceTimeBy(20)
+
+      assertTrue(job.isCompleted)
+      verify(exactly = 1) { mockReplicationWorkerState.markFailed() }
+      verify(exactly = 1) { destination.cancel() }
+      verify(exactly = 0) { hardExitCallable() }
     }
 
   /**
@@ -139,16 +185,14 @@ class WorkloadHeartbeatSenderTest {
   @Test
   fun `fail the Workload if sourceTimeoutMonitor hasTimedOut`() =
     runTest {
-      // We want the first iteration to see "hasTimedOut = true" => skip heartbeat, but not break out yet
-      every { mockSourceTimeoutMonitor.hasTimedOut() } returnsMany listOf(false, true)
-      every { mockSourceTimeoutMonitor.timeSinceLastBeat } returnsMany
-        listOf(
-          Optional.of(Duration.ZERO),
-          Optional.of(Duration.ZERO),
-        )
+      // Running transition happens (hasTimedOut not checked during transition)
+      // First iteration of main loop: timeout detected (hasTimedOut=true) → fail and break
+      every { mockSourceTimeoutMonitor.hasTimedOut() } returns true
+      every { mockSourceTimeoutMonitor.timeSinceLastBeat } returns Optional.of(Duration.ZERO)
 
       // We'll ensure that only a small time elapses so that we do NOT exceed the heartbeatTimeout
       // In this scenario, heartbeat as usual
+      every { mockWorkloadApiClient.workloadRunning(any()) } returns Unit
       every { mockWorkloadApiClient.workloadHeartbeat(any()) } returns Unit
 
       val sender = getSender(heartbeatTimeoutDuration = Duration.ofMinutes(1))
@@ -158,14 +202,17 @@ class WorkloadHeartbeatSenderTest {
           sender.sendHeartbeat()
         }
 
-      // Let the test time move enough for 2 iterations
-      advanceTimeBy(200)
+      // Let the test time move enough for running transition + first loop iteration that detects timeout
+      advanceTimeBy(20)
 
-      // The job completes due to the destination heartbeat timeout
+      // The job completes due to the source heartbeat timeout
       assertTrue(job.isCompleted)
 
-      // There should be one successful heartbeat before the source timeout kicked in
+      // There should be one running call and no heartbeat before the source timeout kicked in
       verify(exactly = 1) {
+        mockWorkloadApiClient.workloadRunning(any())
+      }
+      verify(exactly = 0) {
         mockWorkloadApiClient.workloadHeartbeat(any())
       }
 
@@ -176,17 +223,15 @@ class WorkloadHeartbeatSenderTest {
   @Test
   fun `do not fail the Workload if sourceTimeoutMonitor hasTimedOut, but the source finished first`() =
     runTest {
-      // We want the first iteration to see "hasTimedOut = true" => skip heartbeat, but not break out yet
-      every { mockSourceTimeoutMonitor.hasTimedOut() } returnsMany listOf(false, true)
-      every { mockSourceTimeoutMonitor.timeSinceLastBeat } returnsMany
-        listOf(
-          Optional.of(Duration.ZERO),
-          Optional.of(Duration.ZERO),
-        )
+      // Running transition happens
+      // First iteration of main loop: source timeout detected but source.isFinished=true → continue running, send heartbeat
+      every { mockSourceTimeoutMonitor.hasTimedOut() } returns true
+      every { mockSourceTimeoutMonitor.timeSinceLastBeat } returns Optional.of(Duration.ZERO)
       every { source.isFinished } returns true
 
       // We'll ensure that only a small time elapses so that we do NOT exceed the heartbeatTimeout
       // In this scenario, heartbeat as usual
+      every { mockWorkloadApiClient.workloadRunning(any()) } returns Unit
       every { mockWorkloadApiClient.workloadHeartbeat(any()) } returns Unit
 
       val sender = getSender(heartbeatTimeoutDuration = Duration.ofMinutes(1))
@@ -196,46 +241,49 @@ class WorkloadHeartbeatSenderTest {
           sender.sendHeartbeat()
         }
 
-      // Let the test time move enough for 2 iterations
-      advanceTimeBy(200)
+      // Let the test time move enough for running transition + first loop iteration that sends heartbeat
+      advanceTimeBy(20)
 
-      // The job is allowed to continue to run
+      // The job is allowed to continue to run because source finished
       assertFalse(job.isCompleted)
 
-      // We should have failed the workload because of the source timeout failure
+      // We should NOT have failed the workload because source finished
       verify(exactly = 0) { mockReplicationWorkerState.markFailed() }
     }
 
   /**
    * If the server returns some other error (not GONE), we log and retry unless we exceed the total heartbeat timeout.
-   * We'll force the second iteration to exceed the heartbeat timeout. That triggers markFailed, abort, trackFailure.
+   * We'll force the iteration to exceed the heartbeat timeout. That triggers exit.
    */
   @Test
   fun `test general exception triggers retry, but eventually we exceed heartbeatTimeout and fail`() =
     runTest {
-      // Let the first iteration throw a generic error from the client.
-      every { mockWorkloadApiClient.workloadHeartbeat(any()) } throws
+      // Let the workloadRunning call throw a generic error from the client repeatedly
+      every { mockWorkloadApiClient.workloadRunning(any()) } throws
         ApiException(HttpStatus.INTERNAL_SERVER_ERROR.code, "http://localhost.test", "")
 
-      // We want the code to skip a heartbeat, log "retrying", but not break out on the first iteration
-      // Then for the second iteration, we want the time since lastSuccessfulHeartbeat to exceed heartbeatTimeout
-      // That triggers checkIfExpiredAndMarkSyncStateAsFailed => break out
-      // To do that, we can let the test time advance artificially by more than shortHeartbeatTimeout
-      // so that the second iteration sees "lastSuccessfulHeartbeat" too old.
+      // We want the code to retry, log "retrying", but not break out on the first iteration
+      // Then after enough time, we want the time since lastSuccessfulHeartbeat to exceed heartbeatTimeout
+      // That triggers exit
 
       val sender = getSender()
 
       val job =
         backgroundScope.launch {
-          sender.sendHeartbeat() // infinite while loop
+          sender.sendHeartbeat() // infinite while loop trying to transition to running
         }
 
-      // The first iteration tries to do heartbeat immediately, it fails with "Transient server error", logs it, won't break
-      // We now move time forward beyond shortHeartbeatTimeout to ensure the next iteration sees a time gap > heartbeatTimeout
-      delay(1000) // well beyond 50ms
+      // The first transition attempt fails and schedules a retry after shortHeartbeatInterval.
+      runCurrent()
 
-      // The second iteration sees that lastSuccessfulHeartbeat is from the moment we started the loop => more than 50ms
-      // => it triggers checkIfExpiredAndMarkSyncStateAsFailed => markFailed, abort, trackFailure => break the loop
+      // WorkloadHeartbeatSender measures this timeout with Instant.now(), not coroutine virtual time.
+      Thread.sleep(shortHeartbeatTimeout.toMillis() + 10)
+
+      // Let the retry run after real wall-clock time has exceeded shortHeartbeatTimeout.
+      advanceTimeBy(shortHeartbeatInterval.toMillis())
+      runCurrent()
+
+      // The retry sees that lastSuccessfulHeartbeat is from the moment we started the loop => more than 50ms => it triggers exit.
       assertTrue(job.isCompleted)
 
       // We confirm we hardExit
@@ -248,12 +296,12 @@ class WorkloadHeartbeatSenderTest {
       replicationWorkerState = mockReplicationWorkerState,
       destinationTimeoutMonitor = mockDestinationTimeoutMonitor,
       sourceTimeoutMonitor = mockSourceTimeoutMonitor,
+      source = source,
+      destination = destination,
       heartbeatInterval = shortHeartbeatInterval,
       heartbeatTimeoutDuration = heartbeatTimeoutDuration, // e.g. 50ms
-      workloadId = testWorkloadId,
-      jobId = testJobId,
-      attempt = testAttempt,
       hardExitCallable = hardExitCallable,
-      source = source,
+      airbyteContextConfig = AirbyteContextConfig(attemptId = testAttempt, jobId = testJobId, workloadId = testWorkloadId),
+      replicationInputFeatureFlagReader = mockReplicationInputFeatureFlagReader,
     )
 }

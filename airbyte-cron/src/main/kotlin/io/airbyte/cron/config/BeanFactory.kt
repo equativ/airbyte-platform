@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.cron.config
@@ -7,24 +7,21 @@ package io.airbyte.cron.config
 import io.airbyte.commons.constants.WorkerConstants.KubeConstants
 import io.airbyte.commons.micronaut.EnvConstants
 import io.airbyte.config.persistence.StreamResetPersistence
-import io.airbyte.data.services.ConnectionService
-import io.airbyte.data.services.DestinationService
-import io.airbyte.data.services.OperationService
-import io.airbyte.data.services.SourceService
-import io.airbyte.data.services.WorkspaceService
+import io.airbyte.config.persistence.UserPersistence
+import io.airbyte.config.persistence.WorkspacePersistence
 import io.airbyte.data.services.shared.DataSourceUnwrapper
 import io.airbyte.db.Database
 import io.airbyte.db.check.DatabaseMigrationCheck
 import io.airbyte.db.factory.DatabaseCheckFactory
+import io.airbyte.micronaut.runtime.AirbyteFlywayConfig
+import io.airbyte.persistence.job.DbPrune
 import io.airbyte.persistence.job.DefaultJobPersistence
 import io.airbyte.persistence.job.DefaultMetadataPersistence
 import io.airbyte.persistence.job.JobPersistence
 import io.airbyte.persistence.job.MetadataPersistence
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.annotation.Factory
 import io.micronaut.context.annotation.Requires
-import io.micronaut.context.annotation.Value
 import io.micronaut.flyway.FlywayConfigurationProperties
 import jakarta.inject.Named
 import jakarta.inject.Singleton
@@ -56,16 +53,6 @@ class BeanFactory {
   }
 
   @Singleton
-  fun workspaceHelper(
-    jobPersistence: JobPersistence,
-    connectionService: ConnectionService,
-    sourceService: SourceService,
-    destinationService: DestinationService,
-    operationService: OperationService,
-    workspaceService: WorkspaceService,
-  ): WorkspaceHelper = WorkspaceHelper(jobPersistence, connectionService, sourceService, destinationService, operationService, workspaceService)
-
-  @Singleton
   fun timeProvider(): Function1<ZoneId, OffsetDateTime> = { zone: ZoneId -> OffsetDateTime.now(zone) }
 
   @Singleton
@@ -94,11 +81,11 @@ class BeanFactory {
   fun configFlyway(
     @Named("config") configFlywayConfigurationProperties: FlywayConfigurationProperties,
     @Named("config") configDataSource: DataSource,
-    @Value("\${airbyte.flyway.configs.minimum-migration-version}") baselineVersion: String,
+    airbyteFlywayConfig: AirbyteFlywayConfig,
   ): Flyway =
     configFlywayConfigurationProperties.fluentConfiguration
       .dataSource(DataSourceUnwrapper.unwrapDataSource(configDataSource))
-      .baselineVersion(baselineVersion)
+      .baselineVersion(airbyteFlywayConfig.config.minimumMigrationVersion)
       .baselineDescription(BASELINE_DESCRIPTION)
       .baselineOnMigrate(BASELINE_ON_MIGRATION)
       .installedBy(INSTALLED_BY)
@@ -119,19 +106,18 @@ class BeanFactory {
   fun configsDatabaseMigrationCheck(
     @Named("config") dslContext: DSLContext,
     @Named("configFlyway") configsFlyway: Flyway,
-    @Value("\${airbyte.flyway.configs.minimum-migration-version}") configsDatabaseMinimumFlywayMigrationVersion: String,
-    @Value("\${airbyte.flyway.configs.initialization-timeout-ms}") configsDatabaseInitializationTimeoutMs: Long,
+    airbyteFlywayConfig: AirbyteFlywayConfig,
   ): DatabaseMigrationCheck {
     log.info {
-      "Configs database configuration: $configsDatabaseMinimumFlywayMigrationVersion $configsDatabaseInitializationTimeoutMs"
+      "Configs database configuration: ${airbyteFlywayConfig.config.minimumMigrationVersion} ${airbyteFlywayConfig.config.initializationTimeoutMs}"
     }
 
     return DatabaseCheckFactory
       .createConfigsDatabaseMigrationCheck(
         DataSourceUnwrapper.unwrapContext(dslContext),
         configsFlyway,
-        configsDatabaseMinimumFlywayMigrationVersion,
-        configsDatabaseInitializationTimeoutMs,
+        airbyteFlywayConfig.config.minimumMigrationVersion,
+        airbyteFlywayConfig.config.initializationTimeoutMs,
       )
   }
 
@@ -152,4 +138,21 @@ class BeanFactory {
   fun metadataPersistence(
     @Named("jobsDatabase") jobDatabase: Database,
   ): MetadataPersistence = DefaultMetadataPersistence(jobDatabase)
+
+  @Singleton
+  fun workspacePersistence(
+    @Named("configDatabase") configDatabase: Database,
+  ): WorkspacePersistence = WorkspacePersistence(configDatabase)
+
+  @Singleton
+  fun userPersistence(
+    @Named("configDatabase") configDatabase: Database,
+  ): UserPersistence = UserPersistence(configDatabase)
+
+  @Singleton
+  @Named("dbPrune")
+  @Requires(env = [EnvConstants.CONTROL_PLANE])
+  fun dbPrune(
+    @Named("jobsDatabase") jobDatabase: Database,
+  ): DbPrune = DbPrune(jobDatabase)
 }

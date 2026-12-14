@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package pipeline
 
 import fixtures.RecordFixtures.launcherInput
+import io.airbyte.metrics.MetricClient
 import io.airbyte.workload.launcher.pipeline.LaunchPipeline
 import io.airbyte.workload.launcher.pipeline.PipelineIngressAdapter
 import io.airbyte.workload.launcher.pipeline.handlers.FailureHandler
@@ -35,6 +36,9 @@ class LaunchPipelineTest {
   @MockK(relaxed = true)
   private lateinit var ingressAdapter: PipelineIngressAdapter
 
+  @MockK(relaxed = true)
+  private lateinit var metricClient: MetricClient
+
   private lateinit var pipeline: LaunchPipeline
 
   @BeforeEach
@@ -49,10 +53,11 @@ class LaunchPipelineTest {
         check = MockStage(StageName.CHECK_STATUS),
         mutex = MockStage(StageName.MUTEX),
         architecture = MockStage(StageName.ARCHITECTURE),
-        launch = MockStage(StageName.LAUNCH),
+        dispatch = MockStage(StageName.DISPATCH),
         successHandler = successHandler,
         failureHandler = failureHandler,
         ingressAdapter = ingressAdapter,
+        metricClient = metricClient,
       )
   }
 
@@ -107,10 +112,11 @@ class LaunchPipelineTest {
         check = MockStage(StageName.CHECK_STATUS) { if (it.msg == workload2) throw exception else it },
         mutex = MockStage(StageName.MUTEX),
         architecture = MockStage(StageName.ARCHITECTURE),
-        launch = MockStage(StageName.LAUNCH),
+        dispatch = MockStage(StageName.DISPATCH),
         successHandler = successHandler,
         failureHandler = failureHandler,
         ingressAdapter = ingressAdapter,
+        metricClient = metricClient,
       )
 
     val appliedPipe = pipeline.apply(inputFlux)

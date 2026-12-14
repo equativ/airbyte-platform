@@ -1,12 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.helpers
 
 import io.airbyte.commons.AUTO_DATAPLANE_GROUP
 import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
-import io.airbyte.commons.US_DATAPLANE_GROUP
 import io.airbyte.config.Configs.AirbyteEdition
 import io.airbyte.config.DataplaneGroup
 import io.airbyte.data.services.DataplaneGroupService
@@ -27,7 +26,7 @@ class DataResidencyHelper(
     return when (airbyteEdition) {
       AirbyteEdition.CLOUD -> {
         if (dataResidency.equals(AUTO_DATAPLANE_GROUP, ignoreCase = true)) {
-          val default = dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(DEFAULT_ORGANIZATION_ID, US_DATAPLANE_GROUP)
+          val default = dataplaneGroupService.getDefaultDataplaneGroup()
           logger.warn { "Data Residency $dataResidency is no longer supported on Airbyte Cloud. Defaulting to $default." }
           default
         } else {
@@ -37,11 +36,7 @@ class DataResidencyHelper(
 
       AirbyteEdition.COMMUNITY -> {
         logger.warn { "Ignoring value for dataResidency=$dataResidency. dataResidency is not supported on $airbyteEdition." }
-        dataplaneGroupService.getDefaultDataplaneGroupForAirbyteEdition(AirbyteEdition.COMMUNITY)
-      }
-
-      AirbyteEdition.ENTERPRISE -> {
-        dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(DEFAULT_ORGANIZATION_ID, dataResidency)
+        dataplaneGroupService.getDefaultDataplaneGroup()
       }
     }
   }

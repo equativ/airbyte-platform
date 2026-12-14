@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker.io
@@ -9,6 +9,10 @@ import io.airbyte.commons.logging.MdcScope
 import io.airbyte.config.WorkerSourceConfig
 import io.airbyte.container.orchestrator.tracker.MessageMetricsTracker
 import io.airbyte.container.orchestrator.worker.io.ContainerIOHandle.Companion.EXIT_CODE_CHECK_EXISTS_FAILURE
+import io.airbyte.container.orchestrator.worker.io.LocalContainerAirbyteSource.Companion.FALLBACK_EXIT_CODE
+import io.airbyte.metrics.MetricAttribute
+import io.airbyte.metrics.MetricClient
+import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.protocol.models.v0.AirbyteMessage
 import io.airbyte.workers.exception.WorkerException
 import io.airbyte.workers.internal.AirbyteStreamFactory
@@ -31,6 +35,7 @@ internal class LocalContainerAirbyteSourceTest {
   private lateinit var containerLogMdcBuilder: MdcScope.Builder
   private lateinit var exitValueFile: File
   private lateinit var heartbeatMonitor: HeartbeatMonitor
+  private lateinit var metricClient: MetricClient
   private lateinit var jobRoot: Path
   private lateinit var containerIOHandle: ContainerIOHandle
   private lateinit var message: AirbyteMessage
@@ -62,6 +67,7 @@ internal class LocalContainerAirbyteSourceTest {
         .setExtraMdcEntriesNonNullable(LogSource.SOURCE.toMdc())
     connectionId = UUID.randomUUID()
     heartbeatMonitor = mockk<HeartbeatMonitor>()
+    metricClient = mockk<MetricClient>(relaxed = true)
     jobRoot = Path.of(".")
     message = mockk<AirbyteMessage>()
     messageMetricsTracker =
@@ -96,6 +102,7 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = containerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     source.start(sourceConfig = workerSourceConfig, jobRoot = jobRoot, connectionId = connectionId)
@@ -105,7 +112,8 @@ internal class LocalContainerAirbyteSourceTest {
   }
 
   @Test
-  internal fun testSourceIsFinished() {
+  internal fun testSourceIsFinishedWithExitCode() {
+    // Test normal finish with exit code file present
     val iterator =
       mockk<Iterator<AirbyteMessage>> {
         every { hasNext() } returns false
@@ -119,19 +127,33 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = containerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     source.start(sourceConfig = workerSourceConfig, jobRoot = jobRoot, connectionId = connectionId)
     assertEquals(true, source.isFinished)
+  }
 
-    every { iterator.hasNext() } returns true
-    assertEquals(false, source.isFinished)
+  @Test
+  internal fun testSourceIsNotFinishedWhileHasMessages() {
+    // Test that source is not finished while there are still messages
+    val iterator =
+      mockk<Iterator<AirbyteMessage>> {
+        every { hasNext() } returns true
+      }
+    every { stream.iterator() } returns iterator
 
-    every { iterator.hasNext() } returns false
-    exitValueFile.delete()
-    assertEquals(false, source.isFinished)
+    val source =
+      LocalContainerAirbyteSource(
+        heartbeatMonitor = heartbeatMonitor,
+        messageMetricsTracker = messageMetricsTracker,
+        streamFactory = streamFactory,
+        containerIOHandle = containerIOHandle,
+        containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
+      )
 
-    every { iterator.hasNext() } returns true
+    source.start(sourceConfig = workerSourceConfig, jobRoot = jobRoot, connectionId = connectionId)
     assertEquals(false, source.isFinished)
   }
 
@@ -148,6 +170,7 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = containerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     assertEquals(exitValue, source.exitValue)
@@ -169,6 +192,7 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = containerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     source.start(sourceConfig = workerSourceConfig, jobRoot = jobRoot, connectionId = connectionId)
@@ -187,6 +211,7 @@ internal class LocalContainerAirbyteSourceTest {
     val mockedContainerIOHandle =
       mockk<ContainerIOHandle> {
         every { terminate() } returns true
+        every { exitCodeExists() } returns true
         every { getExitCode() } returns exitValue
       }
     every { messageMetricsTracker.trackConnectionId(connectionId) } returns Unit
@@ -199,6 +224,7 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = mockedContainerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     assertDoesNotThrow { source.close() }
@@ -211,6 +237,7 @@ internal class LocalContainerAirbyteSourceTest {
     val mockedContainerIOHandle =
       mockk<ContainerIOHandle> {
         every { terminate() } returns true
+        every { exitCodeExists() } returns true
         every { getExitCode() } returns exitValue
       }
     every { messageMetricsTracker.trackConnectionId(connectionId) } returns Unit
@@ -223,6 +250,7 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = mockedContainerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     val error = assertThrows(WorkerException::class.java, source::close)
@@ -248,6 +276,7 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = mockedContainerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     val error = assertThrows(WorkerException::class.java, source::close)
@@ -273,10 +302,175 @@ internal class LocalContainerAirbyteSourceTest {
         streamFactory = streamFactory,
         containerIOHandle = mockedContainerIOHandle,
         containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
       )
 
     val error = assertThrows(WorkerException::class.java, source::cancel)
     assertEquals("Source has not terminated.  This warning is normal if the job was cancelled.", error.message)
     verify(exactly = 1) { mockedContainerIOHandle.terminate() }
+  }
+
+  @Test
+  internal fun testSourceIsFinishedWhenPipeClosedWithoutExitCodeFile() {
+    // Simulate OOM scenario: iterator returns no more messages but no exit code file exists
+    val iterator =
+      mockk<Iterator<AirbyteMessage>> {
+        every { hasNext() } returns false
+      }
+    every { stream.iterator() } returns iterator
+
+    // Delete exit code file to simulate OOM where exit code is never written
+    exitValueFile.delete()
+
+    val source =
+      LocalContainerAirbyteSource(
+        heartbeatMonitor = heartbeatMonitor,
+        messageMetricsTracker = messageMetricsTracker,
+        streamFactory = streamFactory,
+        containerIOHandle = containerIOHandle,
+        containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
+        // Use short timeout for test to avoid waiting 30 seconds
+        exitCodeWaitSeconds = 1L,
+      )
+
+    source.start(sourceConfig = workerSourceConfig, jobRoot = jobRoot, connectionId = connectionId)
+
+    // isFinished should return true even without exit code file when pipe is closed
+    assertEquals(true, source.isFinished)
+
+    // exitValue should return the fallback exit code after waiting for the timeout
+    assertEquals(FALLBACK_EXIT_CODE, source.exitValue)
+  }
+
+  @Test
+  internal fun testSourceExitValueWithExitCodeFileWhenPipeClosed() {
+    // When exit code file exists, it should be used even if pipe is closed
+    val expectedExitCode = 137 // OOM kill signal
+
+    val iterator =
+      mockk<Iterator<AirbyteMessage>> {
+        every { hasNext() } returns false
+      }
+    every { stream.iterator() } returns iterator
+
+    exitValueFile.writeText(expectedExitCode.toString())
+
+    val source =
+      LocalContainerAirbyteSource(
+        heartbeatMonitor = heartbeatMonitor,
+        messageMetricsTracker = messageMetricsTracker,
+        streamFactory = streamFactory,
+        containerIOHandle = containerIOHandle,
+        containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
+      )
+
+    source.start(sourceConfig = workerSourceConfig, jobRoot = jobRoot, connectionId = connectionId)
+
+    // isFinished should return true
+    assertEquals(true, source.isFinished)
+
+    // exitValue should return the actual exit code from file
+    assertEquals(expectedExitCode, source.exitValue)
+  }
+
+  @Test
+  internal fun testSourceExitValueWaitsForExitCodeFile() {
+    // Test that exitValue waits for exit code file to appear (race condition handling)
+    val expectedExitCode = 0
+
+    val iterator =
+      mockk<Iterator<AirbyteMessage>> {
+        every { hasNext() } returns false
+      }
+    every { stream.iterator() } returns iterator
+
+    // Delete exit code file initially
+    exitValueFile.delete()
+
+    val source =
+      LocalContainerAirbyteSource(
+        heartbeatMonitor = heartbeatMonitor,
+        messageMetricsTracker = messageMetricsTracker,
+        streamFactory = streamFactory,
+        containerIOHandle = containerIOHandle,
+        containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
+        // Use enough time for our delayed write
+        exitCodeWaitSeconds = 5L,
+      )
+
+    source.start(sourceConfig = workerSourceConfig, jobRoot = jobRoot, connectionId = connectionId)
+
+    // isFinished should return true (pipe is closed)
+    assertEquals(true, source.isFinished)
+
+    // Simulate exit code file being written after a short delay (race condition)
+    Thread {
+      Thread.sleep(500)
+      exitValueFile.writeText(expectedExitCode.toString())
+    }.start()
+
+    // exitValue should wait and find the exit code file
+    assertEquals(expectedExitCode, source.exitValue)
+  }
+
+  @Test
+  internal fun testSourceCloseEmitsExitCodeMetricOnNonIgnoredExitCode() {
+    val mockedContainerIOHandle =
+      mockk<ContainerIOHandle> {
+        every { terminate() } returns true
+        every { exitCodeExists() } returns true
+        every { getExitCode() } returns 3
+      }
+    every { messageMetricsTracker.flushSourceReadCountMetric() } returns Unit
+
+    val testImage = "airbyte/source-postgres:1.2.3"
+    val source =
+      LocalContainerAirbyteSource(
+        heartbeatMonitor = heartbeatMonitor,
+        messageMetricsTracker = messageMetricsTracker,
+        streamFactory = streamFactory,
+        containerIOHandle = mockedContainerIOHandle,
+        containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
+        dockerImage = testImage,
+      )
+
+    assertThrows(WorkerException::class.java, source::close)
+    verify(exactly = 1) {
+      metricClient.count(
+        OssMetricsRegistry.CONNECTOR_EXIT_CODE,
+        1,
+        match<MetricAttribute> { it.key == "connector_type" && it.value == "source" },
+        match<MetricAttribute> { it.key == "exit_code" && it.value == "3" },
+        match<MetricAttribute> { it.key == "connector_image" && it.value == testImage },
+      )
+    }
+  }
+
+  @Test
+  internal fun testSourceCloseDoesNotEmitExitCodeMetricOnIgnoredExitCodes() {
+    val mockedContainerIOHandle =
+      mockk<ContainerIOHandle> {
+        every { terminate() } returns true
+        every { exitCodeExists() } returns true
+        every { getExitCode() } returns 0
+      }
+    every { messageMetricsTracker.flushSourceReadCountMetric() } returns Unit
+
+    val source =
+      LocalContainerAirbyteSource(
+        heartbeatMonitor = heartbeatMonitor,
+        messageMetricsTracker = messageMetricsTracker,
+        streamFactory = streamFactory,
+        containerIOHandle = mockedContainerIOHandle,
+        containerLogMdcBuilder = containerLogMdcBuilder,
+        metricClient = metricClient,
+      )
+
+    source.close()
+    verify(exactly = 0) { metricClient.count(OssMetricsRegistry.CONNECTOR_EXIT_CODE, any(), *anyVararg()) }
   }
 }

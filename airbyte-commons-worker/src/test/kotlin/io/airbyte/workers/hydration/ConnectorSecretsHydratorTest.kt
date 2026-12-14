@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.hydration
@@ -18,16 +18,16 @@ import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.SecretCoordinate
 import io.airbyte.config.secrets.SecretReferenceConfig
 import io.airbyte.config.secrets.SecretsRepositoryReader
-import io.airbyte.config.secrets.persistence.RuntimeSecretPersistence
+import io.airbyte.config.secrets.persistence.RuntimeSecretPersistenceFactory
 import io.airbyte.config.secrets.persistence.SecretPersistence
-import io.airbyte.metrics.MetricClient
 import io.airbyte.workers.helper.toConfigModel
-import io.mockk.EqMatcher
+import io.mockk.Called
 import io.mockk.clearAllMocks
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
-import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
+import io.mockk.runs
 import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
@@ -36,17 +36,17 @@ import java.util.UUID
 
 class ConnectorSecretsHydratorTest {
   private val environmentSecretPersistence = mockk<SecretPersistence>()
+  private val runtimeSecretPersistenceFactory = mockk<RuntimeSecretPersistenceFactory>()
 
   @BeforeEach
   fun setup() {
     clearAllMocks()
-    mockkConstructor(RuntimeSecretPersistence::class)
+    every { runtimeSecretPersistenceFactory.create(any()) } returns mockk<SecretPersistence>()
   }
 
   @Test
   fun `uses runtime hydration if ff enabled for organization id`() {
     val airbyteApiClient: AirbyteApiClient = mockk()
-    val metricClient: MetricClient = mockk()
     val secretsRepositoryReader: SecretsRepositoryReader = mockk()
     val secretsApiClient: SecretsPersistenceConfigApi = mockk()
     val useRuntimeSecretPersistence = true
@@ -59,7 +59,7 @@ class ConnectorSecretsHydratorTest {
         airbyteApiClient,
         useRuntimeSecretPersistence,
         environmentSecretPersistence,
-        metricClient,
+        runtimeSecretPersistenceFactory,
       )
 
     val unhydratedConfig =
@@ -98,7 +98,7 @@ class ConnectorSecretsHydratorTest {
       )
 
     verify { secretsApiClient.getSecretsPersistenceConfig(SecretPersistenceConfigGetRequestBody(ScopeType.ORGANIZATION, orgId)) }
-    verify { constructedWith<RuntimeSecretPersistence>(EqMatcher(secretConfig), EqMatcher(metricClient)) }
+    verify { runtimeSecretPersistenceFactory.create(any()) }
     verify { secretsRepositoryReader.hydrateConfig(unhydratedConfig, any<Map<UUID?, SecretPersistence>>()) }
 
     Assertions.assertEquals(hydratedConfig, result)
@@ -107,7 +107,6 @@ class ConnectorSecretsHydratorTest {
   @Test
   fun `uses default hydration if ff not enabled for organization id`() {
     val airbyteApiClient: AirbyteApiClient = mockk()
-    val metricClient: MetricClient = mockk()
     val secretsRepositoryReader: SecretsRepositoryReader = mockk()
     val secretsApiClient: SecretsPersistenceConfigApi = mockk()
     val useRuntimeSecretPersistence = false
@@ -120,7 +119,7 @@ class ConnectorSecretsHydratorTest {
         airbyteApiClient,
         useRuntimeSecretPersistence,
         environmentSecretPersistence,
-        metricClient,
+        runtimeSecretPersistenceFactory,
       )
 
     val unhydratedConfig =
@@ -158,7 +157,6 @@ class ConnectorSecretsHydratorTest {
   @Test
   fun `uses persistence from secret storage`() {
     val airbyteApiClient: AirbyteApiClient = mockk()
-    val metricClient: MetricClient = mockk()
     val secretsRepositoryReader: SecretsRepositoryReader = mockk()
     val useRuntimeSecretPersistence = true
 
@@ -168,7 +166,7 @@ class ConnectorSecretsHydratorTest {
         airbyteApiClient,
         useRuntimeSecretPersistence,
         environmentSecretPersistence,
-        metricClient,
+        runtimeSecretPersistenceFactory,
       )
 
     val secretStorageId = UUID.randomUUID()
@@ -212,7 +210,7 @@ class ConnectorSecretsHydratorTest {
       )
 
     verify { airbyteApiClient.secretStorageApi.getSecretStorage(SecretStorageIdRequestBody(secretStorageId)) }
-    verify { constructedWith<RuntimeSecretPersistence>(EqMatcher(secretStorageConfig), EqMatcher(metricClient)) }
+    verify { runtimeSecretPersistenceFactory.create(secretStorageConfig) }
     verify { secretsRepositoryReader.hydrateConfig(unhydratedConfig, any<Map<UUID?, SecretPersistence>>()) }
 
     Assertions.assertEquals(hydratedConfig, result)
@@ -221,7 +219,6 @@ class ConnectorSecretsHydratorTest {
   @Test
   fun `uses environment-configured persistence from secret storage`() {
     val airbyteApiClient: AirbyteApiClient = mockk()
-    val metricClient: MetricClient = mockk()
     val secretsRepositoryReader: SecretsRepositoryReader = mockk()
     val useRuntimeSecretPersistence = true
 
@@ -231,7 +228,7 @@ class ConnectorSecretsHydratorTest {
         airbyteApiClient,
         useRuntimeSecretPersistence,
         environmentSecretPersistence,
-        metricClient,
+        runtimeSecretPersistenceFactory,
       )
 
     val secretStorageId = UUID.randomUUID()
@@ -275,4 +272,35 @@ class ConnectorSecretsHydratorTest {
 
     Assertions.assertEquals(hydratedConfig, result)
   }
+
+  @Test
+  fun `release closes a persistence built for one store`() {
+    val storePersistence = mockk<SecretPersistence>(moreInterfaces = arrayOf(AutoCloseable::class))
+    every { (storePersistence as AutoCloseable).close() } just runs
+
+    hydratorForRelease(environmentSecretPersistence).release(storePersistence)
+
+    verify(exactly = 1) { (storePersistence as AutoCloseable).close() }
+  }
+
+  @Test
+  fun `release leaves the environment persistence open`() {
+    val closeableEnvironmentPersistence = mockk<SecretPersistence>(moreInterfaces = arrayOf(AutoCloseable::class))
+
+    hydratorForRelease(closeableEnvironmentPersistence).release(closeableEnvironmentPersistence)
+
+    verify(exactly = 0) { (closeableEnvironmentPersistence as AutoCloseable).close() }
+  }
+
+  @Test
+  fun `release ignores a persistence that can't be closed`() {
+    val storePersistence = mockk<SecretPersistence>()
+
+    hydratorForRelease(environmentSecretPersistence).release(storePersistence)
+
+    verify { storePersistence wasNot Called }
+  }
+
+  private fun hydratorForRelease(environment: SecretPersistence) =
+    ConnectorSecretsHydrator(mockk(), mockk(), true, environment, runtimeSecretPersistenceFactory)
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.repository
@@ -8,7 +8,6 @@ import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.workload.repository.domain.Workload
 import io.airbyte.workload.repository.domain.WorkloadQueueItem
 import io.airbyte.workload.repository.domain.WorkloadQueueStats
-import io.micronaut.data.annotation.Join
 import io.micronaut.data.annotation.Query
 import io.micronaut.data.jdbc.annotation.JdbcRepository
 import io.micronaut.data.model.query.builder.sql.Dialect
@@ -43,19 +42,15 @@ interface WorkloadQueueRepository : PageableRepository<WorkloadQueueItem, UUID> 
    * Additionally, it joins on the `workload` table "hydrating" the workload queue items with the
    * backing workload.
    *
-   * The final select propagates all the workload information and joins on the workload labels.
-   * The `workload_labels_` field aliases are a micronaut-data specific format that in concert with
-   * the @Join annotation allow micronaut-data to properly hydrate the labels on the returned Workload
-   * domain objects.
+   * The final select propagates all the workload information.
    */
-  @Join(value = "workloadLabels")
   @Query(
     """
       WITH polled_q_ids AS MATERIALIZED (
          SELECT id FROM workload_queue
             WHERE
               (:dataplaneGroup IS NULL OR dataplane_group = :dataplaneGroup)
-            AND 
+            AND
               (:priority IS NULL OR priority = :priority)
             AND
               acked_at IS NULL
@@ -76,14 +71,7 @@ interface WorkloadQueueRepository : PageableRepository<WorkloadQueueItem, UUID> 
         RETURNING
            w.*
 	    )
-    SELECT
-        workloads.*,
-        l.id AS workload_labels_id,
-        l.key AS workload_labels_key,
-        l.value AS workload_labels_value
-    FROM workloads
-        LEFT JOIN workload_label l
-            ON l.workload_id = workloads.id;
+    SELECT workloads.* FROM workloads;
     """,
   )
   fun pollWorkloadQueue(

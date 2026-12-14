@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -50,7 +50,6 @@ class V1_1_1_016__AddDataplaneGroupIdToConnection : BaseJavaMigration() {
       when (System.getenv("AIRBYTE_EDITION")?.uppercase()) {
         "CLOUD" -> AirbyteEdition.CLOUD
         "COMMUNITY" -> AirbyteEdition.COMMUNITY
-        "ENTERPRISE" -> AirbyteEdition.ENTERPRISE
         else -> null
       }
 

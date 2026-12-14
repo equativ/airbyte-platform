@@ -28,12 +28,12 @@ dependencies {
   implementation(project(":oss:airbyte-commons"))
   implementation(libs.airbyte.protocol)
   implementation(project(":oss:airbyte-json-validation"))
-  implementation(project(":oss:airbyte-config:config-models"))
+  api(project(":oss:airbyte-config:config-models"))  // Exposed in ConfigSchema
   implementation(libs.bundles.flyway)
-  implementation(libs.guava)
   implementation(platform(libs.fasterxml))
   implementation(libs.bundles.jackson)
   implementation(libs.kotlin.logging)
+  implementation(libs.jakarta.annotation.api)  // Needed for @Nullable in migrations
 
   migrations(libs.platform.testcontainers.postgresql)
   migrations(sourceSets["main"].runtimeClasspath)
@@ -53,20 +53,9 @@ dependencies {
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
 
-  testImplementation(libs.junit.pioneer)
+  testImplementation(libs.junit.jupiter.system.stubs)
   testImplementation(libs.json.assert)
   testImplementation(libs.mockk)
-  testImplementation(kotlin("test"))
-}
-
-tasks.named<Test>("test") {
-  jvmArgs(
-    listOf(
-      // Required to use junit-pioneer @SetEnvironmentVariable
-      "--add-opens=java.base/java.util=ALL-UNNAMED",
-      "--add-opens=java.base/java.lang=ALL-UNNAMED",
-    ),
-  )
 }
 
 val envVars = mapOf("VERSION" to "dev")

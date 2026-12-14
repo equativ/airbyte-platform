@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.mappers
 
-import io.airbyte.api.model.generated.ConnectionReadList
+import io.airbyte.api.server.generated.models.ConnectionReadList
 import io.airbyte.publicApi.server.generated.models.ConnectionsResponse
 import io.airbyte.server.apis.publicapi.constants.CONNECTIONS_PATH
 import io.airbyte.server.apis.publicapi.constants.INCLUDE_DELETED

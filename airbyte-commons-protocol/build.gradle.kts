@@ -4,7 +4,6 @@ plugins {
 }
 
 dependencies {
-  annotationProcessor(libs.bundles.micronaut.annotation.processor)
   ksp(libs.bundles.micronaut.annotation.processor)
 
   implementation(project(":oss:airbyte-commons"))
@@ -13,15 +12,12 @@ dependencies {
 
   implementation(libs.bundles.micronaut.annotation)
   implementation(libs.airbyte.protocol)
-  implementation(libs.guava)
   implementation(libs.bundles.jackson)
-
-  testAnnotationProcessor(libs.bundles.micronaut.test.annotation.processor)
 
   testImplementation(libs.bundles.micronaut.test)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
+  testImplementation(libs.mockk)
 
   testRuntimeOnly(libs.junit.jupiter.engine)
 }

@@ -1,18 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
 
-import com.google.common.annotations.VisibleForTesting
-import io.airbyte.api.model.generated.ActorListFilters
-import io.airbyte.api.model.generated.ActorListSortKey
-import io.airbyte.api.model.generated.ActorStatus
-import io.airbyte.api.model.generated.ActorType
-import io.airbyte.api.model.generated.WebBackendConnectionListFilters
-import io.airbyte.api.model.generated.WebBackendConnectionListSortKey
+import io.airbyte.api.server.generated.models.ActorListFilters
+import io.airbyte.api.server.generated.models.ActorListSortKey
+import io.airbyte.api.server.generated.models.ActorStatus
+import io.airbyte.api.server.generated.models.ActorType
+import io.airbyte.api.server.generated.models.WebBackendConnectionListFilters
+import io.airbyte.api.server.generated.models.WebBackendConnectionListSortKey
+import io.airbyte.commons.annotation.InternalForTesting
 import java.util.UUID
-import java.util.stream.Collectors
 
 const val DEFAULT_PAGE_SIZE = 20
 
@@ -41,6 +40,7 @@ data class Filters(
   val statuses: List<ConnectionJobStatus>? = null,
   val states: List<ActorStatus>? = null,
   val tagIds: List<UUID>? = null,
+  val onDemandEnabled: Boolean? = null,
 )
 
 data class Cursor(
@@ -167,8 +167,7 @@ data class WorkspaceResourceCursorPagination(
 /**
  * Helper record to hold parsed sort key information.
  */
-@VisibleForTesting
-@JvmRecord
+@InternalForTesting
 data class SortKeyInfo(
   val sortKey: SortKey,
   val ascending: Boolean,
@@ -238,7 +237,7 @@ fun parseSortKey(
 /**
  * Converts WebBackendConnectionListFilters to Filters for internal use.
  */
-@VisibleForTesting
+@InternalForTesting
 fun buildFilters(filters: WebBackendConnectionListFilters?): Filters? {
   if (filters == null) {
     return null
@@ -248,30 +247,18 @@ fun buildFilters(filters: WebBackendConnectionListFilters?): Filters? {
     filters.searchTerm,
     filters.sourceDefinitionIds,
     filters.destinationDefinitionIds, // Convert API enum values to config object
-    if (filters.statuses == null) {
-      null
-    } else {
-      filters.statuses
-        .stream()
-        .map { apiStatus: WebBackendConnectionListFilters.StatusesEnum -> ConnectionJobStatus.valueOf(apiStatus.name) }
-        .collect(Collectors.toList())
-    },
-    if (filters.states == null) {
-      null
-    } else {
-      filters.states
-        .stream()
-        .map { apiState: ActorStatus -> ActorStatus.valueOf(apiState.name) }
-        .collect(Collectors.toList())
-    },
+    // the Kotlin model carries the status wire values; ConnectionJobStatus constants are their uppercase names
+    filters.statuses?.map { apiStatus -> ConnectionJobStatus.valueOf(apiStatus.uppercase()) },
+    filters.states,
     filters.tagIds,
+    filters.onDemandEnabled,
   )
 }
 
 /**
  * Converts ActorListFilters to Filters for internal use.
  */
-@VisibleForTesting
+@InternalForTesting
 fun buildFilters(filters: ActorListFilters?): Filters? {
   if (filters == null) {
     return null
@@ -282,14 +269,7 @@ fun buildFilters(filters: ActorListFilters?): Filters? {
     null,
     null,
     null,
-    if (filters.states == null) {
-      null
-    } else {
-      filters.states
-        .stream()
-        .map { apiState: ActorStatus -> ActorStatus.valueOf(apiState.name) }
-        .collect(Collectors.toList())
-    },
+    filters.states,
     null,
   )
 }

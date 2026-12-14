@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.audit.logging.provider
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.airbyte.api.model.generated.PermissionIdRequestBody
+import io.airbyte.api.server.generated.models.PermissionIdRequestBody
 import io.airbyte.audit.logging.AuditLoggingHelper
 import io.airbyte.audit.logging.model.AuditPermissionLogEntry
 import io.airbyte.audit.logging.model.TargetScope

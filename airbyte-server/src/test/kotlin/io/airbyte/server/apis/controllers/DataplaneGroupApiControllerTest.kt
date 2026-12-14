@@ -1,24 +1,30 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.controllers
 
-import io.airbyte.api.model.generated.DataplaneGroupCreateRequestBody
-import io.airbyte.api.model.generated.DataplaneGroupDeleteRequestBody
-import io.airbyte.api.model.generated.DataplaneGroupListRequestBody
-import io.airbyte.api.model.generated.DataplaneGroupUpdateRequestBody
 import io.airbyte.api.problems.throwable.generated.DataplaneGroupNameAlreadyExistsProblem
+import io.airbyte.api.server.generated.models.DataplaneGroupCreateRequestBody
+import io.airbyte.api.server.generated.models.DataplaneGroupDeleteRequestBody
+import io.airbyte.api.server.generated.models.DataplaneGroupListRequestBody
+import io.airbyte.api.server.generated.models.DataplaneGroupUpdateRequestBody
 import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
+import io.airbyte.commons.entitlements.EntitlementService
+import io.airbyte.commons.entitlements.models.EntitlementResult
+import io.airbyte.commons.entitlements.models.PrivateLinkEntitlement
+import io.airbyte.commons.entitlements.models.SelfManagedRegionsEntitlement
 import io.airbyte.config.Dataplane
 import io.airbyte.config.DataplaneGroup
 import io.airbyte.data.services.DataplaneGroupService
 import io.airbyte.data.services.impls.data.mappers.DataplaneGroupMapper.toConfigModel
+import io.airbyte.domain.models.OrganizationId
 import io.airbyte.server.services.DataplaneService
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.jooq.exception.DataAccessException
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.time.OffsetDateTime
@@ -28,7 +34,8 @@ class DataplaneGroupApiControllerTest {
   companion object {
     private val dataplaneGroupService = mockk<DataplaneGroupService>()
     private val dataplaneService = mockk<DataplaneService>()
-    private val dataplaneGroupApiController = DataplaneGroupApiController(dataplaneGroupService, dataplaneService)
+    private val entitlementService = mockk<EntitlementService>(relaxed = true)
+    private val dataplaneGroupApiController = DataplaneGroupApiController(dataplaneGroupService, dataplaneService, entitlementService)
     private val MOCK_ORGANIZATION_ID = UUID.randomUUID()
     private const val DATAPLANE_GROUP_NAME_CONSTRAINT_VIOLATION_MESSAGE =
       "duplicate key value violates unique constraint: dataplane_group_organization_id_name_key"
@@ -36,20 +43,25 @@ class DataplaneGroupApiControllerTest {
 
   @Test
   fun `createDataplaneGroup returns the dataplane group`() {
+    every { entitlementService.ensureEntitled(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement) } returns Unit
     every { dataplaneGroupService.writeDataplaneGroup(any()) } returns createDataplaneGroup()
-    every { dataplaneService.listDataplanes(any()) } returns emptyList()
+    every { dataplaneService.listDataplanes(any<UUID>()) } returns emptyList()
 
-    val dataplaneGroup = dataplaneGroupApiController.createDataplaneGroup(DataplaneGroupCreateRequestBody().organizationId(MOCK_ORGANIZATION_ID))
-    val responseDataplaneGroups = dataplaneGroup!!
+    val dataplaneGroup =
+      dataplaneGroupApiController.createDataplaneGroup(
+        DataplaneGroupCreateRequestBody(organizationId = MOCK_ORGANIZATION_ID, name = "test", enabled = true),
+      )
+    val responseDataplaneGroups = dataplaneGroup
 
-    assert(responseDataplaneGroups.organizationId == MOCK_ORGANIZATION_ID)
+    assertEquals(MOCK_ORGANIZATION_ID, responseDataplaneGroups.organizationId)
   }
 
   @Test
   fun `createDataplaneGroup with a duplicate name returns a problem`() {
+    every { entitlementService.ensureEntitled(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement) } returns Unit
     every { dataplaneGroupService.writeDataplaneGroup(any()) } throws DataAccessException(DATAPLANE_GROUP_NAME_CONSTRAINT_VIOLATION_MESSAGE)
 
-    val dataplaneGroupCreateRequestBody = DataplaneGroupCreateRequestBody().organizationId(MOCK_ORGANIZATION_ID)
+    val dataplaneGroupCreateRequestBody = DataplaneGroupCreateRequestBody(organizationId = MOCK_ORGANIZATION_ID, name = "test", enabled = true)
 
     assertThrows<DataplaneGroupNameAlreadyExistsProblem> {
       dataplaneGroupApiController.createDataplaneGroup(dataplaneGroupCreateRequestBody)
@@ -62,37 +74,42 @@ class DataplaneGroupApiControllerTest {
     val newName = "new name"
     val newEnabled = true
 
+    every { dataplaneGroupService.getOrganizationIdFromDataplaneGroup(mockDataplaneGroup.id) } returns MOCK_ORGANIZATION_ID
+    every { entitlementService.ensureEntitled(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement) } returns Unit
     every { dataplaneGroupService.getDataplaneGroup(any()) } returns mockDataplaneGroup
     every { dataplaneGroupService.writeDataplaneGroup(any()) } returns
       mockDataplaneGroup.apply {
         name = newName
         enabled = newEnabled
       }
-    every { dataplaneService.listDataplanes(any()) } returns emptyList()
+    every { dataplaneService.listDataplanes(any<UUID>()) } returns emptyList()
 
     val updatedDataplaneGroup =
       dataplaneGroupApiController.updateDataplaneGroup(
-        DataplaneGroupUpdateRequestBody()
-          .dataplaneGroupId(mockDataplaneGroup.id)
-          .name(newName)
-          .enabled(newEnabled),
+        DataplaneGroupUpdateRequestBody(
+          dataplaneGroupId = mockDataplaneGroup.id,
+          name = newName,
+          enabled = newEnabled,
+        ),
       )
-    val responseDataplaneGroups = updatedDataplaneGroup!!
+    val responseDataplaneGroups = updatedDataplaneGroup
 
-    assert(responseDataplaneGroups.dataplaneGroupId == mockDataplaneGroup.id)
-    assert(responseDataplaneGroups.name == newName)
-    assert(responseDataplaneGroups.enabled == newEnabled)
+    assertEquals(mockDataplaneGroup.id, responseDataplaneGroups.dataplaneGroupId)
+    assertEquals(newName, responseDataplaneGroups.name)
+    assertEquals(newEnabled, responseDataplaneGroups.enabled)
   }
 
   @Test
   fun `updateDataplaneGroup with a duplicate name returns a problem`() {
     val mockDataplaneGroup = createDataplaneGroup()
 
+    every { dataplaneGroupService.getOrganizationIdFromDataplaneGroup(mockDataplaneGroup.id) } returns MOCK_ORGANIZATION_ID
+    every { entitlementService.ensureEntitled(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement) } returns Unit
     every { dataplaneGroupService.getDataplaneGroup(any()) } returns mockDataplaneGroup
     every { dataplaneGroupService.writeDataplaneGroup(any()) } throws DataAccessException(DATAPLANE_GROUP_NAME_CONSTRAINT_VIOLATION_MESSAGE)
 
     assertThrows<DataplaneGroupNameAlreadyExistsProblem> {
-      dataplaneGroupApiController.updateDataplaneGroup(DataplaneGroupUpdateRequestBody().dataplaneGroupId(mockDataplaneGroup.id))
+      dataplaneGroupApiController.updateDataplaneGroup(DataplaneGroupUpdateRequestBody(dataplaneGroupId = mockDataplaneGroup.id))
     }
   }
 
@@ -105,19 +122,19 @@ class DataplaneGroupApiControllerTest {
         enabled = originalEnabled
       }
 
+    every { dataplaneGroupService.getOrganizationIdFromDataplaneGroup(mockDataplaneGroup.id) } returns MOCK_ORGANIZATION_ID
+    every { entitlementService.ensureEntitled(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement) } returns Unit
     every { dataplaneGroupService.getDataplaneGroup(mockDataplaneGroup.id) } returns mockDataplaneGroup
     every { dataplaneGroupService.writeDataplaneGroup(any()) } answers { firstArg() }
-    every { dataplaneService.listDataplanes(any()) } returns emptyList()
+    every { dataplaneService.listDataplanes(any<UUID>()) } returns emptyList()
 
     val updated =
       dataplaneGroupApiController.updateDataplaneGroup(
-        DataplaneGroupUpdateRequestBody()
-          .dataplaneGroupId(mockDataplaneGroup.id)
-          .name(newName),
+        DataplaneGroupUpdateRequestBody(dataplaneGroupId = mockDataplaneGroup.id, name = newName),
       )
 
-    assert(updated!!.name == newName)
-    assert(updated.enabled == originalEnabled)
+    assertEquals(newName, updated.name)
+    assertEquals(originalEnabled, updated.enabled)
   }
 
   @Test
@@ -129,19 +146,19 @@ class DataplaneGroupApiControllerTest {
         name = originalName
       }
 
+    every { dataplaneGroupService.getOrganizationIdFromDataplaneGroup(mockDataplaneGroup.id) } returns MOCK_ORGANIZATION_ID
+    every { entitlementService.ensureEntitled(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement) } returns Unit
     every { dataplaneGroupService.getDataplaneGroup(mockDataplaneGroup.id) } returns mockDataplaneGroup
     every { dataplaneGroupService.writeDataplaneGroup(any()) } answers { firstArg() }
-    every { dataplaneService.listDataplanes(any()) } returns emptyList()
+    every { dataplaneService.listDataplanes(any<UUID>()) } returns emptyList()
 
     val updated =
       dataplaneGroupApiController.updateDataplaneGroup(
-        DataplaneGroupUpdateRequestBody()
-          .dataplaneGroupId(mockDataplaneGroup.id)
-          .enabled(newEnabled),
+        DataplaneGroupUpdateRequestBody(dataplaneGroupId = mockDataplaneGroup.id, enabled = newEnabled),
       )
 
-    assert(updated!!.enabled == newEnabled)
-    assert(updated.name == originalName)
+    assertEquals(newEnabled, updated.enabled)
+    assertEquals(originalName, updated.name)
   }
 
   @Test
@@ -157,14 +174,16 @@ class DataplaneGroupApiControllerTest {
         updatedAt = OffsetDateTime.now().toEpochSecond()
       }
 
+    every { dataplaneGroupService.getOrganizationIdFromDataplaneGroup(mockDataplaneGroup.id) } returns MOCK_ORGANIZATION_ID
+    every { entitlementService.ensureEntitled(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement) } returns Unit
     every { dataplaneGroupService.getDataplaneGroup(any()) } returns mockDataplaneGroup
     every { dataplaneGroupService.writeDataplaneGroup(mockDataplaneGroup.apply { tombstone = true }) } returns
       mockDataplaneGroup.apply { tombstone = true }
-    every { dataplaneService.listDataplanes(any()) } returns listOf(mockDataplane)
+    every { dataplaneService.listDataplanes(any<UUID>()) } returns listOf(mockDataplane)
     every { dataplaneService.deleteDataplane(any()) } returns mockDataplane
 
     val dataplaneGroupDeleteRequestBody =
-      DataplaneGroupDeleteRequestBody().dataplaneGroupId(mockDataplaneGroup.id)
+      DataplaneGroupDeleteRequestBody(dataplaneGroupId = mockDataplaneGroup.id)
 
     dataplaneGroupApiController.deleteDataplaneGroup(dataplaneGroupDeleteRequestBody)
 
@@ -179,19 +198,28 @@ class DataplaneGroupApiControllerTest {
     val dataplaneGroupId1 = UUID.randomUUID()
     val dataplaneGroupId2 = UUID.randomUUID()
 
+    // Mock entitlement checks - no PrivateLink, yes SelfManagedRegions
+    every {
+      entitlementService.checkEntitlement(OrganizationId(MOCK_ORGANIZATION_ID), PrivateLinkEntitlement)
+    } returns EntitlementResult(PrivateLinkEntitlement.featureId, false, "Not entitled", PrivateLinkEntitlement.featureId)
+
+    every {
+      entitlementService.checkEntitlement(OrganizationId(MOCK_ORGANIZATION_ID), SelfManagedRegionsEntitlement)
+    } returns EntitlementResult(SelfManagedRegionsEntitlement.featureId, true, "Entitled", SelfManagedRegionsEntitlement.featureId)
+
     every { dataplaneGroupService.listDataplaneGroups(listOf(DEFAULT_ORGANIZATION_ID, MOCK_ORGANIZATION_ID), any()) } returns
       listOf(
         createDataplaneGroup(dataplaneGroupId1),
         createDataplaneGroup(dataplaneGroupId2),
       )
-    every { dataplaneService.listDataplanes(any()) } returns emptyList()
+    every { dataplaneService.listDataplanes(any<UUID>()) } returns emptyList()
 
-    val dataplaneGroups = dataplaneGroupApiController.listDataplaneGroups(DataplaneGroupListRequestBody().organizationId(MOCK_ORGANIZATION_ID))
+    val dataplaneGroups = dataplaneGroupApiController.listDataplaneGroups(DataplaneGroupListRequestBody(organizationId = MOCK_ORGANIZATION_ID))
 
-    val responseDataplaneGroups = dataplaneGroups?.dataplaneGroups!!
-    assert(responseDataplaneGroups.size == 2)
-    assert(responseDataplaneGroups[0].dataplaneGroupId == dataplaneGroupId1)
-    assert(responseDataplaneGroups[1].dataplaneGroupId == dataplaneGroupId2)
+    val responseDataplaneGroups = dataplaneGroups.dataplaneGroups!!
+    assertEquals(2, responseDataplaneGroups.size)
+    assertEquals(dataplaneGroupId1, responseDataplaneGroups[0].dataplaneGroupId)
+    assertEquals(dataplaneGroupId2, responseDataplaneGroups[1].dataplaneGroupId)
   }
 
   private fun createDataplaneGroup(id: UUID? = null): DataplaneGroup =

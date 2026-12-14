@@ -279,6 +279,24 @@ Renders the storage.gcs.credentialsJsonPath environment variable
 {{- end }}
 
 {{/*
+Renders the global.storage.gcs.credentialsSecretName value
+*/}}
+{{- define "airbyte.storage.gcs.credentialsSecretName" }}
+    {{- .Values.global.storage.gcs.credentialsSecretName | default (include "airbyte.storage.secretName" .) }}
+{{- end }}
+
+{{/*
+Renders the storage.gcs.credentialsSecretName environment variable
+*/}}
+{{- define "airbyte.storage.gcs.credentialsSecretName.env" }}
+- name: GCS_CREDENTIALS_SECRET_NAME
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: GCS_CREDENTIALS_SECRET_NAME
+{{- end }}
+
+{{/*
 Renders the global.storage.minio.accessKeyId value
 */}}
 {{- define "airbyte.storage.minio.accessKeyId" }}
@@ -332,7 +350,7 @@ Renders the storage.minio.secretAccessKey environment variable
 Renders the global.storage.minio.endpoint value
 */}}
 {{- define "airbyte.storage.minio.endpoint" }}
-    {{- .Values.global.storage.minio.endpoint | default (printf "http://airbyte-minio-svc.%s:9000" .Release.Namespace) }}
+    {{- .Values.global.storage.minio.endpoint | default (printf "http://airbyte-minio-svc.%s:9000" (include "airbyte.namespace" .)) }}
 {{- end }}
 
 {{/*
@@ -344,28 +362,6 @@ Renders the storage.minio.endpoint environment variable
     configMapKeyRef:
       name: {{ .Release.Name }}-airbyte-env
       key: MINIO_ENDPOINT
-{{- end }}
-
-{{/*
-Renders the global.storage.minio.s3PathStyleAccess value
-*/}}
-{{- define "airbyte.storage.minio.s3PathStyleAccess" }}
-	{{- if eq .Values.global.storage.minio.s3PathStyleAccess nil }}
-    	{{- true }}
-	{{- else }}
-    	{{- .Values.global.storage.minio.s3PathStyleAccess }}
-	{{- end }}
-{{- end }}
-
-{{/*
-Renders the storage.minio.s3PathStyleAccess environment variable
-*/}}
-{{- define "airbyte.storage.minio.s3PathStyleAccess.env" }}
-- name: S3_PATH_STYLE_ACCESS
-  valueFrom:
-    configMapKeyRef:
-      name: {{ .Release.Name }}-airbyte-env
-      key: S3_PATH_STYLE_ACCESS
 {{- end }}
 
 {{/*
@@ -387,13 +383,13 @@ Renders the set of all storage environment variables
 {{- if eq $opt "gcs" }}
 {{- include "airbyte.storage.gcs.credentialsJson.env" . }}
 {{- include "airbyte.storage.gcs.credentialsJsonPath.env" . }}
+{{- include "airbyte.storage.gcs.credentialsSecretName.env" . }}
 {{- end }}
 
 {{- if eq $opt "minio" }}
 {{- include "airbyte.storage.minio.accessKeyId.env" . }}
 {{- include "airbyte.storage.minio.secretAccessKey.env" . }}
 {{- include "airbyte.storage.minio.endpoint.env" . }}
-{{- include "airbyte.storage.minio.s3PathStyleAccess.env" . }}
 {{- end }}
 
 {{- if eq $opt "s3" }}
@@ -425,11 +421,11 @@ STORAGE_BUCKET_WORKLOAD_OUTPUT: {{ include "airbyte.storage.bucket.workloadOutpu
 
 {{- if eq $opt "gcs" }}
 GOOGLE_APPLICATION_CREDENTIALS: {{ include "airbyte.storage.gcs.credentialsJsonPath" . | quote }}
+GCS_CREDENTIALS_SECRET_NAME: {{ include "airbyte.storage.gcs.credentialsSecretName" . | quote }}
 {{- end }}
 
 {{- if eq $opt "minio" }}
 MINIO_ENDPOINT: {{ include "airbyte.storage.minio.endpoint" . | quote }}
-S3_PATH_STYLE_ACCESS: {{ include "airbyte.storage.minio.s3PathStyleAccess" . | quote }}
 {{- end }}
 
 {{- if eq $opt "s3" }}

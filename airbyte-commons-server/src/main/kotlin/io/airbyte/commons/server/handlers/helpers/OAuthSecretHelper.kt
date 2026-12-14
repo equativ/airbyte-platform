@@ -1,12 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.server.errors.BadObjectSchemaKnownException
 import io.airbyte.commons.server.handlers.helpers.OAuthHelper.extractOauthConfigurationPaths
@@ -24,7 +24,6 @@ object OAuthSecretHelper {
    * necessary for source creation and where to put them.
    */
   @JvmStatic
-  @Throws(JsonValidationException::class)
   fun setSecretsInConnectionConfiguration(
     spec: ConnectorSpecification,
     hydratedSecret: JsonNode,
@@ -49,8 +48,7 @@ object OAuthSecretHelper {
    * from both complete_oauth and the actor_oauth_params Returns a map of the property_name:
    * path_in_connector_config i.e. { client_id: ['credentials', 'client_id']}
    */
-  @VisibleForTesting
-  @Throws(JsonValidationException::class)
+  @InternalForTesting
   fun getAdvancedAuthOAuthPaths(
     connectorSpecification: ConnectorSpecification,
     includeOutputPaths: Boolean,
@@ -82,7 +80,6 @@ object OAuthSecretHelper {
    * @return Map where the key = the property and the value = the path to the property in list form.
    */
   @JvmStatic
-  @Throws(JsonValidationException::class)
   fun getOAuthConfigPaths(spec: ConnectorSpecification): Map<String, List<String>> {
     if (hasOAuthConfigSpecification(spec)) {
       return getAdvancedAuthOAuthPaths(spec, true)
@@ -99,7 +96,6 @@ object OAuthSecretHelper {
    * @return Map where the key = the property and the value = the path to the property in list form.
    */
   @JvmStatic
-  @Throws(JsonValidationException::class)
   fun getOAuthInputPaths(spec: ConnectorSpecification): Map<String, List<String>> {
     if (hasOAuthConfigSpecification(spec)) {
       return getAdvancedAuthOAuthPaths(spec, false)
@@ -116,7 +112,6 @@ object OAuthSecretHelper {
    * @return Map of property: path in connector config.
    * @throws JsonValidationException if we don't have an oauth config specification to parse.
    */
-  @Throws(JsonValidationException::class)
   fun getCompleteOauthServerOutputPaths(connectorSpecification: ConnectorSpecification): Map<String, List<String>> {
     if (hasOAuthConfigSpecification(connectorSpecification)) {
       val completeOAuthServerOutputSpecification =
@@ -149,15 +144,14 @@ object OAuthSecretHelper {
    * @throws JsonValidationException If there is no valid OauthConfig Specification.
    */
   @JvmStatic
-  @VisibleForTesting
-  @Throws(JsonValidationException::class)
+  @InternalForTesting
   fun validateOauthParamConfigAndReturnAdvancedAuthSecretSpec(
     connectorSpecification: ConnectorSpecification,
     oauthParamConfiguration: JsonNode?,
   ): ConnectorSpecification {
     if (hasOAuthConfigSpecification(connectorSpecification)) {
       val newConnectorSpecificationNode = Jsons.emptyObject()
-      val airbyteSecret = java.util.Map.of("airbyte_secret", true)
+      val airbyteSecret = mapOf("airbyte_secret" to true)
       val oauthPaths = getCompleteOauthServerOutputPaths(connectorSpecification)
       for ((_, jsonPathList) in oauthPaths) {
         if (Jsons.navigateTo(oauthParamConfiguration, jsonPathList) == null) {
@@ -198,7 +192,6 @@ object OAuthSecretHelper {
    * airbyte_secret field which might be injected by the server in the spec.
    */
   @JvmStatic
-  @Throws(JsonValidationException::class)
   fun validateNoSecretsInConfiguration(
     spec: ConnectorSpecification,
     connectionConfiguration: JsonNode?,

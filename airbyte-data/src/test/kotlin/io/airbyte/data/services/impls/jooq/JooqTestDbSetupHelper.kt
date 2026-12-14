@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
@@ -17,7 +17,6 @@ import io.airbyte.config.SupportLevel
 import io.airbyte.config.Tag
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectionService
@@ -34,14 +33,11 @@ import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.test.utils.BaseConfigDatabaseTest
-import io.airbyte.validation.json.JsonValidationException
 import io.mockk.every
 import io.mockk.mockk
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
 import org.junit.jupiter.api.Assertions
-import java.io.IOException
-import java.sql.SQLException
 import java.util.UUID
 import java.util.stream.Collectors
 
@@ -90,7 +86,6 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
     val actorDefinitionService: ActorDefinitionService = ActorDefinitionServiceJooqImpl(database)
     val actorDefinitionVersionUpdater =
       ActorDefinitionVersionUpdater(
-        featureFlagClient,
         connectionService,
         actorDefinitionService,
         scopedConfigurationService,
@@ -124,22 +119,20 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
         secretsRepositoryWriter,
         secretPersistenceConfigService,
         metricClient,
+        transactions = configTransactions,
       )
     this.organizationServiceJooqImpl = OrganizationServiceJooqImpl(database)
   }
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun setupForVersionUpgradeTest() {
     // Create org
-    organization = createBaseOrganization()
-    organizationServiceJooqImpl.writeOrganization(organization!!)
+    organization = createOrganization()
 
     // Create dataplane group
-    dataplaneGroupServiceDataImpl.writeDataplaneGroup(createBaseDataplaneGroup()!!)
+    createDataplaneGroup()
 
     // Create workspace
-    workspace = createBaseWorkspace()
-    workspaceServiceJooqImpl.writeStandardWorkspaceNoSecrets(createBaseWorkspace())
+    workspace = createWorkspace()
 
     // Create source definition
     sourceDefinition =
@@ -174,18 +167,15 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
     Assertions.assertNotNull(initialDestinationDefinitionDefaultVersionId)
   }
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class, SQLException::class)
   fun setUpDependencies() {
     // Create org
-    organization = createBaseOrganization()
-    organizationServiceJooqImpl.writeOrganization(organization!!)
+    organization = createOrganization()
 
     // Create dataplane group
-    dataplaneGroupServiceDataImpl.writeDataplaneGroup(createBaseDataplaneGroup()!!)
+    createDataplaneGroup()
 
     // Create workspace
-    workspace = createBaseWorkspace()
-    workspaceServiceJooqImpl.writeStandardWorkspaceNoSecrets(createBaseWorkspace())
+    workspace = createWorkspace()
 
     // Create source definition
     sourceDefinition =
@@ -222,11 +212,9 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
     // Create connection tags
     tags = createTags(workspace!!.workspaceId)
     val secondWorkspace = createSecondWorkspace()
-    workspaceServiceJooqImpl.writeStandardWorkspaceNoSecrets(secondWorkspace)
     tagsFromAnotherWorkspace = createTags(secondWorkspace.workspaceId)
   }
 
-  @Throws(IOException::class)
   fun setupForGetActorDefinitionVersionByDockerRepositoryAndDockerImageTagTests(
     sourceDefinitionId: UUID?,
     name: String?,
@@ -245,7 +233,6 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
 
   // It's kind of ugly and brittle to create the tags in this way, but since TagService is a micronaut
   // data service, we cannot instantiate it here and use it to create the tags
-  @Throws(SQLException::class)
   fun createTags(workspaceId: UUID?): MutableList<Tag?> {
     val tagOne =
       Tag()
@@ -287,7 +274,6 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
     return tags
   }
 
-  @Throws(IOException::class)
   fun createActorDefinition(
     sourceDefinition: StandardSourceDefinition,
     actorDefinitionVersion: ActorDefinitionVersion,
@@ -295,7 +281,6 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
     sourceServiceJooqImpl.writeConnectorMetadata(sourceDefinition, actorDefinitionVersion, mutableListOf())
   }
 
-  @Throws(IOException::class)
   fun createActorDefinition(
     destinationDefinition: StandardDestinationDefinition,
     actorDefinitionVersion: ActorDefinitionVersion,
@@ -307,66 +292,124 @@ class JooqTestDbSetupHelper : BaseConfigDatabaseTest() {
     )
   }
 
-  @Throws(IOException::class)
-  fun createActorForActorDefinition(sourceDefinition: StandardSourceDefinition): SourceConnection {
-    val source = createBaseSourceActor()!!.withSourceDefinitionId(sourceDefinition.sourceDefinitionId)
+  fun createActorForActorDefinition(
+    sourceDefinition: StandardSourceDefinition,
+    sourceId: UUID = UUID.randomUUID(),
+    workspaceId: UUID = this.workspaceId,
+    name: String = "source",
+  ): SourceConnection {
+    val source = createBaseSourceActor(sourceId, workspaceId, name)!!.withSourceDefinitionId(sourceDefinition.sourceDefinitionId)
     sourceServiceJooqImpl.writeSourceConnectionNoSecrets(source)
     return source
   }
 
-  @Throws(IOException::class)
-  fun createActorForActorDefinition(destinationDefinition: StandardDestinationDefinition): DestinationConnection {
+  fun createActorForActorDefinition(
+    destinationDefinition: StandardDestinationDefinition,
+    destinationId: UUID = UUID.randomUUID(),
+    workspaceId: UUID = this.workspaceId,
+    name: String = "destination",
+  ): DestinationConnection {
     val destination =
-      createBaseDestinationActor()!!.withDestinationDefinitionId(destinationDefinition.destinationDefinitionId)
+      createBaseDestinationActor(destinationId, workspaceId, name)!!.withDestinationDefinitionId(destinationDefinition.destinationDefinitionId)
     destinationServiceJooqImpl.writeDestinationConnectionNoSecrets(destination)
     return destination
   }
 
-  private fun createBaseDestinationActor(): DestinationConnection? =
+  private fun createBaseDestinationActor(
+    destinationId: UUID,
+    workspaceId: UUID,
+    name: String,
+  ): DestinationConnection? =
     DestinationConnection()
-      .withDestinationId(UUID.randomUUID())
+      .withDestinationId(destinationId)
       .withWorkspaceId(workspaceId)
-      .withName("destination")
+      .withName(name)
 
-  private fun createBaseSourceActor(): SourceConnection? =
+  private fun createBaseSourceActor(
+    sourceId: UUID,
+    workspaceId: UUID,
+    name: String,
+  ): SourceConnection? =
     SourceConnection()
-      .withSourceId(UUID.randomUUID())
+      .withSourceId(sourceId)
       .withWorkspaceId(workspaceId)
-      .withName("source")
+      .withName(name)
 
-  private fun createBaseOrganization(): Organization =
-    Organization()
-      .withOrganizationId(organizationId)
-      .withName("organization")
-      .withEmail("org@airbyte.io")
+  fun createOrganization(
+    organizationId: UUID = this.organizationId,
+    name: String = "organization",
+    email: String = "org@airbyte.io",
+  ): Organization {
+    val organization =
+      Organization()
+        .withOrganizationId(organizationId)
+        .withName(name)
+        .withEmail(email)
+    organizationServiceJooqImpl.writeOrganization(organization)
+    return organization
+  }
 
-  private fun createBaseDataplaneGroup(): DataplaneGroup? =
-    DataplaneGroup()
-      .withId(dataplaneGroupId)
-      .withOrganizationId(organizationId)
-      .withName("test")
-      .withEnabled(true)
-      .withTombstone(false)
+  fun createDataplaneGroup(
+    id: UUID = this.dataplaneGroupId,
+    organizationId: UUID = this.organizationId,
+    name: String = "test",
+    enabled: Boolean = true,
+    tombstone: Boolean = false,
+  ): DataplaneGroup {
+    val dataplaneGroup =
+      DataplaneGroup()
+        .withId(id)
+        .withOrganizationId(organizationId)
+        .withName(name)
+        .withEnabled(enabled)
+        .withTombstone(tombstone)
+    dataplaneGroupServiceDataImpl.writeDataplaneGroup(dataplaneGroup)
+    return dataplaneGroup
+  }
 
-  private fun createBaseWorkspace(): StandardWorkspace =
-    StandardWorkspace()
-      .withWorkspaceId(workspaceId)
-      .withOrganizationId(organizationId)
-      .withName("default")
-      .withSlug("workspace-slug")
-      .withInitialSetupComplete(false)
-      .withTombstone(false)
-      .withDataplaneGroupId(dataplaneGroupId)
+  fun createWorkspace(
+    workspaceId: UUID = this.workspaceId,
+    organizationId: UUID = this.organizationId,
+    dataplaneGroupId: UUID = this.dataplaneGroupId,
+    name: String = "default",
+    slug: String = "workspace-slug",
+    initialSetupComplete: Boolean = false,
+    tombstone: Boolean = false,
+  ): StandardWorkspace {
+    val workspace =
+      StandardWorkspace()
+        .withWorkspaceId(workspaceId)
+        .withOrganizationId(organizationId)
+        .withName(name)
+        .withSlug(slug)
+        .withInitialSetupComplete(initialSetupComplete)
+        .withTombstone(tombstone)
+        .withDataplaneGroupId(dataplaneGroupId)
+    workspaceServiceJooqImpl.writeStandardWorkspaceNoSecrets(workspace)
+    return workspace
+  }
 
-  private fun createSecondWorkspace(): StandardWorkspace =
-    StandardWorkspace()
-      .withWorkspaceId(UUID.randomUUID())
-      .withOrganizationId(organizationId)
-      .withName("second")
-      .withSlug("second-workspace-slug")
-      .withInitialSetupComplete(false)
-      .withTombstone(false)
-      .withDataplaneGroupId(dataplaneGroupId)
+  fun createSecondWorkspace(
+    workspaceId: UUID = UUID.randomUUID(),
+    organizationId: UUID = this.organizationId,
+    dataplaneGroupId: UUID = this.dataplaneGroupId,
+    name: String = "second",
+    slug: String = "second-workspace-slug",
+    initialSetupComplete: Boolean = false,
+    tombstone: Boolean = false,
+  ): StandardWorkspace {
+    val workspace =
+      StandardWorkspace()
+        .withWorkspaceId(workspaceId)
+        .withOrganizationId(organizationId)
+        .withName(name)
+        .withSlug(slug)
+        .withInitialSetupComplete(initialSetupComplete)
+        .withTombstone(tombstone)
+        .withDataplaneGroupId(dataplaneGroupId)
+    workspaceServiceJooqImpl.writeStandardWorkspaceNoSecrets(workspace)
+    return workspace
+  }
 
   companion object {
     private fun createBaseActorDefVersion(

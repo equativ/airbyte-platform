@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.domain.services.storage
@@ -87,7 +87,7 @@ class ConnectorObjectStorageService(
   }
 
   private fun getJobDestinationVersion(job: Job): ActorDefinitionVersion? {
-    if (job.config?.configType != JobConfig.ConfigType.SYNC) return null
+    if (job.config.configType != JobConfig.ConfigType.SYNC) return null
 
     val destinationVersionId = job.config.sync.destinationDefinitionVersionId
     return try {

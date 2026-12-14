@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker.io
@@ -156,7 +156,6 @@ class DestinationTimeoutMonitor(
     return false
   }
 
-  @Throws(Exception::class)
   override fun close() {
   }
 

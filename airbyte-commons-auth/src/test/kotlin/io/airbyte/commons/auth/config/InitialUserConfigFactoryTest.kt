@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.auth.config
@@ -46,8 +46,8 @@ class InitialUserConfigFactoryTest {
     Assertions.assertTrue(initialUserConfig.isPresent)
     Assertions.assertEquals("test@airbyte.io", initialUserConfig.get().email)
     Assertions.assertEquals("myPassword", initialUserConfig.get().password)
-    Assertions.assertNull(initialUserConfig.get().firstName)
-    Assertions.assertNull(initialUserConfig.get().lastName)
+    Assertions.assertEquals("", initialUserConfig.get().firstName)
+    Assertions.assertEquals("", initialUserConfig.get().lastName)
   }
 
   @Test

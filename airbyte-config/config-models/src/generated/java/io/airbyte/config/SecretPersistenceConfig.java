@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config;
@@ -261,7 +261,8 @@ public class SecretPersistenceConfig implements Serializable {
     TESTING("testing"),
     GOOGLE("google"),
     VAULT("vault"),
-    AWS("aws");
+    AWS("aws"),
+    AZURE("azure");
 
     private final String value;
     private final static Map<String, SecretPersistenceType> CONSTANTS = new HashMap<String, SecretPersistenceType>();

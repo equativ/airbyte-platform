@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.tracker
@@ -20,15 +20,12 @@ import io.airbyte.config.StandardSyncSummary
 import io.airbyte.config.SyncStats
 import io.airbyte.persistence.job.tracker.TrackingMetadata.generateJobAttemptMetadata
 import io.airbyte.persistence.job.tracker.TrackingMetadata.generateSyncMetadata
-import org.junit.Assert
-import org.junit.jupiter.api.Assertions
+import io.mockk.every
+import io.mockk.mockk
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.whenever
 import java.nio.file.Path
-import java.util.List
-import java.util.Map
-import java.util.Optional
 import java.util.UUID
 
 internal class TrackingMetadataTest {
@@ -37,46 +34,36 @@ internal class TrackingMetadataTest {
     val connectionId = UUID.randomUUID()
     val sourceId = UUID.randomUUID()
     val destinationId = UUID.randomUUID()
-    val standardSync = mock<StandardSync>()
+    val standardSync = mockk<StandardSync>(relaxed = true)
 
     // set all the required values for a valid connection
-    whenever(standardSync.getConnectionId()).thenReturn(connectionId)
-    whenever(standardSync.getName()).thenReturn("connection-name")
-    whenever(standardSync.getManual()).thenReturn(true)
-    whenever(standardSync.getSourceId()).thenReturn(sourceId)
-    whenever(standardSync.getDestinationId()).thenReturn(destinationId)
-    whenever(standardSync.getCatalog()).thenReturn(
-      mock<ConfiguredAirbyteCatalog>(),
-    )
-    whenever(standardSync.getResourceRequirements()).thenReturn(ResourceRequirements())
-
-    // make sure to use a null for resources
-    whenever(standardSync.getCatalog()).thenReturn(
-      mock<ConfiguredAirbyteCatalog>(),
-    )
+    every { standardSync.connectionId } returns connectionId
+    every { standardSync.name } returns "connection-name"
+    every { standardSync.manual } returns true
+    every { standardSync.sourceId } returns sourceId
+    every { standardSync.destinationId } returns destinationId
+    every { standardSync.catalog } returns mockk<ConfiguredAirbyteCatalog>()
+    every { standardSync.resourceRequirements } returns ResourceRequirements()
+    every { standardSync.namespaceDefinition } returns null
+    every { standardSync.prefix } returns null
+    every { standardSync.operationIds } returns null
 
     // try to generate metadata
     val expected =
-      Map.of<String?, Any?>(
-        "connection_id",
-        connectionId,
-        "frequency",
-        "manual",
-        "operation_count",
-        0,
-        "table_prefix",
-        false,
-        "source_id",
-        sourceId,
-        "destination_id",
-        destinationId,
+      mapOf(
+        "connection_id" to connectionId,
+        "frequency" to "manual",
+        "operation_count" to 0,
+        "table_prefix" to false,
+        "source_id" to sourceId,
+        "destination_id" to destinationId,
       )
     val actual = generateSyncMetadata(standardSync)
-    Assertions.assertEquals(expected, actual)
+    assertEquals(expected, actual)
   }
 
   @Test
-  fun testgenerateJobAttemptMetadataWithNulls() {
+  fun testGenerateJobAttemptMetadataWithNulls() {
     val syncStats =
       SyncStats()
         .withRecordsCommitted(10L)
@@ -88,56 +75,54 @@ internal class TrackingMetadataTest {
         .withMaxSecondsBetweenStateMessageEmittedandCommitted(null)
     val standardSyncSummary = StandardSyncSummary().withTotalStats(syncStats)
     val standardSyncOutput = StandardSyncOutput().withStandardSyncSummary(standardSyncSummary)
-    val attemptSyncConfig = mock<AttemptSyncConfig>()
+    val attemptSyncConfig = mockk<AttemptSyncConfig>()
     val jobOutput = JobOutput().withSync(standardSyncOutput)
     val attempt = Attempt(0, 10L, Path.of("test"), attemptSyncConfig, jobOutput, AttemptStatus.SUCCEEDED, null, null, 100L, 100L, 99L)
-    val job = Job(1, ConfigType.SYNC, UNUSED, JobConfig(), List.of<Attempt>(attempt), JobStatus.PENDING, 0L, 0, 0, true)
+    val job = Job(1, ConfigType.SYNC, UNUSED, JobConfig(), listOf(attempt), JobStatus.PENDING, 0L, 0, 0, true)
 
     val actual = generateJobAttemptMetadata(job)
     val expected =
-      Map.of<String?, Any?>(
-        "mean_seconds_before_source_state_message_emitted",
-        2L,
-        "mean_seconds_between_state_message_emit_and_commit",
-        5L,
-        "max_seconds_before_source_state_message_emitted",
-        8L,
+      mapOf(
+        "mean_seconds_before_source_state_message_emitted" to 2L,
+        "mean_seconds_between_state_message_emit_and_commit" to 5L,
+        "max_seconds_before_source_state_message_emitted" to 8L,
       )
-    Assertions.assertEquals(expected, actual)
+    assertEquals(expected, actual)
   }
 
   @Test
   fun testGenerateJobAttemptMetadataToleratesNullInputs() {
     // Null job.
-    Assert.assertTrue(generateJobAttemptMetadata(null).isEmpty())
+    assertTrue(generateJobAttemptMetadata(null).isEmpty())
 
     // There is a job, but it has no attempts.
-    val jobWithNoAttempts = Job(1, ConfigType.SYNC, UNUSED, JobConfig(), mutableListOf<Attempt>(), JobStatus.PENDING, 0L, 0, 0, true)
-    Assert.assertTrue(generateJobAttemptMetadata(jobWithNoAttempts).isEmpty())
+    val jobWithNoAttempts = Job(1, ConfigType.SYNC, UNUSED, JobConfig(), mutableListOf(), JobStatus.PENDING, 0L, 0, 0, true)
+    assertTrue(generateJobAttemptMetadata(jobWithNoAttempts).isEmpty())
 
     // There is a job, and it has an attempt, but the attempt has null output.
-    val mockAttemptWithNullOutput = mock<Attempt>()
-    whenever(mockAttemptWithNullOutput.getOutput()).thenReturn(null)
+    val mockAttemptWithNullOutput = mockk<Attempt>()
+    every { mockAttemptWithNullOutput.output } returns null
     val jobWithNullOutput =
-      Job(1, ConfigType.SYNC, UNUSED, JobConfig(), List.of<Attempt>(mockAttemptWithNullOutput), JobStatus.PENDING, 0L, 0, 0, true)
-    Assert.assertTrue(generateJobAttemptMetadata(jobWithNullOutput).isEmpty())
+      Job(1, ConfigType.SYNC, UNUSED, JobConfig(), listOf(mockAttemptWithNullOutput), JobStatus.PENDING, 0L, 0, 0, true)
+    assertTrue(generateJobAttemptMetadata(jobWithNullOutput).isEmpty())
 
     // There is a job, and it has an attempt, but the attempt has empty output.
-    val mockAttemptWithEmptyOutput = mock<Attempt>()
-    whenever(mockAttemptWithEmptyOutput.getOutput()).thenReturn(Optional.empty<JobOutput>())
+    val mockAttemptWithEmptyOutput = mockk<Attempt>()
+    every { mockAttemptWithEmptyOutput.output } returns null
     val jobWithEmptyOutput =
-      Job(1, ConfigType.SYNC, UNUSED, JobConfig(), List.of<Attempt>(mockAttemptWithNullOutput), JobStatus.PENDING, 0L, 0, 0, true)
-    Assert.assertTrue(generateJobAttemptMetadata(jobWithEmptyOutput).isEmpty())
+      Job(1, ConfigType.SYNC, UNUSED, JobConfig(), listOf(mockAttemptWithNullOutput), JobStatus.PENDING, 0L, 0, 0, true)
+    assertTrue(generateJobAttemptMetadata(jobWithEmptyOutput).isEmpty())
 
     // There is a job, and it has an attempt, and the attempt has output, but the output has no sync
     // info.
-    val mockAttemptWithOutput = mock<Attempt>()
-    val mockJobOutputWithoutSync = mock<JobOutput>()
-    whenever(mockAttemptWithOutput.getOutput()).thenReturn(Optional.of<JobOutput>(mockJobOutputWithoutSync))
-    whenever(mockJobOutputWithoutSync.getSync()).thenReturn(null)
+    val mockAttemptWithOutput = mockk<Attempt>()
+    val mockJobOutputWithoutSync = mockk<JobOutput>()
+    every { mockAttemptWithOutput.output } returns mockJobOutputWithoutSync
+    every { mockJobOutputWithoutSync.sync } returns null
+
     val jobWithoutSyncInfo =
-      Job(1, ConfigType.SYNC, UNUSED, JobConfig(), List.of<Attempt>(mockAttemptWithOutput), JobStatus.PENDING, 0L, 0, 0, true)
-    Assert.assertTrue(generateJobAttemptMetadata(jobWithoutSyncInfo).isEmpty())
+      Job(1, ConfigType.SYNC, UNUSED, JobConfig(), listOf(mockAttemptWithOutput), JobStatus.PENDING, 0L, 0, 0, true)
+    assertTrue(generateJobAttemptMetadata(jobWithoutSyncInfo).isEmpty())
   }
 
   companion object {

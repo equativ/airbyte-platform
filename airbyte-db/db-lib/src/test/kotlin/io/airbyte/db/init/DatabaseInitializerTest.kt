@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.init
@@ -19,7 +19,6 @@ internal class DatabaseInitializerTest {
   fun testExceptionHandling() {
     val initializer: DatabaseInitializer =
       object : DatabaseInitializer {
-        @Throws(DatabaseInitializationException::class)
         override fun initialize(): Unit = throw DatabaseInitializationException("test")
 
         override val databaseAvailabilityCheck = null

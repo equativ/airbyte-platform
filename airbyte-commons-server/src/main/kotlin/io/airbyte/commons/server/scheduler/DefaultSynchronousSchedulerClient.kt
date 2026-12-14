@@ -1,20 +1,15 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.scheduler
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Charsets
-import com.google.common.hash.HashFunction
-import com.google.common.hash.Hashing
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.lang.Exceptions
+import io.airbyte.commons.security.md5
 import io.airbyte.commons.server.handlers.helpers.ContextBuilder
 import io.airbyte.commons.temporal.TemporalClient
-import io.airbyte.commons.temporal.TemporalJobType
 import io.airbyte.commons.temporal.TemporalResponse
-import io.airbyte.commons.temporal.TemporalTaskQueueUtils.getTaskQueue
 import io.airbyte.commons.version.Version
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.ActorType
@@ -33,7 +28,8 @@ import io.airbyte.config.WorkloadPriority
 import io.airbyte.config.helpers.ResourceRequirementsUtils.getResourceRequirementsForJobType
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper.Companion.getDockerImageName
 import io.airbyte.config.persistence.ConfigInjector
-import io.airbyte.config.secrets.buildConfigWithSecretRefsJava
+import io.airbyte.config.secrets.InlinedConfigWithSecretRefs
+import io.airbyte.config.secrets.toConfigWithRefs
 import io.airbyte.domain.models.ActorId
 import io.airbyte.domain.models.WorkspaceId
 import io.airbyte.domain.services.secrets.SecretReferenceService
@@ -44,11 +40,12 @@ import io.airbyte.persistence.job.tracker.JobTracker
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.annotation.Nullable
-import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import java.util.function.Function
 import java.util.function.Supplier
+
+private val log = KotlinLogging.logger {}
 
 /**
  * Temporal job client for synchronous jobs (i.e. spec, check, discover).
@@ -62,7 +59,6 @@ class DefaultSynchronousSchedulerClient(
   private val contextBuilder: ContextBuilder,
   private val secretReferenceService: SecretReferenceService,
 ) : SynchronousSchedulerClient {
-  @Throws(IOException::class)
   override fun createSourceCheckConnectionJob(
     source: SourceConnection,
     sourceVersion: ActorDefinitionVersion,
@@ -81,7 +77,7 @@ class DefaultSynchronousSchedulerClient(
 
     val sourceConfig =
       if (source.sourceId == null) {
-        buildConfigWithSecretRefsJava(injectedConfig)
+        InlinedConfigWithSecretRefs(injectedConfig).toConfigWithRefs()
       } else {
         secretReferenceService.getConfigWithSecretReferences(
           ActorId(source.sourceId),
@@ -103,15 +99,13 @@ class DefaultSynchronousSchedulerClient(
     val jobId = UUID.randomUUID()
     val jobReportingContext =
       ConnectorJobReportingContext(jobId, dockerImage, sourceVersion.releaseStage, sourceVersion.internalSupportLevel)
-    val taskQueue = getTaskQueue(TemporalJobType.CHECK_CONNECTION)
-
     val context = contextBuilder.fromSource(source)
 
     return execute(
       ConfigType.CHECK_CONNECTION_SOURCE,
       jobReportingContext,
       source.sourceDefinitionId,
-      { temporalClient.submitCheckConnection(UUID.randomUUID(), 0, source.workspaceId, taskQueue, jobCheckConnectionConfig, context) },
+      { temporalClient.submitCheckConnection(UUID.randomUUID(), 0, source.workspaceId, jobCheckConnectionConfig, context) },
       { obj: ConnectorJobOutput -> obj.checkConnection },
       source.workspaceId,
       source.sourceId,
@@ -119,7 +113,6 @@ class DefaultSynchronousSchedulerClient(
     )
   }
 
-  @Throws(IOException::class)
   override fun createDestinationCheckConnectionJob(
     destination: DestinationConnection,
     destinationVersion: ActorDefinitionVersion,
@@ -138,7 +131,7 @@ class DefaultSynchronousSchedulerClient(
 
     val destinationConfig =
       if (destination.destinationId == null) {
-        buildConfigWithSecretRefsJava(injectedConfig)
+        InlinedConfigWithSecretRefs(injectedConfig).toConfigWithRefs()
       } else {
         secretReferenceService.getConfigWithSecretReferences(
           ActorId(destination.destinationId),
@@ -160,15 +153,13 @@ class DefaultSynchronousSchedulerClient(
     val jobId = UUID.randomUUID()
     val jobReportingContext =
       ConnectorJobReportingContext(jobId, dockerImage, destinationVersion.releaseStage, destinationVersion.internalSupportLevel)
-    val taskQueue = getTaskQueue(TemporalJobType.CHECK_CONNECTION)
-
     val context = contextBuilder.fromDestination(destination)
 
     return execute(
       ConfigType.CHECK_CONNECTION_DESTINATION,
       jobReportingContext,
       destination.destinationDefinitionId,
-      { temporalClient.submitCheckConnection(jobId, 0, destination.workspaceId, taskQueue, jobCheckConnectionConfig, context) },
+      { temporalClient.submitCheckConnection(jobId, 0, destination.workspaceId, jobCheckConnectionConfig, context) },
       { obj: ConnectorJobOutput -> obj.checkConnection },
       destination.workspaceId,
       destination.destinationId,
@@ -176,7 +167,6 @@ class DefaultSynchronousSchedulerClient(
     )
   }
 
-  @Throws(IOException::class)
   override fun createDiscoverSchemaJob(
     source: SourceConnection,
     sourceVersion: ActorDefinitionVersion,
@@ -207,30 +197,21 @@ class DefaultSynchronousSchedulerClient(
         .withDockerImage(dockerImage)
         .withProtocolVersion(Version(sourceVersion.protocolVersion))
         .withSourceId(source.sourceId.toString())
-        .withConfigHash(
-          HASH_FUNCTION
-            .hashBytes(
-              Jsons.serialize(source.configuration).toByteArray(
-                Charsets.UTF_8,
-              ),
-            ).toString(),
-        ).withConnectorVersion(sourceVersion.dockerImageTag)
+        .withConfigHash(Jsons.serialize(source.configuration).toByteArray(Charsets.UTF_8).md5())
+        .withConnectorVersion(sourceVersion.dockerImageTag)
         .withIsCustomConnector(isCustomConnector)
         .withResourceRequirements(actorDefinitionResourceRequirements)
 
     val jobId = UUID.randomUUID()
     val jobReportingContext =
       ConnectorJobReportingContext(jobId, dockerImage, sourceVersion.releaseStage, sourceVersion.internalSupportLevel)
-
-    val taskQueue = getTaskQueue(TemporalJobType.DISCOVER_SCHEMA)
-
     val context = contextBuilder.fromSource(source)
 
     return execute(
       ConfigType.DISCOVER_SCHEMA,
       jobReportingContext,
       source.sourceDefinitionId,
-      { temporalClient.submitDiscoverSchema(jobId, 0, source.workspaceId, taskQueue, jobDiscoverCatalogConfig, context, priority) },
+      { temporalClient.submitDiscoverSchema(jobId, 0, source.workspaceId, jobDiscoverCatalogConfig, context, priority) },
       { obj: ConnectorJobOutput -> obj.discoverCatalogId },
       source.workspaceId,
       source.sourceId,
@@ -238,7 +219,6 @@ class DefaultSynchronousSchedulerClient(
     )
   }
 
-  @Throws(IOException::class)
   override fun createDestinationDiscoverJob(
     destination: DestinationConnection,
     destinationDefinition: StandardDestinationDefinition,
@@ -270,23 +250,14 @@ class DefaultSynchronousSchedulerClient(
         .withDockerImage(dockerImage)
         .withProtocolVersion(Version(destinationVersion.protocolVersion))
         .withSourceId(destination.destinationId.toString())
-        .withConfigHash(
-          HASH_FUNCTION
-            .hashBytes(
-              Jsons.serialize(destination.configuration).toByteArray(
-                Charsets.UTF_8,
-              ),
-            ).toString(),
-        ).withConnectorVersion(destinationVersion.dockerImageTag)
+        .withConfigHash(Jsons.serialize(destination.configuration).toByteArray(Charsets.UTF_8).md5())
+        .withConnectorVersion(destinationVersion.dockerImageTag)
         .withIsCustomConnector(destinationDefinition.custom)
         .withResourceRequirements(actorDefResourceRequirements)
 
     val jobId = UUID.randomUUID()
     val jobReportingContext =
       ConnectorJobReportingContext(jobId, dockerImage, destinationVersion.releaseStage, destinationVersion.internalSupportLevel)
-
-    val taskQueue = getTaskQueue(TemporalJobType.DISCOVER_SCHEMA)
-
     val context = contextBuilder.fromDestination(destination)
 
     return execute(
@@ -298,7 +269,6 @@ class DefaultSynchronousSchedulerClient(
           jobId,
           0,
           destination.workspaceId,
-          taskQueue,
           jobDiscoverCatalogConfig,
           context,
           WorkloadPriority.HIGH,
@@ -333,7 +303,7 @@ class DefaultSynchronousSchedulerClient(
     )
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun <T> execute(
     configType: ConfigType,
     jobContext: ConnectorJobReportingContext,
@@ -436,7 +406,7 @@ class DefaultSynchronousSchedulerClient(
     workspaceId: UUID?,
     @Nullable actorType: ActorType?,
   ) {
-    Exceptions.swallow {
+    runCatching {
       when (configType) {
         ConfigType.CHECK_CONNECTION_SOURCE ->
           jobErrorReporter.reportSourceCheckJobFailure(
@@ -470,17 +440,8 @@ class DefaultSynchronousSchedulerClient(
           )
 
         else ->
-          log.error(
-            "Tried to report job failure for type {}, but this job type is not supported",
-            configType,
-          )
+          log.error { "Tried to report job failure for type $configType, but this job type is not supported" }
       }
-    }
-  }
-
-  companion object {
-    private val log = KotlinLogging.logger {}
-
-    private val HASH_FUNCTION: HashFunction = Hashing.md5()
+    }.onFailure { log.error(it) { "Failed to report the $configType job failure" } }
   }
 }

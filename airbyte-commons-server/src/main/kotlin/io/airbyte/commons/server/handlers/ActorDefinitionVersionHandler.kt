@@ -1,18 +1,19 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import datadog.trace.api.Trace
-import io.airbyte.api.model.generated.ActorDefinitionVersionBreakingChanges
-import io.airbyte.api.model.generated.ActorDefinitionVersionRead
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.GetActorDefinitionVersionDefaultRequestBody
-import io.airbyte.api.model.generated.ResolveActorDefinitionVersionRequestBody
-import io.airbyte.api.model.generated.ResolveActorDefinitionVersionResponse
-import io.airbyte.api.model.generated.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.ActorDefinitionVersionRead
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.GetActorDefinitionVersionDefaultRequestBody
+import io.airbyte.api.server.generated.models.ResolveActorDefinitionVersionRequestBody
+import io.airbyte.api.server.generated.models.ResolveActorDefinitionVersionResponse
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SupportLevel
+import io.airbyte.api.server.generated.models.SupportState
+import io.airbyte.commons.annotation.InternalForTesting
+import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.errors.NotFoundException
 import io.airbyte.commons.server.handlers.helpers.ActorDefinitionHandlerHelper
@@ -21,14 +22,12 @@ import io.airbyte.config.ActorType
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper.ActorDefinitionVersionWithOverrideStatus
 import io.airbyte.config.persistence.ActorDefinitionVersionResolver
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.SourceService
-import io.airbyte.validation.json.JsonValidationException
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
-import java.io.IOException
 import java.util.UUID
 
 /**
@@ -47,13 +46,7 @@ open class ActorDefinitionVersionHandler
     private val actorDefinitionHandlerHelper: ActorDefinitionHandlerHelper,
     private val apiPojoConverters: ApiPojoConverters,
   ) {
-    @Trace
-    @Throws(
-      JsonValidationException::class,
-      IOException::class,
-      ConfigNotFoundException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
+    @WithSpan
     fun getActorDefinitionVersionForSourceId(sourceIdRequestBody: SourceIdRequestBody): ActorDefinitionVersionRead {
       val sourceConnection = sourceService.getSourceConnection(sourceIdRequestBody.sourceId)
       val sourceDefinition = sourceService.getSourceDefinitionFromSource(sourceConnection.sourceId)
@@ -66,7 +59,6 @@ open class ActorDefinitionVersionHandler
       return createActorDefinitionVersionRead(versionWithOverrideStatus)
     }
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     private fun getDefaultVersion(
       actorType: ActorType,
       actorDefinitionId: UUID,
@@ -82,18 +74,16 @@ open class ActorDefinitionVersionHandler
           )
       }
 
-    @Throws(IOException::class)
     fun getDefaultVersion(actorDefinitionVersionDefaultRequestBody: GetActorDefinitionVersionDefaultRequestBody): ActorDefinitionVersionRead {
       val version =
         actorDefinitionService.getDefaultVersionForActorDefinitionIdOptional(actorDefinitionVersionDefaultRequestBody.actorDefinitionId)
       return createActorDefinitionVersionRead(ActorDefinitionVersionWithOverrideStatus(version.get(), false))
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     fun resolveActorDefinitionVersionByTag(resolveVersionReq: ResolveActorDefinitionVersionRequestBody): ResolveActorDefinitionVersionResponse {
       val actorDefinitionId = resolveVersionReq.actorDefinitionId
-      val actorType = apiPojoConverters.toInternalActorType(resolveVersionReq.actorType)
-      val defaultVersion = getDefaultVersion(actorType!!, actorDefinitionId)
+      val actorType = resolveVersionReq.actorType.convertTo<io.airbyte.config.ActorType>()
+      val defaultVersion = getDefaultVersion(actorType, actorDefinitionId)
 
       val optResolvedVersion =
         actorDefinitionVersionResolver.resolveVersionForTag(
@@ -115,23 +105,18 @@ open class ActorDefinitionVersionHandler
 
       val resolvedVersion = optResolvedVersion.get()
 
-      return ResolveActorDefinitionVersionResponse()
-        .versionId(resolvedVersion.versionId)
-        .dockerImageTag(resolvedVersion.dockerImageTag)
-        .dockerRepository(resolvedVersion.dockerRepository)
-        .supportRefreshes(resolvedVersion.supportsRefreshes)
-        .supportFileTransfer(resolvedVersion.supportsFileTransfer)
-        .supportDataActivation(resolvedVersion.supportsDataActivation)
-        .connectorIPCOptions(resolvedVersion.connectorIPCOptions)
+      return ResolveActorDefinitionVersionResponse(
+        versionId = resolvedVersion.versionId,
+        dockerImageTag = resolvedVersion.dockerImageTag,
+        dockerRepository = resolvedVersion.dockerRepository,
+        supportRefreshes = resolvedVersion.supportsRefreshes,
+        supportFileTransfer = resolvedVersion.supportsFileTransfer,
+        supportDataActivation = resolvedVersion.supportsDataActivation,
+        connectorIPCOptions = resolvedVersion.connectorIPCOptions,
+      )
     }
 
-    @Trace
-    @Throws(
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-      IOException::class,
-      ConfigNotFoundException::class,
-    )
+    @WithSpan
     fun getActorDefinitionVersionForDestinationId(destinationIdRequestBody: DestinationIdRequestBody): ActorDefinitionVersionRead {
       val destinationConnection = destinationService.getDestinationConnection(destinationIdRequestBody.destinationId)
       val destinationDefinition =
@@ -145,31 +130,28 @@ open class ActorDefinitionVersionHandler
       return createActorDefinitionVersionRead(versionWithOverrideStatus)
     }
 
-    @VisibleForTesting
-    @Throws(IOException::class)
+    @InternalForTesting
     fun createActorDefinitionVersionRead(versionWithOverrideStatus: ActorDefinitionVersionWithOverrideStatus): ActorDefinitionVersionRead {
       val actorDefinitionVersion = versionWithOverrideStatus.actorDefinitionVersion
-      val advRead =
-        ActorDefinitionVersionRead()
-          .dockerRepository(actorDefinitionVersion.dockerRepository)
-          .dockerImageTag(actorDefinitionVersion.dockerImageTag)
-          .supportsRefreshes(actorDefinitionVersion.supportsRefreshes)
-          .supportState(apiPojoConverters.toApiSupportState(actorDefinitionVersion.supportState))
-          .supportLevel(apiPojoConverters.toApiSupportLevel(actorDefinitionVersion.supportLevel))
-          .cdkVersion(actorDefinitionVersion.cdkVersion)
-          .lastPublished(apiPojoConverters.toOffsetDateTime(actorDefinitionVersion.lastPublished))
-          .isVersionOverrideApplied(versionWithOverrideStatus.isOverrideApplied)
-          .supportsFileTransfer(actorDefinitionVersion.supportsFileTransfer)
-          .supportsDataActivation(actorDefinitionVersion.supportsDataActivation)
-          .connectorIPCOptions(actorDefinitionVersion.connectorIPCOptions)
-
       val breakingChanges =
-        actorDefinitionHandlerHelper.getVersionBreakingChanges(actorDefinitionVersion)
-      breakingChanges.ifPresent { breakingChanges: ActorDefinitionVersionBreakingChanges? ->
-        advRead.breakingChanges =
-          breakingChanges
-      }
+        actorDefinitionHandlerHelper
+          .getVersionBreakingChanges(actorDefinitionVersion)
+          .orElse(null)
 
-      return advRead
+      return ActorDefinitionVersionRead(
+        dockerRepository = actorDefinitionVersion.dockerRepository,
+        dockerImageTag = actorDefinitionVersion.dockerImageTag,
+        supportsRefreshes = actorDefinitionVersion.supportsRefreshes,
+        // support_state is a NOT NULL column
+        supportState = apiPojoConverters.toApiSupportState(actorDefinitionVersion.supportState)!!.convertTo<SupportState>(),
+        supportLevel = apiPojoConverters.toApiSupportLevel(actorDefinitionVersion.supportLevel).convertTo<SupportLevel>(),
+        cdkVersion = actorDefinitionVersion.cdkVersion,
+        lastPublished = apiPojoConverters.toOffsetDateTime(actorDefinitionVersion.lastPublished),
+        isVersionOverrideApplied = versionWithOverrideStatus.isOverrideApplied,
+        supportsFileTransfer = actorDefinitionVersion.supportsFileTransfer,
+        supportsDataActivation = actorDefinitionVersion.supportsDataActivation,
+        connectorIPCOptions = actorDefinitionVersion.connectorIPCOptions,
+        breakingChanges = breakingChanges,
+      )
     }
   }

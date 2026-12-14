@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.connector.rollout.shared.models
 
-import io.airbyte.api.model.generated.ConnectorRolloutActorSelectionInfo
-import io.airbyte.api.model.generated.ConnectorRolloutActorSyncInfo
+import io.airbyte.api.server.generated.models.ConnectorRolloutActorSelectionInfo
+import io.airbyte.api.server.generated.models.ConnectorRolloutActorSyncInfo
 import io.airbyte.config.ConnectorEnumRolloutState
 import io.airbyte.config.ConnectorEnumRolloutStrategy
 import java.time.OffsetDateTime

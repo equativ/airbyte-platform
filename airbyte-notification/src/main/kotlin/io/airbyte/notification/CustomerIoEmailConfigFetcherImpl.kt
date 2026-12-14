@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.notification
@@ -18,7 +18,7 @@ private val log = KotlinLogging.logger { }
  * Fetch the configuration to send a notification using customerIo.
  */
 @Singleton
-@Requires(property = "airbyte.notification.customerio.apikey", notEquals = "")
+@Requires(property = "airbyte.notification.customerio.api-key", pattern = ".+")
 class CustomerIoEmailConfigFetcherImpl(
   private val airbyteApiClient: AirbyteApiClient,
 ) : CustomerIoEmailConfigFetcher {

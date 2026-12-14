@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
 
-import com.google.common.annotations.VisibleForTesting
-import datadog.trace.api.Trace
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.FailureReason
 import io.airbyte.config.ReplicationAttemptSummary
@@ -16,6 +15,7 @@ import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.metrics.lib.ApmTraceConstants
 import io.airbyte.metrics.lib.ApmTraceUtils
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
 import io.airbyte.persistence.job.models.JobRunConfig
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.workers.exception.WorkerException
@@ -30,6 +30,7 @@ import io.airbyte.workload.api.domain.WorkloadCancelRequest
 import io.airbyte.workload.api.domain.WorkloadFailureRequest
 import io.airbyte.workload.api.domain.WorkloadSuccessRequest
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.io.IOException
@@ -40,16 +41,16 @@ import java.util.function.ToDoubleFunction
 
 private val logger = KotlinLogging.logger {}
 
-@VisibleForTesting
+@InternalForTesting
 internal val BYTES_TO_GB: Double = (1024 * 1024 * 1024).toDouble()
 
-@VisibleForTesting
+@InternalForTesting
 internal const val STATUS_ATTRIBUTE: String = "status"
 
-@VisibleForTesting
+@InternalForTesting
 internal const val FAILED_STATUS: String = "failed"
 
-@VisibleForTesting
+@InternalForTesting
 internal const val SUCCESS_STATUS: String = "success"
 
 private val BYTES_GAUGE_FUNCTION =
@@ -66,7 +67,7 @@ private val DURATION_GAUGE_FUNCTION =
 @Singleton
 class ReplicationJobOrchestrator(
   private val replicationInput: ReplicationInput,
-  @Named("workloadId") private val workloadId: String,
+  private val airbyteContextConfig: AirbyteContextConfig,
   @Named("jobRoot") private val jobRoot: Path,
   private val jobRunConfig: JobRunConfig,
   private val replicationWorker: ReplicationWorker,
@@ -74,8 +75,7 @@ class ReplicationJobOrchestrator(
   private val outputWriter: WorkloadOutputWriter,
   private val metricClient: MetricClient,
 ) {
-  @Trace(operationName = ApmTraceConstants.JOB_ORCHESTRATOR_OPERATION_NAME)
-  @Throws(Exception::class)
+  @WithSpan(ApmTraceConstants.JOB_ORCHESTRATOR_OPERATION_NAME)
   fun runJob(): Optional<String> {
     val sourceLauncherConfig = replicationInput.sourceLauncherConfig
     val destinationLauncherConfig = replicationInput.destinationLauncherConfig
@@ -92,10 +92,10 @@ class ReplicationJobOrchestrator(
     logger.info { "Running replication worker..." }
 
     val replicationOutput =
-      run(replicationWorker, replicationInput, jobRoot, workloadId)
+      run(replicationWorker, replicationInput, jobRoot, airbyteContextConfig.workloadId)
 
-    outputWriter.writeSyncOutput(workloadId, replicationOutput)
-    updateStatusInWorkloadApi(replicationOutput, workloadId)
+    outputWriter.writeSyncOutput(airbyteContextConfig.workloadId, replicationOutput)
+    updateStatusInWorkloadApi(replicationOutput, airbyteContextConfig.workloadId)
 
     val attributes =
       buildMetricAttributes(
@@ -154,8 +154,7 @@ class ReplicationJobOrchestrator(
     }
   }
 
-  @VisibleForTesting
-  @Throws(IOException::class)
+  @InternalForTesting
   fun updateStatusInWorkloadApi(
     replicationOutput: ReplicationOutput?,
     workloadId: String,
@@ -172,7 +171,6 @@ class ReplicationJobOrchestrator(
     }
   }
 
-  @Throws(IOException::class)
   private fun cancelWorkload(workloadId: String) {
     val req = WorkloadCancelRequest(workloadId, "Replication job has been cancelled", "orchestrator")
     workloadApiClient.workloadCancel(req)
@@ -190,7 +188,6 @@ class ReplicationJobOrchestrator(
     }
   }
 
-  @Throws(IOException::class)
   private fun failWorkload(
     workloadId: String,
     failureReason: FailureReason?,
@@ -208,12 +205,11 @@ class ReplicationJobOrchestrator(
     }
   }
 
-  @Throws(IOException::class)
   private fun succeedWorkload(workloadId: String) {
     workloadApiClient.workloadSuccess(WorkloadSuccessRequest(workloadId))
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun buildMetricAttributes(
     replicationInput: ReplicationInput,
     jobId: Long,

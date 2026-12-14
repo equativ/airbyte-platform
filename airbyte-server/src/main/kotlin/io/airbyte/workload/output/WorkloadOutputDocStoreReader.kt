@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.output
 
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.storage.StorageClient
+import io.airbyte.config.ConnectOutput
 import io.airbyte.config.ConnectorJobOutput
 import io.airbyte.config.ReplicationOutput
 import io.airbyte.metrics.MetricAttribute
@@ -27,7 +28,6 @@ class WorkloadOutputDocStoreReader(
   @Named("outputDocumentStore") val storageClient: StorageClient,
   val metricClient: MetricClient,
 ) {
-  @Throws(DocStoreAccessException::class)
   fun readConnectorOutput(workloadId: String): ConnectorJobOutput? {
     val output: String? =
       try {
@@ -39,7 +39,6 @@ class WorkloadOutputDocStoreReader(
     return output?.let { Jsons.deserialize(it, ConnectorJobOutput::class.java) }
   }
 
-  @Throws(DocStoreAccessException::class)
   fun readSyncOutput(workloadId: String): ReplicationOutput? {
     val output: String? =
       try {
@@ -54,5 +53,15 @@ class WorkloadOutputDocStoreReader(
         throw DocStoreAccessException("Unable to read output for $workloadId", e)
       }
     return output?.let { Jsons.deserialize(it, ReplicationOutput::class.java) }
+  }
+
+  fun readConnectOutput(workloadId: String): ConnectOutput? {
+    val output: String? =
+      try {
+        storageClient.read(workloadId)
+      } catch (e: Exception) {
+        throw DocStoreAccessException("Unable to read output for $workloadId", e)
+      }
+    return output?.let { Jsons.deserialize(it, ConnectOutput::class.java) }
   }
 }

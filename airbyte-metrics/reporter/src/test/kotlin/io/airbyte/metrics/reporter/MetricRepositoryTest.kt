@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.metrics.reporter
@@ -19,10 +19,8 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import java.sql.SQLException
 import java.time.OffsetDateTime
 import java.time.temporal.ChronoUnit
-import java.util.Map
 import java.util.UUID
 
 abstract class MetricRepositoryTest {
@@ -117,7 +115,6 @@ abstract class MetricRepositoryTest {
     }
 
     @Test
-    @Throws(SQLException::class)
     fun runningJobsShouldReturnZero() {
       // non-pending jobs
       ctx!!
@@ -143,7 +140,59 @@ abstract class MetricRepositoryTest {
     }
 
     @Test
-    @Throws(SQLException::class)
+    fun runningJobsWithoutQueueAreReportedUnderUnknown() {
+      // processing_task_queue is nullable: a running attempt without a queue must be counted under the
+      // unknown queue, never surface as a null key.
+      ctx!!
+        .insertInto(
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.ID,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.JOB_ID,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.STATUS,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.PROCESSING_TASK_QUEUE,
+        ).values(10L, 1L, AttemptStatus.running, SYNC_QUEUE)
+        .values(20L, 2L, AttemptStatus.running, null)
+        .execute()
+      val activeConnectionId = UUID.randomUUID()
+      ctx!!
+        .insertInto(
+          Tables.CONNECTION,
+          Tables.CONNECTION.ID,
+          Tables.CONNECTION.STATUS,
+          Tables.CONNECTION.NAMESPACE_DEFINITION,
+          Tables.CONNECTION.SOURCE_ID,
+          Tables.CONNECTION.DESTINATION_ID,
+          Tables.CONNECTION.NAME,
+          Tables.CONNECTION.CATALOG,
+          Tables.CONNECTION.MANUAL,
+        ).values(
+          activeConnectionId,
+          StatusType.active,
+          NamespaceDefinitionType.source,
+          UUID.randomUUID(),
+          UUID.randomUUID(),
+          CONN,
+          JSONB.valueOf("{}"),
+          true,
+        ).execute()
+      ctx!!
+        .insertInto(
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS.ID,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS.SCOPE,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS.STATUS,
+        ).values(1L, activeConnectionId.toString(), JobStatus.running)
+        .values(2L, activeConnectionId.toString(), JobStatus.running)
+        .execute()
+
+      val result = db!!.numberOfRunningJobsByTaskQueue()
+      Assertions.assertEquals(setOf(SYNC_QUEUE, AWS_SYNC_QUEUE, "null", Emitter.UNKNOWN), result.keys)
+      Assertions.assertEquals(1, result[SYNC_QUEUE])
+      Assertions.assertEquals(1, result[Emitter.UNKNOWN])
+      Assertions.assertEquals(0, result["null"])
+    }
+
+    @Test
     fun pendingJobsShouldReturnCorrectCount() {
       // non-pending jobs
       val connectionUuid = UUID.randomUUID()
@@ -277,7 +326,6 @@ abstract class MetricRepositoryTest {
     }
 
     @Test
-    @Throws(SQLException::class)
     fun pendingJobsShouldReturnZero() {
       val connectionUuid = UUID.randomUUID()
       val workspaceId = UUID.randomUUID()
@@ -412,7 +460,6 @@ abstract class MetricRepositoryTest {
   @Nested
   internal inner class OldestPendingJob {
     @Test
-    @Throws(SQLException::class)
     fun shouldReturnOnlyPendingSeconds() {
       val expAgeSecs = 1000
       val oldestCreateAt = OffsetDateTime.now().minus(expAgeSecs.toLong(), ChronoUnit.SECONDS)
@@ -648,6 +695,40 @@ abstract class MetricRepositoryTest {
     }
 
     @Test
+    fun runningJobsWithoutQueueReportTheirAgeUnderUnknown() {
+      // processing_task_queue is nullable: the age of a running attempt without a queue must be reported
+      // under the unknown queue, never surface as a null key.
+      val expAgeSecs = 10000
+      val oldestCreateAt = OffsetDateTime.now().minus(expAgeSecs.toLong(), ChronoUnit.SECONDS)
+      ctx!!
+        .insertInto(
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.ID,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.JOB_ID,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.STATUS,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.ATTEMPTS.PROCESSING_TASK_QUEUE,
+        ).values(10L, 1L, AttemptStatus.running, SYNC_QUEUE)
+        .values(20L, 2L, AttemptStatus.running, null)
+        .execute()
+      ctx!!
+        .insertInto(
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS.ID,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS.SCOPE,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS.STATUS,
+          io.airbyte.db.instance.jobs.jooq.generated.Tables.JOBS.CREATED_AT,
+        ).values(1L, "", JobStatus.running, OffsetDateTime.now())
+        .values(2L, "", JobStatus.running, oldestCreateAt)
+        .execute()
+
+      val result = db!!.oldestRunningJobAgeSecsByTaskQueue()
+      Assertions.assertEquals(setOf(SYNC_QUEUE, AWS_SYNC_QUEUE, "null", Emitter.UNKNOWN), result.keys)
+      // allow +/- 1 second for timing and rounding
+      Assertions.assertTrue(9999 < result[Emitter.UNKNOWN]!! && result[Emitter.UNKNOWN]!! < 10001L)
+      Assertions.assertEquals(0.0, result["null"])
+    }
+
+    @Test
     fun shouldReturnNothingIfNotApplicable() {
       ctx!!
         .insertInto(
@@ -870,7 +951,6 @@ abstract class MetricRepositoryTest {
   @Nested
   internal inner class OverallJobRuntimeForTerminalJobsInLastHour {
     @Test
-    @Throws(SQLException::class)
     fun shouldIgnoreNonTerminalJobs() {
       ctx!!
         .insertInto(
@@ -946,13 +1026,10 @@ abstract class MetricRepositoryTest {
       Assertions.assertEquals(3, res.size)
 
       val exp =
-        Map.of(
-          JobStatus.succeeded,
-          expAgeSecs * 1.0,
-          JobStatus.cancelled,
-          expAgeSecs * 1.0,
-          JobStatus.failed,
-          expAgeSecs * 1.0,
+        mapOf(
+          JobStatus.succeeded to expAgeSecs * 1.0,
+          JobStatus.cancelled to expAgeSecs * 1.0,
+          JobStatus.failed to expAgeSecs * 1.0,
         )
       Assertions.assertEquals(exp, res)
     }
@@ -1013,11 +1090,9 @@ abstract class MetricRepositoryTest {
       Assertions.assertEquals(2, res.size)
 
       val exp =
-        Map.of(
-          JobStatus.succeeded,
-          expAgeSecs * 1.0,
-          JobStatus.failed,
-          expAgeSecs * 1.0,
+        mapOf(
+          JobStatus.succeeded to expAgeSecs * 1.0,
+          JobStatus.failed to expAgeSecs * 1.0,
         )
       Assertions.assertEquals(exp, res)
     }
@@ -1032,7 +1107,6 @@ abstract class MetricRepositoryTest {
   @Nested
   internal inner class AbnormalJobsInLastDay {
     @Test
-    @Throws(SQLException::class)
     fun shouldCountInJobsWithMissingRun() {
       val updateAt = OffsetDateTime.now().minus(300, ChronoUnit.HOURS)
       val connectionId = UUID.randomUUID()
@@ -1200,7 +1274,6 @@ abstract class MetricRepositoryTest {
   @Nested
   internal inner class UnusuallyLongJobs {
     @Test
-    @Throws(SQLException::class)
     fun shouldCountJobsWithUnusuallyLongTime() {
       val connectionId = UUID.randomUUID()
       val syncConfigType = JobConfigType.sync
@@ -1336,7 +1409,6 @@ abstract class MetricRepositoryTest {
     }
 
     @Test
-    @Throws(SQLException::class)
     fun handlesNullConfigRows() {
       val connectionId = UUID.randomUUID()
       val syncConfigType = JobConfigType.sync
@@ -1446,7 +1518,6 @@ abstract class MetricRepositoryTest {
     }
 
     @Test
-    @Throws(SQLException::class)
     fun shouldNotCountInJobsWithinFifteenMinutes() {
       val connectionId = UUID.randomUUID()
       val syncConfigType = JobConfigType.sync
@@ -1559,7 +1630,6 @@ abstract class MetricRepositoryTest {
     }
 
     @Test
-    @Throws(SQLException::class)
     fun shouldSkipInsufficientJobRuns() {
       val connectionId = UUID.randomUUID()
       val syncConfigType = JobConfigType.sync

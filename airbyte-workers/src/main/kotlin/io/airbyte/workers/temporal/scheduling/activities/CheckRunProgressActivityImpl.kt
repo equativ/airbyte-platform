@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling.activities
@@ -18,7 +18,7 @@ class CheckRunProgressActivityImpl(
 ) : CheckRunProgressActivity {
   override fun checkProgress(input: CheckRunProgressActivity.Input): CheckRunProgressActivity.Output {
     try {
-      val result = checker.check(input.jobId!!, input.attemptNo!!)
+      val result = if (input.jobId != null && input.attemptNo != null) checker.check(input.jobId!!, input.attemptNo!!) else false
 
       return CheckRunProgressActivity.Output(result)
     } catch (e: IOException) {

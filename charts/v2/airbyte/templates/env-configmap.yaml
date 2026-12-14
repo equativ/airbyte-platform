@@ -1,6 +1,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-airbyte-env
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
@@ -10,20 +11,17 @@ metadata:
 data:
   {{- include "airbyte.auth.bootstrap.configVars" . | nindent 2 }}
   {{- include "airbyte.auth.identityProvider.configVars" . | nindent 2 }}
-  {{- include "airbyte.auth.instanceAdmin.enterprise.configVars" . | nindent 2 }}
   {{- include "airbyte.auth.security.configVars" . | nindent 2 }}
   {{- include "airbyte.aws.configVars" . | nindent 2 }}
   {{- include "airbyte.cluster.configVars" . | nindent 2 }}
   {{- include "airbyte.common.configVars" . | nindent 2 }}
   {{- include "airbyte.connector.configVars" . | nindent 2 }}
-  {{- include "airbyte.connectorBuilder.configVars" . | nindent 2 }}
   {{- include "airbyte.connectorRollout.configVars" . | nindent 2 }}
   {{- include "airbyte.cron.configVars" . | nindent 2 }}
   {{- include "airbyte.database.configVars" . | nindent 2 }}
   {{- include "airbyte.database.migrations.configVars" . | nindent 2 }}
-  {{- include "airbyte.datadog.configVars" . | nindent 2 }}
+  {{- include "airbyte.dataplaneGroups.configVars" . | nindent 2 }}
   {{- include "airbyte.featureFlags.configVars" . | nindent 2 }}
-  {{- include "airbyte.java.configVars" . | nindent 2 }}
   {{- include "airbyte.jobs.configVars" . | nindent 2 }}
   {{- include "airbyte.jobs.scheduling.configVars" . | nindent 2 }}
   {{- include "airbyte.jobs.errors.configVars" . | nindent 2 }}
@@ -34,9 +32,9 @@ data:
   {{- include "airbyte.logging.configVars" . | nindent 2 }}
   {{- include "airbyte.metrics.configVars" . | nindent 2 }}
   {{- include "airbyte.micronaut.configVars" . | nindent 2 }}
-  {{- include "airbyte.otel.configVars" . | nindent 2 }}
   {{- include "airbyte.secretsManager.configVars" . | nindent 2 }}
   {{- include "airbyte.server.configVars" . | nindent 2 }}
+  {{- include "airbyte.stigg.configVars" . | nindent 2 }}
   {{- include "airbyte.storage.configVars" . | nindent 2 }}
   {{- include "airbyte.temporal.cli.configVars" . | nindent 2 }}
   {{- include "airbyte.temporal.cloud.configVars" . | nindent 2 }}

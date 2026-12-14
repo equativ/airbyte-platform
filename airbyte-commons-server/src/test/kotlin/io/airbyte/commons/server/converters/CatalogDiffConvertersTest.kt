@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.converters
@@ -14,10 +14,10 @@ internal class CatalogDiffConvertersTest {
   @Test
   fun testEnumCompatibility() {
     Assertions.assertTrue(
-      isCompatible<io.airbyte.api.model.generated.StreamTransform.TransformTypeEnum, StreamTransformType>(),
+      isCompatible<io.airbyte.api.server.generated.models.StreamTransform.TransformType, StreamTransformType>(),
     )
     Assertions.assertTrue(
-      isCompatible<io.airbyte.api.model.generated.FieldTransform.TransformTypeEnum, FieldTransformType>(),
+      isCompatible<io.airbyte.api.server.generated.models.FieldTransform.TransformType, FieldTransformType>(),
     )
   }
 }

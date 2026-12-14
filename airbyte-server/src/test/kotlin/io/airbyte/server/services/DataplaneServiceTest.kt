@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.services
@@ -15,8 +15,8 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
 import org.jooq.exception.DataAccessException
-import org.junit.Assert.assertEquals
 import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -87,9 +87,9 @@ class DataplaneServiceTest {
         newEnabled,
       )
 
-    assert(updatedDataplane.id == mockDataplane.id)
-    assert(updatedDataplane.name == newName)
-    assert(updatedDataplane.enabled == newEnabled)
+    assertEquals(mockDataplane.id, updatedDataplane.id)
+    assertEquals(newName, updatedDataplane.name)
+    assertEquals(newEnabled, updatedDataplane.enabled)
   }
 
   @Test
@@ -159,7 +159,7 @@ class DataplaneServiceTest {
     val mockDataplane = createDataplane()
 
     every { dataplaneDataService.getDataplane(any()) } returns mockDataplane
-    every { dataplaneDataService.listDataplanes(any(), false) } returns listOf(mockDataplane)
+    every { dataplaneDataService.listDataplanes(any<UUID>(), false) } returns listOf(mockDataplane)
     every { serviceAccountsService.delete(mockDataplane.id) } just Runs
     every { dataplaneDataService.updateDataplane(mockDataplane.apply { tombstone = true }) } returns
       mockDataplane.apply { tombstone = true }

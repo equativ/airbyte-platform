@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.sync
@@ -23,6 +23,7 @@ import io.temporal.activity.ActivityExecutionContext
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertDoesNotThrow
+import java.time.Clock
 import java.util.concurrent.Callable
 import java.util.concurrent.atomic.AtomicReference
 
@@ -34,7 +35,7 @@ class WorkloadClientTest {
 
   @BeforeEach
   fun setup() {
-    client = spyk(WorkloadClient(workloadApiClient, outputWriter))
+    client = spyk(WorkloadClient(workloadApiClient, outputWriter, Clock.systemUTC()))
   }
 
   @Test

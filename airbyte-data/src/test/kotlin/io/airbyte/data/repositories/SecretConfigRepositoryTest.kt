@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.repositories
@@ -8,16 +8,16 @@ import io.airbyte.data.repositories.entities.Organization
 import io.airbyte.data.repositories.entities.SecretConfig
 import io.airbyte.data.repositories.entities.SecretReference
 import io.airbyte.data.repositories.entities.SecretStorage
+import io.airbyte.data.repositories.entities.Workspace
 import io.airbyte.db.instance.configs.jooq.generated.enums.SecretReferenceScopeType
 import io.airbyte.db.instance.configs.jooq.generated.enums.SecretStorageScopeType
 import io.airbyte.db.instance.configs.jooq.generated.enums.SecretStorageType
-import io.kotest.matchers.equality.shouldBeEqualToIgnoringFields
-import io.kotest.matchers.nulls.shouldBeNull
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -57,7 +57,86 @@ internal class SecretConfigRepositoryTest : AbstractConfigRepositoryTest() {
     secretReferenceRepository.deleteAll()
     secretConfigRepository.deleteAll()
     secretStorageRepository.deleteAll()
+    workspaceRepository.deleteAll()
     organizationRepository.deleteAll()
+  }
+
+  @Test
+  fun `finds agentic secret storages across organization and workspace scopes`() {
+    val agenticOrganization =
+      organizationRepository.save(
+        Organization(
+          name = "Agentic",
+          email = "agentic@airbyte.io",
+          isAgentic = true,
+        ),
+      )
+    val tombstonedAgenticOrganization =
+      organizationRepository.save(
+        Organization(
+          name = "Deleted agentic",
+          email = "deleted-agentic@airbyte.io",
+          tombstone = true,
+          isAgentic = true,
+        ),
+      )
+    val workspace =
+      workspaceRepository.save(
+        Workspace(
+          name = "Agentic workspace",
+          slug = "agentic-workspace-${UUID.randomUUID()}",
+          dataplaneGroupId = UUID.randomUUID(),
+          organizationId = agenticOrganization.id!!,
+        ),
+      )
+
+    fun createStorage(
+      id: UUID = UUID.randomUUID(),
+      scopeType: SecretStorageScopeType,
+      scopeId: UUID,
+    ): SecretStorage =
+      secretStorageRepository.save(
+        SecretStorage(
+          id = id,
+          scopeType = scopeType,
+          scopeId = scopeId,
+          descriptor = "eligibility-test-$id",
+          storageType = SecretStorageType.google_secret_manager,
+          configuredFromEnvironment = false,
+          createdBy = userId,
+          updatedBy = userId,
+        ),
+      )
+
+    val organizationStorage = createStorage(scopeType = SecretStorageScopeType.organization, scopeId = agenticOrganization.id!!)
+    val workspaceStorage = createStorage(scopeType = SecretStorageScopeType.workspace, scopeId = workspace.id!!)
+    val tombstonedOrganizationStorage =
+      createStorage(scopeType = SecretStorageScopeType.organization, scopeId = tombstonedAgenticOrganization.id!!)
+    val defaultStorage =
+      createStorage(
+        id = UUID.fromString("00000000-0000-0000-0000-000000000000"),
+        scopeType = SecretStorageScopeType.organization,
+        scopeId = agenticOrganization.id!!,
+      )
+
+    val result =
+      secretConfigRepository.findAgenticSecretStorageIds(
+        listOf(
+          persistedSecretStorage.id!!,
+          organizationStorage.id!!,
+          workspaceStorage.id!!,
+          tombstonedOrganizationStorage.id!!,
+          defaultStorage.id!!,
+          UUID.randomUUID(),
+        ),
+      )
+
+    assertThat(result).containsExactlyInAnyOrder(
+      organizationStorage.id,
+      workspaceStorage.id,
+      tombstonedOrganizationStorage.id,
+      defaultStorage.id,
+    )
   }
 
   @Test
@@ -133,7 +212,7 @@ internal class SecretConfigRepositoryTest : AbstractConfigRepositoryTest() {
 
       val result = secretConfigRepository.findBySecretStorageIdAndExternalCoordinate(persistedSecretStorage.id!!, externalCoordinate)
 
-      result.shouldBeNull()
+      assertNull(result)
     }
 
     @Test
@@ -154,7 +233,7 @@ internal class SecretConfigRepositoryTest : AbstractConfigRepositoryTest() {
 
       val result = secretConfigRepository.findBySecretStorageIdAndExternalCoordinate(persistedSecretStorage.id!!, externalCoordinate)!!
 
-      result.shouldBeEqualToIgnoringFields(persistedSecretConfig, SecretConfig::createdAt, SecretConfig::updatedAt)
+      assertThat(result).usingRecursiveComparison().ignoringFields("createdAt", "updatedAt").isEqualTo(persistedSecretConfig)
     }
   }
 
@@ -338,6 +417,99 @@ internal class SecretConfigRepositoryTest : AbstractConfigRepositoryTest() {
       val result = secretConfigRepository.findAirbyteManagedConfigsWithoutReferences(OffsetDateTime.now(), 1000)
 
       assertEquals(0, result.size)
+    }
+  }
+
+  @Nested
+  inner class CountOrphanedAirbyteManagedConfigs {
+    @Test
+    fun `returns zero when no configs exist`() {
+      assertEquals(0L, secretConfigRepository.countOrphanedAirbyteManagedConfigs())
+    }
+
+    @Test
+    fun `counts only airbyte-managed configs without references`() {
+      // Orphan: airbyte-managed, no reference
+      secretConfigRepository.save(
+        SecretConfig(
+          secretStorageId = persistedSecretStorage.id!!,
+          descriptor = "orphan-1",
+          externalCoordinate = "orphan.1",
+          airbyteManaged = true,
+          createdBy = userId,
+          updatedBy = userId,
+        ),
+      )
+
+      // Orphan: airbyte-managed, no reference
+      secretConfigRepository.save(
+        SecretConfig(
+          secretStorageId = persistedSecretStorage.id!!,
+          descriptor = "orphan-2",
+          externalCoordinate = "orphan.2",
+          airbyteManaged = true,
+          createdBy = userId,
+          updatedBy = userId,
+        ),
+      )
+
+      // Not orphan: airbyte-managed, has reference
+      val configWithRef =
+        secretConfigRepository.save(
+          SecretConfig(
+            secretStorageId = persistedSecretStorage.id!!,
+            descriptor = "with-ref",
+            externalCoordinate = "with.ref",
+            airbyteManaged = true,
+            createdBy = userId,
+            updatedBy = userId,
+          ),
+        )
+      secretReferenceRepository.save(
+        SecretReference(
+          secretConfigId = configWithRef.id!!,
+          scopeType = SecretReferenceScopeType.actor,
+          scopeId = UUID.randomUUID(),
+        ),
+      )
+
+      // Not counted: user-managed, no reference
+      secretConfigRepository.save(
+        SecretConfig(
+          secretStorageId = persistedSecretStorage.id!!,
+          descriptor = "user-managed",
+          externalCoordinate = "user.managed",
+          airbyteManaged = false,
+          createdBy = userId,
+          updatedBy = userId,
+        ),
+      )
+
+      assertEquals(2L, secretConfigRepository.countOrphanedAirbyteManagedConfigs())
+    }
+
+    @Test
+    fun `returns zero when all airbyte-managed configs have references`() {
+      val config =
+        secretConfigRepository.save(
+          SecretConfig(
+            secretStorageId = persistedSecretStorage.id!!,
+            descriptor = "referenced",
+            externalCoordinate = "referenced.config",
+            airbyteManaged = true,
+            createdBy = userId,
+            updatedBy = userId,
+          ),
+        )
+      secretReferenceRepository.save(
+        SecretReference(
+          secretConfigId = config.id!!,
+          scopeType = SecretReferenceScopeType.actor,
+          scopeId = UUID.randomUUID(),
+        ),
+      )
+
+      assertEquals(0L, secretConfigRepository.countOrphanedAirbyteManagedConfigs())
     }
   }
 

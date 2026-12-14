@@ -1,18 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.handlers.apidomainmapping
 
-import io.airbyte.api.model.generated.Pagination
-import io.airbyte.api.model.generated.StreamStatusCreateRequestBody
-import io.airbyte.api.model.generated.StreamStatusIncompleteRunCause
-import io.airbyte.api.model.generated.StreamStatusJobType
-import io.airbyte.api.model.generated.StreamStatusListRequestBody
-import io.airbyte.api.model.generated.StreamStatusRateLimitedMetadata
-import io.airbyte.api.model.generated.StreamStatusRead
-import io.airbyte.api.model.generated.StreamStatusRunState
-import io.airbyte.api.model.generated.StreamStatusUpdateRequestBody
+import io.airbyte.api.server.generated.models.Pagination
+import io.airbyte.api.server.generated.models.StreamStatusCreateRequestBody
+import io.airbyte.api.server.generated.models.StreamStatusIncompleteRunCause
+import io.airbyte.api.server.generated.models.StreamStatusJobType
+import io.airbyte.api.server.generated.models.StreamStatusListRequestBody
+import io.airbyte.api.server.generated.models.StreamStatusRateLimitedMetadata
+import io.airbyte.api.server.generated.models.StreamStatusRead
+import io.airbyte.api.server.generated.models.StreamStatusRunState
+import io.airbyte.api.server.generated.models.StreamStatusUpdateRequestBody
 import io.airbyte.commons.json.Jsons
 import io.airbyte.db.instance.jobs.jooq.generated.enums.JobStreamStatusIncompleteRunCause
 import io.airbyte.db.instance.jobs.jooq.generated.enums.JobStreamStatusJobType
@@ -36,7 +36,6 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
-import java.util.stream.Stream
 
 class StreamStatusesMapperTest {
   val mapper: StreamStatusesMapper = StreamStatusesMapper()
@@ -72,7 +71,7 @@ class StreamStatusesMapperTest {
       apiRowOffset: Int,
       domainPageOffset: Int,
     ) {
-      val api = Pagination().rowOffset(apiRowOffset).pageSize(pageSize)
+      val api = Pagination(rowOffset = apiRowOffset, pageSize = pageSize)
       val domain = StreamStatusesRepository.Pagination(domainPageOffset, pageSize)
       Assertions.assertEquals(domain, mapper.map(api))
     }
@@ -80,7 +79,7 @@ class StreamStatusesMapperTest {
     @ParameterizedTest
     @ArgumentsSource(FilterParamsMatrix::class)
     fun mapListFilters(
-      workspaceId: UUID?,
+      workspaceId: UUID,
       connectionId: UUID?,
       jobId: Long?,
       attemptNumber: Int?,
@@ -88,17 +87,18 @@ class StreamStatusesMapperTest {
       streamName: String?,
       jobType: StreamStatusJobType?,
     ) {
-      val pagination = Pagination().pageSize(10).rowOffset(0)
+      val pagination = Pagination(pageSize = 10, rowOffset = 0)
       val api =
-        StreamStatusListRequestBody()
-          .workspaceId(workspaceId)
-          .connectionId(connectionId)
-          .jobId(jobId)
-          .jobType(jobType)
-          .attemptNumber(attemptNumber)
-          .streamNamespace(streamNamespace)
-          .streamName(streamName)
-          .pagination(pagination)
+        StreamStatusListRequestBody(
+          workspaceId = workspaceId,
+          connectionId = connectionId,
+          jobId = jobId,
+          jobType = jobType,
+          attemptNumber = attemptNumber,
+          streamNamespace = streamNamespace,
+          streamName = streamName,
+          pagination = pagination,
+        )
       val domain =
         FilterParams(
           workspaceId,
@@ -117,27 +117,28 @@ class StreamStatusesMapperTest {
     @ParameterizedTest
     @ArgumentsSource(StreamStatusParamsMatrix::class)
     fun mapStreamStatusCreate(
-      workspaceId: UUID?,
-      connectionId: UUID?,
-      jobId: Long?,
-      attemptNumber: Int?,
+      workspaceId: UUID,
+      connectionId: UUID,
+      jobId: Long,
+      attemptNumber: Int,
       streamNamespace: String?,
-      streamName: String?,
+      streamName: String,
     ) {
       val transitionedAt = System.currentTimeMillis()
       val api =
-        StreamStatusCreateRequestBody()
-          .runState(StreamStatusRunState.INCOMPLETE)
-          .incompleteRunCause(StreamStatusIncompleteRunCause.FAILED)
-          .jobType(StreamStatusJobType.SYNC)
-          .workspaceId(workspaceId)
-          .connectionId(connectionId)
-          .jobId(jobId)
-          .attemptNumber(attemptNumber)
-          .streamNamespace(streamNamespace)
-          .streamName(streamName)
-          .transitionedAt(transitionedAt)
-          .metadata(StreamStatusRateLimitedMetadata().quotaReset(transitionedAt))
+        StreamStatusCreateRequestBody(
+          runState = StreamStatusRunState.INCOMPLETE,
+          incompleteRunCause = StreamStatusIncompleteRunCause.FAILED,
+          jobType = StreamStatusJobType.SYNC,
+          workspaceId = workspaceId,
+          connectionId = connectionId,
+          jobId = jobId,
+          attemptNumber = attemptNumber,
+          streamNamespace = streamNamespace,
+          streamName = streamName,
+          transitionedAt = transitionedAt,
+          metadata = StreamStatusRateLimitedMetadata(quotaReset = transitionedAt),
+        )
       val domain =
         StreamStatusBuilder()
           .runState(mapper.map(StreamStatusRunState.INCOMPLETE))
@@ -174,29 +175,30 @@ class StreamStatusesMapperTest {
     @ParameterizedTest
     @ArgumentsSource(StreamStatusParamsMatrix::class)
     fun mapStreamStatusUpdate(
-      workspaceId: UUID?,
-      connectionId: UUID?,
-      jobId: Long?,
-      attemptNumber: Int?,
+      workspaceId: UUID,
+      connectionId: UUID,
+      jobId: Long,
+      attemptNumber: Int,
       streamNamespace: String?,
-      streamName: String?,
+      streamName: String,
     ) {
       val id = UUID.randomUUID()
       val transitionedAt = System.currentTimeMillis()
       val api =
-        StreamStatusUpdateRequestBody()
-          .runState(StreamStatusRunState.INCOMPLETE)
-          .incompleteRunCause(StreamStatusIncompleteRunCause.FAILED)
-          .jobType(StreamStatusJobType.SYNC)
-          .workspaceId(workspaceId)
-          .connectionId(connectionId)
-          .jobId(jobId)
-          .attemptNumber(attemptNumber)
-          .streamNamespace(streamNamespace)
-          .streamName(streamName)
-          .transitionedAt(transitionedAt)
-          .metadata(StreamStatusRateLimitedMetadata().quotaReset(transitionedAt))
-          .id(id)
+        StreamStatusUpdateRequestBody(
+          runState = StreamStatusRunState.INCOMPLETE,
+          incompleteRunCause = StreamStatusIncompleteRunCause.FAILED,
+          jobType = StreamStatusJobType.SYNC,
+          workspaceId = workspaceId,
+          connectionId = connectionId,
+          jobId = jobId,
+          attemptNumber = attemptNumber,
+          streamNamespace = streamNamespace,
+          streamName = streamName,
+          transitionedAt = transitionedAt,
+          metadata = StreamStatusRateLimitedMetadata(quotaReset = transitionedAt),
+          id = id,
+        )
       val domain =
         StreamStatusBuilder()
           .runState(mapper.map(StreamStatusRunState.INCOMPLETE))
@@ -232,8 +234,8 @@ class StreamStatusesMapperTest {
       Assertions.assertEquals(domain, mapped)
     }
 
-    private fun paginationMatrix(): Stream<Arguments> =
-      Stream.of(
+    private fun paginationMatrix() =
+      listOf(
         Arguments.of(10, 0, 0),
         Arguments.of(10, 20, 2),
         Arguments.of(5, 40, 8),
@@ -268,12 +270,12 @@ class StreamStatusesMapperTest {
     @ParameterizedTest
     @ArgumentsSource(StreamStatusParamsMatrix::class)
     fun mapStreamStatusRead(
-      workspaceId: UUID?,
-      connectionId: UUID?,
-      jobId: Long?,
-      attemptNumber: Int?,
+      workspaceId: UUID,
+      connectionId: UUID,
+      jobId: Long,
+      attemptNumber: Int,
       streamNamespace: String?,
-      streamName: String?,
+      streamName: String,
     ) {
       val id = UUID.randomUUID()
       val transitionedAt = System.currentTimeMillis()
@@ -293,19 +295,20 @@ class StreamStatusesMapperTest {
           .metadata(Jsons.jsonNode(StreamStatusRateLimitedMetadataRepositoryStructure(transitionedAt)))
           .build()
       val api =
-        StreamStatusRead()
-          .runState(StreamStatusRunState.INCOMPLETE)
-          .incompleteRunCause(StreamStatusIncompleteRunCause.FAILED)
-          .jobType(StreamStatusJobType.SYNC)
-          .workspaceId(workspaceId)
-          .connectionId(connectionId)
-          .jobId(jobId)
-          .attemptNumber(attemptNumber)
-          .streamNamespace(streamNamespace)
-          .streamName(streamName)
-          .transitionedAt(transitionedAt)
-          .metadata(StreamStatusRateLimitedMetadata().quotaReset(transitionedAt))
-          .id(id)
+        StreamStatusRead(
+          runState = StreamStatusRunState.INCOMPLETE,
+          incompleteRunCause = StreamStatusIncompleteRunCause.FAILED,
+          jobType = StreamStatusJobType.SYNC,
+          workspaceId = workspaceId,
+          connectionId = connectionId,
+          jobId = jobId,
+          attemptNumber = attemptNumber,
+          streamNamespace = streamNamespace,
+          streamName = streamName,
+          transitionedAt = transitionedAt,
+          metadata = StreamStatusRateLimitedMetadata(quotaReset = transitionedAt),
+          id = id,
+        )
 
       val mapped = mapper.map(domain)
 
@@ -328,20 +331,20 @@ class StreamStatusesMapperTest {
   }
 
   internal class StreamStatusParamsMatrix : ArgumentsProvider {
-    override fun provideArguments(unused: ExtensionContext): Stream<Arguments> =
-      Stream.of(
+    override fun provideArguments(unused: ExtensionContext) =
+      listOf(
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId1, Fixtures.jobId1, 0, Fixtures.testNamespace1, Fixtures.testName1),
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId1, Fixtures.jobId2, 1, Fixtures.testNamespace1, Fixtures.testName1),
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId1, Fixtures.jobId2, 0, "", Fixtures.testName3),
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId3, Fixtures.jobId2, 1, Fixtures.testNamespace2, Fixtures.testName2),
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId2, Fixtures.jobId3, 2, Fixtures.testNamespace2, Fixtures.testName2),
         Arguments.of(Fixtures.workspaceId2, Fixtures.connectionId3, Fixtures.jobId1, 1, Fixtures.testNamespace1, Fixtures.testName1),
-      )
+      ).stream()
   }
 
   internal class FilterParamsMatrix : ArgumentsProvider {
-    override fun provideArguments(unused: ExtensionContext): Stream<Arguments> =
-      Stream.of(
+    override fun provideArguments(unused: ExtensionContext) =
+      listOf(
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId1, Fixtures.jobId1, 0, Fixtures.testNamespace1, Fixtures.testName1, SYNC),
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId1, Fixtures.jobId2, 1, Fixtures.testNamespace1, Fixtures.testName1, SYNC),
         Arguments.of(Fixtures.workspaceId1, Fixtures.connectionId1, Fixtures.jobId2, 1, Fixtures.testNamespace1, Fixtures.testName1, RESET),
@@ -366,7 +369,7 @@ class StreamStatusesMapperTest {
         Arguments.of(Fixtures.workspaceId2, null, Fixtures.jobId2, null, Fixtures.testNamespace1, Fixtures.testName1, RESET),
         Arguments.of(Fixtures.workspaceId2, Fixtures.connectionId3, null, null, Fixtures.testNamespace1, Fixtures.testName1, SYNC),
         Arguments.of(Fixtures.workspaceId2, Fixtures.connectionId3, null, null, Fixtures.testNamespace1, Fixtures.testName1, RESET),
-      )
+      ).stream()
 
     companion object {
       // shave some characters, so reformatting doesn't wrap lines below

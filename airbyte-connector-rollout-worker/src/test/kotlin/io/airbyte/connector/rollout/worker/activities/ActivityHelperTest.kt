@@ -1,15 +1,15 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.connector.rollout.worker.activities
 
-import io.airbyte.api.model.generated.ConnectorRolloutStrategy
+import io.airbyte.api.server.generated.models.ConnectorRolloutStrategy
 import io.airbyte.config.ConnectorEnumRolloutStrategy
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
-class ActivityHelperTest {
+internal class ActivityHelperTest {
   @Test
   fun `test getRolloutStrategyFromInput`() {
     assertEquals(

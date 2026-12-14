@@ -1,22 +1,26 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.controllers
 
-import io.airbyte.api.model.generated.AirbyteCatalog
-import io.airbyte.api.model.generated.DestinationRead
-import io.airbyte.api.model.generated.DestinationSyncMode
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRead
-import io.airbyte.commons.auth.roles.AuthRoleConstants
-import io.airbyte.commons.server.authorization.RoleResolver
+import io.airbyte.api.problems.model.generated.ProblemConnectionLockedData
+import io.airbyte.api.problems.throwable.generated.ConnectionLockedProblem
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.DestinationRead
+import io.airbyte.api.server.generated.models.DestinationSyncMode
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRead
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
 import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
-import io.airbyte.commons.server.support.AuthenticationId
+import io.airbyte.commons.server.services.DestinationDiscoverService
 import io.airbyte.commons.server.support.CurrentUserService
+import io.airbyte.domain.models.ActorId
 import io.airbyte.publicApi.server.generated.apis.PublicConnectionsApi
 import io.airbyte.publicApi.server.generated.models.ConnectionCreateRequest
 import io.airbyte.publicApi.server.generated.models.ConnectionPatchRequest
 import io.airbyte.publicApi.server.generated.models.ConnectionResponse
+import io.airbyte.publicApi.server.generated.models.ConnectionStatusEnum
 import io.airbyte.server.apis.publicapi.apiTracking.TrackingHelper
 import io.airbyte.server.apis.publicapi.constants.API_PATH
 import io.airbyte.server.apis.publicapi.constants.CONNECTIONS_PATH
@@ -29,6 +33,11 @@ import io.airbyte.server.apis.publicapi.helpers.AirbyteCatalogHelper
 import io.airbyte.server.apis.publicapi.services.ConnectionService
 import io.airbyte.server.apis.publicapi.services.DestinationService
 import io.airbyte.server.apis.publicapi.services.SourceService
+import io.airbyte.server.auth.PublicConnectionCreateRule
+import io.airbyte.server.auth.PublicConnectionDeleteRule
+import io.airbyte.server.auth.PublicConnectionListRule
+import io.airbyte.server.auth.PublicConnectionPatchRule
+import io.airbyte.server.auth.PublicConnectionReadRule
 import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Patch
@@ -48,12 +57,15 @@ open class ConnectionsController(
   private val connectionService: ConnectionService,
   private val sourceService: SourceService,
   private val destinationService: DestinationService,
+  private val destinationDiscoverService: DestinationDiscoverService,
   private val trackingHelper: TrackingHelper,
-  private val roleResolver: RoleResolver,
   private val currentUserService: CurrentUserService,
 ) : PublicConnectionsApi {
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicConnectionCreateRule::class,
+  )
   override fun publicCreateConnection(connectionCreateRequest: ConnectionCreateRequest): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
 
@@ -105,18 +117,29 @@ open class ConnectionsController(
         userId,
       ) as List<DestinationSyncMode>
 
+    // get destination_catalog_id
+    val destinationCatalogId =
+      destinationDiscoverService
+        .getDestinationCatalogIfSupported(
+          destinationId = ActorId(connectionCreateRequest.destinationId),
+          skipCache = false,
+        )?.catalogId
+
     // refer to documentation to understand what we need to do for the catalog
     // https://docs.airbyte.com/understanding-airbyte/airbyte-protocol/#catalog
-    var configuredCatalog = AirbyteCatalog()
+    var configuredCatalog = AirbyteCatalog(streams = emptyList())
 
     if (AirbyteCatalogHelper.hasStreamConfigurations(validConnectionCreateRequest.configurations)) {
       trackingHelper.callWithTracker(
         {
-          configuredCatalog.streams =
-            AirbyteCatalogHelper.getValidConfiguredStreams(
-              airbyteCatalogFromDiscoverSchema,
-              validConnectionCreateRequest.configurations!!,
-              validDestinationSyncModes,
+          configuredCatalog =
+            AirbyteCatalog(
+              streams =
+                AirbyteCatalogHelper.getValidConfiguredStreams(
+                  airbyteCatalogFromDiscoverSchema!!,
+                  validConnectionCreateRequest.configurations!!,
+                  validDestinationSyncModes,
+                ),
             )
         },
         CONNECTIONS_PATH,
@@ -135,6 +158,7 @@ open class ConnectionsController(
         connectionService.createConnection(
           validConnectionCreateRequest,
           catalogId!!,
+          destinationCatalogId?.value,
           finalConfiguredCatalog,
           destinationRead.workspaceId,
         )
@@ -153,14 +177,12 @@ open class ConnectionsController(
 
   @Path("$CONNECTIONS_PATH/{connectionId}")
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicConnectionDeleteRule::class,
+  )
   override fun publicDeleteConnection(connectionId: String): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.CONNECTION_ID, connectionId)
-      .requireRole(AuthRoleConstants.WORKSPACE_EDITOR)
 
     val connectionResponse: Any =
       trackingHelper.callWithTracker(
@@ -186,14 +208,12 @@ open class ConnectionsController(
 
   @Path("$CONNECTIONS_PATH/{connectionId}")
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicConnectionReadRule::class,
+  )
   override fun publicGetConnection(connectionId: String): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.CONNECTION_ID, connectionId)
-      .requireRole(AuthRoleConstants.WORKSPACE_READER)
 
     val connectionResponse: Any =
       trackingHelper.callWithTracker({
@@ -213,6 +233,10 @@ open class ConnectionsController(
   }
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicConnectionListRule::class,
+  )
   override fun listConnections(
     workspaceIds: List<UUID>?,
     tagIds: List<UUID>?,
@@ -222,15 +246,7 @@ open class ConnectionsController(
   ): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
 
-    // If workspace IDs were given, then verify the user has access to those workspaces.
     // If none were given, then the ConnectionService will determine the workspaces for the current user.
-    if (!workspaceIds.isNullOrEmpty()) {
-      roleResolver
-        .newRequest()
-        .withCurrentUser()
-        .withWorkspaces(workspaceIds)
-        .requireRole(AuthRoleConstants.WORKSPACE_READER)
-    }
 
     val safeWorkspaceIds = workspaceIds ?: emptyList()
     val safeTagIds = tagIds ?: emptyList()
@@ -259,17 +275,15 @@ open class ConnectionsController(
   @Patch
   @Path("$CONNECTIONS_PATH/{connectionId}")
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicConnectionPatchRule::class,
+  )
   override fun patchConnection(
     @PathParam(value = "connectionId") connectionId: String,
     @Valid @Body @NotNull connectionPatchRequest: ConnectionPatchRequest,
   ): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.CONNECTION_ID, connectionId)
-      .requireRole(AuthRoleConstants.WORKSPACE_EDITOR)
 
     // validate cron timing configurations
     val validConnectionPatchRequest =
@@ -301,6 +315,14 @@ open class ConnectionsController(
         PUT,
         userId,
       ) as ConnectionResponse
+
+    if (currentConnection.status == ConnectionStatusEnum.LOCKED) {
+      throw ConnectionLockedProblem(
+        ProblemConnectionLockedData()
+          .connectionId(UUID.fromString(connectionId))
+          .statusReason(currentConnection.statusReason),
+      )
+    }
 
     // get destination response to retrieve workspace id as well as input for destination sync modes
     val destinationRead: DestinationRead =
@@ -337,14 +359,16 @@ open class ConnectionsController(
           userId,
         ) as List<DestinationSyncMode>
 
-      newConfiguredCatalog = AirbyteCatalog()
       trackingHelper.callWithTracker(
         {
-          newConfiguredCatalog.streams =
-            AirbyteCatalogHelper.getValidConfiguredStreams(
-              airbyteCatalogFromDiscoverSchema,
-              validConnectionPatchRequest.configurations!!,
-              validDestinationSyncModes,
+          newConfiguredCatalog =
+            AirbyteCatalog(
+              streams =
+                AirbyteCatalogHelper.getValidConfiguredStreams(
+                  airbyteCatalogFromDiscoverSchema!!,
+                  validConnectionPatchRequest.configurations!!,
+                  validDestinationSyncModes,
+                ),
             )
         },
         CONNECTIONS_PATH,

@@ -35,7 +35,7 @@ dependencies {
   implementation(libs.bundles.micronaut.metrics)
   implementation(libs.retrofit)
 
-  implementation(project(":oss:airbyte-api:server-api"))
+  implementation(project(":oss:airbyte-api:server-api-client"))
   implementation(project(":oss:airbyte-api:workload-api"))
   implementation(project(":oss:airbyte-config:config-secrets"))
   implementation(project(":oss:airbyte-commons-converters"))
@@ -56,7 +56,6 @@ dependencies {
 
   testImplementation(libs.bundles.micronaut.test)
   testImplementation(libs.mockk)
-  testImplementation(libs.kotlin.test.runner.junit5)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
   testImplementation(libs.retrofit.mock)
@@ -65,7 +64,7 @@ dependencies {
 airbyte {
   application {
     mainClass.set("io.airbyte.initContainer.ApplicationKt")
-    defaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=75.0")
+
     localEnvVars.putAll(
       mapOf(
         "AIRBYTE_VERSION" to "dev",

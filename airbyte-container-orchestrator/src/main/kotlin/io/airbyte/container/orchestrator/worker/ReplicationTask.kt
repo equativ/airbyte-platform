@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
 
+import io.airbyte.container.orchestrator.bookkeeping.state.MissingStateInjector
 import io.airbyte.container.orchestrator.tracker.StreamStatusCompletionTracker
 import io.airbyte.container.orchestrator.worker.io.AirbyteDestination
 import io.airbyte.container.orchestrator.worker.io.AirbyteSource
@@ -177,6 +178,7 @@ class SourceReader(
   private val streamStatusCompletionTracker: StreamStatusCompletionTracker,
   private val replicationWorkerHelper: ReplicationWorkerHelper,
   private val messagesFromSourceQueue: ClosableChannelQueue<AirbyteMessage>,
+  private val missingStateInjector: MissingStateInjector?,
 ) : ReplicationTask {
   override suspend fun run() {
     logger.info { "SourceReader started." }
@@ -190,6 +192,14 @@ class SourceReader(
           ) {
             streamStatusCompletionTracker.track(message.trace.streamStatus)
           }
+          if (message.type == Type.CONTROL) {
+            try {
+              replicationWorkerHelper.persistSourceConfiguration(message)
+            } catch (e: Exception) {
+              logger.error(e) { "Failed to eagerly persist source connector config." }
+            }
+          }
+          missingStateInjector?.trackMessage(message)
           messagesFromSourceQueue.send(message)
         } else {
           yield()
@@ -200,6 +210,7 @@ class SourceReader(
       }
       val exitValue = source.exitValue
       if (exitValue == 0) {
+        missingStateInjector?.getStatesToInject()?.forEach { messagesFromSourceQueue.send(it) }
         replicationWorkerHelper.endOfSource()
       } else {
         logger.error { "Source process exited with non-zero exit code $exitValue" }

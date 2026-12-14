@@ -1,39 +1,54 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Preconditions
-import com.google.common.base.Strings
 import io.airbyte.analytics.TrackingClient
-import io.airbyte.api.model.generated.ActorListCursorPaginatedRequestBody
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ListResourcesForWorkspacesRequestBody
-import io.airbyte.api.model.generated.ListWorkspacesByUserRequestBody
-import io.airbyte.api.model.generated.ListWorkspacesInOrganizationRequestBody
-import io.airbyte.api.model.generated.NotificationConfig
-import io.airbyte.api.model.generated.NotificationsConfig
-import io.airbyte.api.model.generated.SlugRequestBody
-import io.airbyte.api.model.generated.WorkspaceCreate
-import io.airbyte.api.model.generated.WorkspaceCreateWithId
-import io.airbyte.api.model.generated.WorkspaceGiveFeedback
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
-import io.airbyte.api.model.generated.WorkspaceOrganizationInfoRead
-import io.airbyte.api.model.generated.WorkspaceRead
-import io.airbyte.api.model.generated.WorkspaceReadList
-import io.airbyte.api.model.generated.WorkspaceUpdate
-import io.airbyte.api.model.generated.WorkspaceUpdateName
-import io.airbyte.api.model.generated.WorkspaceUpdateOrganization
+import io.airbyte.api.problems.ResourceType
+import io.airbyte.api.problems.model.generated.ProblemMessageData
+import io.airbyte.api.problems.model.generated.ProblemResourceData
+import io.airbyte.api.problems.model.generated.ProblemWorkspaceLimitData
+import io.airbyte.api.problems.throwable.generated.ForbiddenProblem
+import io.airbyte.api.problems.throwable.generated.ResourceNotFoundProblem
+import io.airbyte.api.problems.throwable.generated.StateConflictProblem
+import io.airbyte.api.problems.throwable.generated.UnexpectedProblem
+import io.airbyte.api.problems.throwable.generated.WorkspaceLimitForOrganizationReachedProblem
+import io.airbyte.api.server.generated.models.ActorListCursorPaginatedRequestBody
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ListResourcesForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.ListWorkspacesByUserRequestBody
+import io.airbyte.api.server.generated.models.ListWorkspacesInOrganizationRequestBody
+import io.airbyte.api.server.generated.models.NotificationConfig
+import io.airbyte.api.server.generated.models.NotificationsConfig
+import io.airbyte.api.server.generated.models.OrganizationInfoRead
+import io.airbyte.api.server.generated.models.SlugRequestBody
+import io.airbyte.api.server.generated.models.WorkspaceCreate
+import io.airbyte.api.server.generated.models.WorkspaceCreateWithId
+import io.airbyte.api.server.generated.models.WorkspaceGiveFeedback
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.api.server.generated.models.WorkspaceRead
+import io.airbyte.api.server.generated.models.WorkspaceReadList
+import io.airbyte.api.server.generated.models.WorkspaceUpdate
+import io.airbyte.api.server.generated.models.WorkspaceUpdateName
+import io.airbyte.api.server.generated.models.WorkspaceUpdateOrganization
+import io.airbyte.commons.PRIVATELINK_DATAPLANE_GROUP_ORGANIZATION_ID
+import io.airbyte.commons.annotation.InternalForTesting
+import io.airbyte.commons.auth.roles.AuthRoleConstants
+import io.airbyte.commons.entitlements.EntitlementService
+import io.airbyte.commons.entitlements.models.MaximumWorkspacesEntitlement
+import io.airbyte.commons.entitlements.models.PrivateLinkEntitlement
+import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.random.randomAlpha
+import io.airbyte.commons.server.authorization.RoleResolver
 import io.airbyte.commons.server.converters.NotificationConverter.toConfigList
 import io.airbyte.commons.server.converters.NotificationSettingsConverter.toConfig
 import io.airbyte.commons.server.converters.WorkspaceConverter.domainToApiModel
+import io.airbyte.commons.server.converters.WorkspaceWebhookConfigsConverter.toApiReads
+import io.airbyte.commons.server.converters.WorkspaceWebhookConfigsConverter.toPersistenceUpdate
 import io.airbyte.commons.server.converters.WorkspaceWebhookConfigsConverter.toPersistenceWrite
 import io.airbyte.commons.server.errors.BadObjectSchemaKnownException
 import io.airbyte.commons.server.errors.InternalServerKnownException
-import io.airbyte.commons.server.errors.ValueConflictKnownException
 import io.airbyte.commons.server.handlers.helpers.validateWorkspace
 import io.airbyte.commons.server.limits.ConsumptionService
 import io.airbyte.commons.server.limits.ProductLimitsProvider
@@ -47,20 +62,29 @@ import io.airbyte.config.ScopeType
 import io.airbyte.config.SlackNotificationConfiguration
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.helpers.patchNotificationSettingsWithDefaultValue
-import io.airbyte.config.persistence.OrganizationPersistence
 import io.airbyte.config.persistence.WorkspacePersistence
+import io.airbyte.config.persistence.WorkspaceTombstoneResult
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
+import io.airbyte.data.repositories.WebhookConfigInUseException
+import io.airbyte.data.repositories.WebhookConfigNotFoundException
 import io.airbyte.data.services.DataplaneGroupService
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.data.services.shared.ResourcesByOrganizationQueryPaginated
 import io.airbyte.data.services.shared.ResourcesByUserQueryPaginated
 import io.airbyte.data.services.shared.ResourcesQueryPaginated
+import io.airbyte.domain.models.DataplaneGroupId
+import io.airbyte.domain.models.OrganizationId
+import io.airbyte.domain.models.scim.ScimConfigurationStatus
+import io.airbyte.domain.services.scim.ScimAccessGate
+import io.airbyte.domain.services.scim.ScimConfigurationService
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.HydrateLimits
 import io.airbyte.featureflag.Workspace
-import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.core.util.CollectionUtils
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.jooq.tools.StringUtils
@@ -70,57 +94,114 @@ import java.util.UUID
 import java.util.function.Supplier
 import java.util.stream.Collectors
 
+/** Workspaces allowed to an organization whose plan grants no workspace entitlement. */
+private const val DEFAULT_WORKSPACE_LIMIT = 1L
+
+internal const val LAST_WORKSPACE_DELETE_MESSAGE =
+  "This workspace can't be deleted because it is the only workspace in your organization, and an organization " +
+    "must keep at least one. Create another workspace first, or contact Airbyte support if your plan allows only one workspace."
+
+internal const val WORKSPACE_DELETE_CONFLICT_MESSAGE =
+  "This workspace changed while it was being deleted (it was already deleted or moved to another organization). Refresh and try again."
+
 /**
  * WorkspacesHandler. Javadocs suppressed because api docs should be used as source of truth.
  */
 @Singleton
 class WorkspacesHandler
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     private val workspacePersistence: WorkspacePersistence,
-    private val organizationPersistence: OrganizationPersistence,
+    private val organizationService: OrganizationService,
     private val permissionHandler: PermissionHandler,
     private val connectionsHandler: ConnectionsHandler,
     private val destinationHandler: DestinationHandler,
     private val sourceHandler: SourceHandler,
     @param:Named("uuidGenerator") private val uuidSupplier: Supplier<UUID>,
     private val workspaceService: WorkspaceService,
+    private val workspaceHelper: WorkspaceHelper,
     private val dataplaneGroupService: DataplaneGroupService,
+    private val entitlementService: EntitlementService,
     private val trackingClient: TrackingClient,
     private val limitsProvider: ProductLimitsProvider,
     private val consumptionService: ConsumptionService,
     private val ffClient: FeatureFlagClient,
     private val airbyteEdition: AirbyteEdition,
+    private val roleResolver: RoleResolver,
+    private val scimConfigurationService: ScimConfigurationService,
+    private val scimAccessGate: ScimAccessGate,
+    private val operationsHandler: OperationsHandler,
   ) {
-    @Throws(JsonValidationException::class, IOException::class, ValueConflictKnownException::class, ConfigNotFoundException::class)
     fun createWorkspace(workspaceCreate: WorkspaceCreate): WorkspaceRead {
       val workspaceCreateWithId =
-        WorkspaceCreateWithId()
-          .id(uuidSupplier.get())
-          .organizationId(workspaceCreate.organizationId)
-          .dataplaneGroupId(workspaceCreate.dataplaneGroupId)
-          .displaySetupWizard(workspaceCreate.displaySetupWizard)
-          .name(workspaceCreate.name)
-          .notifications(workspaceCreate.notifications)
-          .webhookConfigs(workspaceCreate.webhookConfigs)
-          .anonymousDataCollection(workspaceCreate.anonymousDataCollection)
-          .email(workspaceCreate.email)
-          .news(workspaceCreate.news)
-          .notificationSettings(workspaceCreate.notificationSettings)
-          .securityUpdates(workspaceCreate.securityUpdates)
+        WorkspaceCreateWithId(
+          id = uuidSupplier.get(),
+          organizationId = workspaceCreate.organizationId,
+          dataplaneGroupId = workspaceCreate.dataplaneGroupId,
+          displaySetupWizard = workspaceCreate.displaySetupWizard,
+          name = workspaceCreate.name,
+          notifications = workspaceCreate.notifications,
+          webhookConfigs = workspaceCreate.webhookConfigs,
+          anonymousDataCollection = workspaceCreate.anonymousDataCollection,
+          email = workspaceCreate.email,
+          news = workspaceCreate.news,
+          notificationSettings = workspaceCreate.notificationSettings,
+          securityUpdates = workspaceCreate.securityUpdates,
+        )
 
       return createWorkspaceIfNotExist(workspaceCreateWithId)
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ValueConflictKnownException::class, ConfigNotFoundException::class)
+    private fun validateDataplaneGroupAssignment(
+      dataplaneGroupId: DataplaneGroupId,
+      organizationId: OrganizationId,
+    ) {
+      // Authenticate token callers without requiring a human user record.
+      val roleRequest = roleResolver.newRequest().withCurrentAuthentication()
+      if (roleRequest.subject == null) {
+        // No-auth deployments and direct callers retain the current user's permission check.
+        roleRequest.withCurrentUser()
+      }
+      roleRequest.withOrg(organizationId.value).requireRole(AuthRoleConstants.ORGANIZATION_EDITOR)
+
+      // Then, check if the dataplaneGroupId is one of the defaults that every org can use.
+      if (dataplaneGroupService.listDefaultDataplaneGroups().map { it.id }.contains(dataplaneGroupId.value)) {
+        return
+      }
+
+      // Get the dataplane group to check its organization
+      val dataplaneGroup = dataplaneGroupService.getDataplaneGroup(dataplaneGroupId.value)
+
+      // Check if this is a PrivateLink region
+      if (dataplaneGroup.organizationId == PRIVATELINK_DATAPLANE_GROUP_ORGANIZATION_ID) {
+        // Require PrivateLink entitlement
+        entitlementService.ensureEntitled(
+          organizationId = organizationId,
+          entitlement = PrivateLinkEntitlement,
+        )
+        return
+      }
+
+      // Finally, check if it's the org's own custom region
+      if (dataplaneGroup.organizationId == organizationId.value) {
+        // This is the organization's own custom region, allow it
+        return
+      }
+
+      // Cannot use another organization's region
+      throw ForbiddenProblem(
+        ProblemMessageData().message("Cannot assign workspace to dataplane group from another organization."),
+      )
+    }
+
     fun createWorkspaceIfNotExist(workspaceCreateWithId: WorkspaceCreateWithId): WorkspaceRead {
       // We expect that the caller is specifying the workspace ID.
       // Since this code is currently only called by OSS, it's enforced in the public API and the UI
       // currently.
 
-      if (workspaceCreateWithId.organizationId == null) {
-        throw BadObjectSchemaKnownException("Workspace missing org ID.")
-      }
+      val organizationId = workspaceCreateWithId.organizationId ?: throw BadObjectSchemaKnownException("Workspace missing org ID.")
+
+      ensureWithinMaximumWorkspaces(workspaceCreateWithId.id, organizationId)
 
       val email = workspaceCreateWithId.email
       val anonymousDataCollection = workspaceCreateWithId.anonymousDataCollection
@@ -129,12 +210,19 @@ class WorkspacesHandler
       val displaySetupWizard = workspaceCreateWithId.displaySetupWizard
 
       // if not set on the workspaceCreate, set the default dataplane group ID
+      val requestedDataplaneGroupId = workspaceCreateWithId.dataplaneGroupId
       val dataplaneGroupId: UUID
-      if (workspaceCreateWithId.dataplaneGroupId == null) {
-        val defaultDataplaneGroup = dataplaneGroupService.getDefaultDataplaneGroupForAirbyteEdition(airbyteEdition)
+      if (requestedDataplaneGroupId == null) {
+        val defaultDataplaneGroup = dataplaneGroupService.getDefaultDataplaneGroup()
         dataplaneGroupId = defaultDataplaneGroup.id
       } else {
-        dataplaneGroupId = workspaceCreateWithId.dataplaneGroupId
+        // If an explicit dataplane group ID is provided, ensure it is a valid assignment for the workspace.
+        validateDataplaneGroupAssignment(
+          DataplaneGroupId(requestedDataplaneGroupId),
+          OrganizationId(organizationId),
+        )
+
+        dataplaneGroupId = requestedDataplaneGroupId
       }
 
       // NotificationSettings from input will be patched with default values.
@@ -157,9 +245,9 @@ class WorkspacesHandler
           .withNotificationSettings(notificationSettings)
           .withDataplaneGroupId(dataplaneGroupId)
           .withWebhookOperationConfigs(toPersistenceWrite(workspaceCreateWithId.webhookConfigs, uuidSupplier))
-          .withOrganizationId(workspaceCreateWithId.organizationId)
+          .withOrganizationId(organizationId)
 
-      if (!Strings.isNullOrEmpty(email)) {
+      if (!email.isNullOrBlank()) {
         workspace.withEmail(email)
       }
 
@@ -168,15 +256,67 @@ class WorkspacesHandler
       return persistStandardWorkspace(workspace)
     }
 
-    @Throws(
-      JsonValidationException::class,
-      IOException::class,
-      ConfigNotFoundException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
+    /**
+     * Enforce the feature-maximum-workspaces entitlement: creating a workspace must not bring the
+     * organization's workspace count above the entitled maximum. Unlimited entitlements, and
+     * entitlements without a numeric value, do not impose a limit. Instance admins are exempt.
+     */
+    private fun ensureWithinMaximumWorkspaces(
+      workspaceId: UUID,
+      organizationId: UUID,
+    ) {
+      // Re-creating an existing workspace updates it rather than adding a new one, so it is exempt.
+      if (workspacePersistence.workspaceExists(workspaceId)) return
+
+      val limitResult =
+        entitlementService.getNumericEntitlement(
+          OrganizationId(organizationId),
+          MaximumWorkspacesEntitlement,
+        )
+      if (limitResult.isUnlimited) return
+
+      val limit =
+        when {
+          limitResult.hasAccess -> limitResult.value ?: return
+          // Cloud plans without a workspace entitlement (Standard) allow exactly one workspace. Deployments without a
+          // plan (Community, unlicensed Enterprise, Cloud without an entitlement platform) keep unlimited workspaces.
+          airbyteEdition == AirbyteEdition.CLOUD && entitlementService.getCurrentPlanId(OrganizationId(organizationId)) != null ->
+            DEFAULT_WORKSPACE_LIMIT
+          else -> return
+        }
+      val existingWorkspaceCount = workspacePersistence.countWorkspacesByOrganizationId(organizationId)
+      if (existingWorkspaceCount < limit) return
+
+      // Instance admins may always create workspaces, regardless of the limit.
+      if (isCallerInstanceAdmin()) return
+
+      throw WorkspaceLimitForOrganizationReachedProblem(
+        data = ProblemWorkspaceLimitData().limit(limit),
+      )
+    }
+
+    private fun isCallerInstanceAdmin(): Boolean =
+      try {
+        roleResolver
+          .newRequest()
+          .withCurrentUser()
+          .roles()
+          .contains(AuthRoleConstants.ADMIN)
+      } catch (e: Exception) {
+        // If the caller's roles cannot be resolved, do not grant the instance-admin exemption.
+        false
+      }
+
     fun deleteWorkspace(workspaceIdRequestBody: WorkspaceIdRequestBody) {
       // get existing implementation
       val persistedWorkspace = workspaceService.getStandardWorkspaceNoSecrets(workspaceIdRequestBody.workspaceId, false)
+
+      // An organization must keep at least one workspace (oncall#13652); instance admins are exempt.
+      // Reject the common case before deleting anything.
+      val allowLastWorkspace = isCallerInstanceAdmin()
+      if (!allowLastWorkspace && workspacePersistence.countWorkspacesByOrganizationId(persistedWorkspace.organizationId) <= 1) {
+        throw StateConflictProblem(LAST_WORKSPACE_DELETE_MESSAGE, ProblemMessageData().message(LAST_WORKSPACE_DELETE_MESSAGE))
+      }
 
       // disable all connections associated with this workspace
       for (connectionRead in connectionsHandler.listConnectionsForWorkspace(workspaceIdRequestBody).connections) {
@@ -186,7 +326,7 @@ class WorkspacesHandler
       // disable all destinations associated with this workspace
       for (destinationRead in destinationHandler
         .listDestinationsForWorkspace(
-          ActorListCursorPaginatedRequestBody().workspaceId(workspaceIdRequestBody.workspaceId),
+          ActorListCursorPaginatedRequestBody(workspaceId = workspaceIdRequestBody.workspaceId),
         ).destinations) {
         destinationHandler.deleteDestination(destinationRead)
       }
@@ -194,15 +334,22 @@ class WorkspacesHandler
       // disable all sources associated with this workspace
       for (sourceRead in sourceHandler
         .listSourcesForWorkspace(
-          ActorListCursorPaginatedRequestBody().workspaceId(workspaceIdRequestBody.workspaceId),
+          ActorListCursorPaginatedRequestBody(workspaceId = workspaceIdRequestBody.workspaceId),
         ).sources) {
         sourceHandler.deleteSource(sourceRead)
       }
-      persistedWorkspace.withTombstone(true)
-      persistStandardWorkspace(persistedWorkspace)
+
+      // The final check runs under the organization lock, so two concurrent deletes can't remove an organization's
+      // last two workspaces. The losing request has already deleted its workspace's resources, but the workspace is kept.
+      when (workspacePersistence.tombstoneWorkspace(persistedWorkspace.workspaceId, persistedWorkspace.organizationId, allowLastWorkspace)) {
+        WorkspaceTombstoneResult.TOMBSTONED -> Unit
+        WorkspaceTombstoneResult.LAST_WORKSPACE ->
+          throw StateConflictProblem(LAST_WORKSPACE_DELETE_MESSAGE, ProblemMessageData().message(LAST_WORKSPACE_DELETE_MESSAGE))
+        WorkspaceTombstoneResult.NOT_FOUND ->
+          throw StateConflictProblem(WORKSPACE_DELETE_CONFLICT_MESSAGE, ProblemMessageData().message(WORKSPACE_DELETE_CONFLICT_MESSAGE))
+      }
     }
 
-    @Throws(IOException::class)
     fun listWorkspaces(): WorkspaceReadList {
       val reads =
         workspaceService
@@ -210,18 +357,17 @@ class WorkspacesHandler
           .stream()
           .map<WorkspaceRead> { obj: StandardWorkspace -> domainToApiModel(obj) }
           .collect(Collectors.toList<WorkspaceRead>())
-      return WorkspaceReadList().workspaces(reads)
+      return WorkspaceReadList(workspaces = reads)
     }
 
-    @Throws(IOException::class)
     fun listWorkspacesPaginated(listResourcesForWorkspacesRequestBody: ListResourcesForWorkspacesRequestBody): WorkspaceReadList {
       val standardWorkspaces =
         workspaceService.listStandardWorkspacesPaginated(
           ResourcesQueryPaginated(
             listResourcesForWorkspacesRequestBody.workspaceIds,
-            listResourcesForWorkspacesRequestBody.includeDeleted,
-            listResourcesForWorkspacesRequestBody.pagination.pageSize,
-            listResourcesForWorkspacesRequestBody.pagination.rowOffset,
+            listResourcesForWorkspacesRequestBody.includeDeleted!!,
+            listResourcesForWorkspacesRequestBody.pagination.pageSize!!,
+            listResourcesForWorkspacesRequestBody.pagination.rowOffset!!,
             null,
           ),
         )
@@ -231,63 +377,83 @@ class WorkspacesHandler
           .stream()
           .map<WorkspaceRead> { obj: StandardWorkspace -> domainToApiModel(obj) }
           .collect(Collectors.toList<WorkspaceRead>())
-      return WorkspaceReadList().workspaces(reads)
+      return WorkspaceReadList(workspaces = reads)
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+    @WithSpan
     fun getWorkspace(workspaceIdRequestBody: WorkspaceIdRequestBody): WorkspaceRead {
       val workspaceId = workspaceIdRequestBody.workspaceId
-      val includeTombstone = if (workspaceIdRequestBody.includeTombstone != null) workspaceIdRequestBody.includeTombstone else false
+      val includeTombstone = workspaceIdRequestBody.includeTombstone ?: false
       val workspace = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, includeTombstone)
+      ensureActiveWorkspaceOrganization(workspace, includeTombstone)
+
       val result = domainToApiModel(workspace)
       if (ffClient.boolVariation(HydrateLimits, Workspace(workspaceId))) {
         val limits = limitsProvider.getLimitForWorkspace(workspaceId)
         val consumption = consumptionService.getForWorkspace(workspaceId)
-        result.workspaceLimits(domainToApiModel(limits, consumption))
+        return result.copy(workspaceLimits = domainToApiModel(limits, consumption))
       }
       return result
     }
 
-    @Throws(IOException::class, ConfigNotFoundException::class)
-    fun getWorkspaceOrganizationInfo(workspaceIdRequestBody: WorkspaceIdRequestBody): WorkspaceOrganizationInfoRead {
+    fun getWorkspaceOrganizationInfo(workspaceIdRequestBody: WorkspaceIdRequestBody): OrganizationInfoRead {
       val workspaceId = workspaceIdRequestBody.workspaceId
-      val organization = organizationPersistence.getOrganizationByWorkspaceId(workspaceId)
+      val organization = organizationService.getOrganizationForWorkspaceId(workspaceId)
       if (organization.isEmpty) {
         throw ConfigNotFoundException(io.airbyte.config.persistence.ConfigNotFoundException.NO_ORGANIZATION_FOR_WORKSPACE, workspaceId.toString())
       }
-      return buildWorkspaceOrganizationInfoRead(organization.get())
+      return buildOrganizationInfoRead(organization.get(), isScimEnabled(OrganizationId(organization.get().organizationId)))
     }
 
     @Suppress("unused")
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun getWorkspaceBySlug(slugRequestBody: SlugRequestBody): WorkspaceRead {
       // for now we assume there is one workspace and it has a default uuid.
       val workspace = workspaceService.getWorkspaceBySlug(slugRequestBody.slug, false)
+      ensureActiveWorkspaceOrganization(workspace, false)
       return domainToApiModel(workspace)
     }
 
-    @Throws(ConfigNotFoundException::class)
     fun getWorkspaceByConnectionId(
       connectionIdRequestBody: ConnectionIdRequestBody,
       includeTombstone: Boolean,
     ): WorkspaceRead {
       val workspace =
         workspaceService.getStandardWorkspaceFromConnection(connectionIdRequestBody.connectionId, includeTombstone)
+      ensureActiveWorkspaceOrganization(workspace, includeTombstone)
       return domainToApiModel(workspace)
     }
 
-    @Throws(IOException::class)
+    private fun ensureActiveWorkspaceOrganization(
+      workspace: StandardWorkspace,
+      includeTombstone: Boolean,
+    ) {
+      if (includeTombstone) return
+
+      val organization =
+        try {
+          organizationService.getActiveOrganization(workspace.organizationId)
+        } catch (e: IOException) {
+          throw UnexpectedProblem().apply { initCause(e) }
+        }
+      if (organization.isEmpty) {
+        throw ResourceNotFoundProblem(
+          ProblemResourceData().resourceId(workspace.workspaceId.toString()).resourceType(ResourceType.WORKSPACE),
+        )
+      }
+    }
+
     fun listWorkspacesInOrganization(request: ListWorkspacesInOrganizationRequestBody): WorkspaceReadList {
-      val nameContains = if (StringUtils.isBlank(request.nameContains)) Optional.empty() else Optional.of(request.nameContains)
+      val nameContains = Optional.ofNullable(request.nameContains?.takeUnless { StringUtils.isBlank(it) })
+      val pagination = request.pagination
       val standardWorkspaces =
-        if (request.pagination != null) {
+        if (pagination != null) {
           workspacePersistence
             .listWorkspacesByOrganizationIdPaginated(
               ResourcesByOrganizationQueryPaginated(
                 request.organizationId,
                 false,
-                request.pagination.pageSize,
-                request.pagination.rowOffset,
+                pagination.pageSize!!,
+                pagination.rowOffset!!,
               ),
               nameContains,
             ).stream()
@@ -300,19 +466,62 @@ class WorkspacesHandler
             .map<WorkspaceRead> { obj: StandardWorkspace -> domainToApiModel(obj) }
             .collect(Collectors.toList<WorkspaceRead>())
         }
-      return WorkspaceReadList().workspaces(standardWorkspaces)
+      return WorkspaceReadList(
+        workspaces = standardWorkspaces,
+        totalWorkspaceCount = workspacePersistence.countWorkspacesByOrganizationId(request.organizationId),
+      )
     }
 
-    @Throws(IOException::class)
-    private fun listWorkspacesByInstanceAdminUser(request: ListWorkspacesByUserRequestBody): WorkspaceReadList {
-      val nameContains = if (StringUtils.isBlank(request.nameContains)) Optional.empty() else Optional.of(request.nameContains)
+    fun listWorkspacesInOrganizationForUser(
+      userId: UUID,
+      request: ListWorkspacesInOrganizationRequestBody,
+    ): WorkspaceReadList {
+      val nameContains = Optional.ofNullable(request.nameContains?.takeUnless { StringUtils.isBlank(it) })
+      val pagination = request.pagination
       val standardWorkspaces =
-        if (request.pagination != null) {
+        if (pagination != null) {
+          workspacePersistence
+            .listWorkspacesInOrganizationByUserIdPaginated(
+              query =
+                ResourcesByOrganizationQueryPaginated(
+                  organizationId = request.organizationId,
+                  includeDeleted = false,
+                  pageSize = pagination.pageSize!!,
+                  rowOffset = pagination.rowOffset!!,
+                ),
+              userId = userId,
+              keyword = nameContains,
+            ).stream()
+            .map { obj: StandardWorkspace -> domainToApiModel(obj) }
+            .collect(Collectors.toList())
+        } else {
+          workspacePersistence
+            .listWorkspacesInOrganizationByUserId(
+              organizationId = request.organizationId,
+              userId = userId,
+              keyword = nameContains,
+            ).stream()
+            .map { obj: StandardWorkspace -> domainToApiModel(obj) }
+            .collect(Collectors.toList())
+        }
+      // The list contains only the workspaces the calling user can access, but the total reflects
+      // the whole organization so clients can enforce org-wide workspace limits.
+      return WorkspaceReadList(
+        workspaces = standardWorkspaces,
+        totalWorkspaceCount = workspacePersistence.countWorkspacesByOrganizationId(request.organizationId),
+      )
+    }
+
+    private fun listWorkspacesByInstanceAdminUser(request: ListWorkspacesByUserRequestBody): WorkspaceReadList {
+      val nameContains = Optional.ofNullable(request.nameContains?.takeUnless { StringUtils.isBlank(it) })
+      val pagination = request.pagination
+      val standardWorkspaces =
+        if (pagination != null) {
           workspacePersistence
             .listWorkspacesByInstanceAdminUserPaginated(
               false,
-              request.pagination.pageSize,
-              request.pagination.rowOffset,
+              pagination.pageSize!!,
+              pagination.rowOffset!!,
               nameContains,
             ).stream()
             .map<WorkspaceRead> { obj: StandardWorkspace -> domainToApiModel(obj) }
@@ -324,26 +533,26 @@ class WorkspacesHandler
             .map<WorkspaceRead> { obj: StandardWorkspace -> domainToApiModel(obj) }
             .collect(Collectors.toList<WorkspaceRead>())
         }
-      return WorkspaceReadList().workspaces(standardWorkspaces)
+      return WorkspaceReadList(workspaces = standardWorkspaces)
     }
 
-    @Throws(IOException::class)
     fun listWorkspacesByUser(request: ListWorkspacesByUserRequestBody): WorkspaceReadList {
       // If user has instance_admin permission, list all workspaces.
       if (permissionHandler.isUserInstanceAdmin(request.userId)) {
         return listWorkspacesByInstanceAdminUser(request)
       }
       // User has no instance_admin permission.
-      val nameContains = if (StringUtils.isBlank(request.nameContains)) Optional.empty() else Optional.of(request.nameContains)
+      val nameContains = Optional.ofNullable(request.nameContains?.takeUnless { StringUtils.isBlank(it) })
+      val pagination = request.pagination
       val standardWorkspaces =
-        if (request.pagination != null) {
+        if (pagination != null) {
           workspacePersistence
             .listWorkspacesByUserIdPaginated(
               ResourcesByUserQueryPaginated(
                 request.userId,
                 false,
-                request.pagination.pageSize,
-                request.pagination.rowOffset,
+                pagination.pageSize!!,
+                pagination.rowOffset!!,
               ),
               nameContains,
             ).stream()
@@ -356,10 +565,9 @@ class WorkspacesHandler
             .map<WorkspaceRead> { obj: StandardWorkspace -> domainToApiModel(obj) }
             .collect(Collectors.toList<WorkspaceRead>())
         }
-      return WorkspaceReadList().workspaces(standardWorkspaces)
+      return WorkspaceReadList(workspaces = standardWorkspaces)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun updateWorkspace(workspacePatch: WorkspaceUpdate): WorkspaceRead {
       val workspaceId = workspacePatch.workspaceId
 
@@ -370,6 +578,18 @@ class WorkspacesHandler
       log.debug { "Initial workspace: $workspace" }
       log.debug { "Initial WorkspaceRead: ${domainToApiModel(workspace)}" }
 
+      val webhookConfigs = workspacePatch.webhookConfigs
+      val expectedWebhookConfigIds =
+        webhookConfigs
+          ?.let { configs ->
+            val existingIds = toApiReads(workspace.webhookOperationConfigs).map { it.id }.toSet()
+            val updatedConfigs = toPersistenceUpdate(configs, workspace.webhookOperationConfigs ?: Jsons.emptyObject(), uuidSupplier)
+            val retainedIds = toApiReads(updatedConfigs).map { it.id }.toSet()
+            validateWebhookConfigRemoval(workspaceId, existingIds - retainedIds)
+            workspace.webhookOperationConfigs = updatedConfigs
+            existingIds intersect retainedIds
+          }.orEmpty()
+
       applyPatchToStandardWorkspace(workspace, workspacePatch)
       workspace.notificationSettings = patchNotificationSettingsWithDefaultValue(workspace.notificationSettings)
       validateWorkspacePatch(workspace, workspacePatch)
@@ -377,13 +597,21 @@ class WorkspacesHandler
 
       log.debug { "Patched Workspace before persisting: $workspace" }
 
-      if (CollectionUtils.isEmpty(workspacePatch.webhookConfigs)) {
-        // We aren't persisting any secrets. It's safe (and necessary) to use the NoSecrets variant because
-        // we never hydrated them in the first place.
-        workspaceService.writeStandardWorkspaceNoSecrets(workspace)
-      } else {
-        // We're saving new webhook configs, so we need to persist the secrets.
-        persistStandardWorkspace(workspace)
+      try {
+        if (webhookConfigs == null) {
+          workspaceService.writeWorkspacePreservingWebhookConfigs(workspace)
+        } else if (webhookConfigs.isEmpty()) {
+          // We aren't persisting any secrets. It's safe (and necessary) to use the NoSecrets variant because
+          // we never hydrated them in the first place.
+          workspaceService.writeStandardWorkspaceNoSecrets(workspace)
+        } else {
+          // We're saving new webhook configs, so we need to persist the secrets.
+          workspaceService.writeWorkspaceWithSecrets(workspace, expectedWebhookConfigIds)
+        }
+      } catch (e: WebhookConfigInUseException) {
+        throw StateConflictProblem(e.message, ProblemMessageData().message(e.message))
+      } catch (e: WebhookConfigNotFoundException) {
+        throw StateConflictProblem(e.message, ProblemMessageData().message(e.message))
       }
 
       // after updating email or tracking info, we need to re-identify the instance.
@@ -392,7 +620,30 @@ class WorkspacesHandler
       return buildWorkspaceReadFromId(workspaceId)
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
+    private fun validateWebhookConfigRemoval(
+      workspaceId: UUID,
+      removedIds: Set<UUID>,
+    ) {
+      if (removedIds.isEmpty()) return
+
+      val connections =
+        connectionsHandler.listConnectionsForWorkspace(
+          WorkspaceIdRequestBody(workspaceId = workspaceId),
+        )
+      for (connection in connections.connections) {
+        val operations =
+          operationsHandler.listOperationsForConnection(
+            ConnectionIdRequestBody(connectionId = connection.connectionId),
+          )
+        if (operations.operations.any { it.operatorConfiguration.webhook?.webhookConfigId in removedIds }) {
+          val message =
+            "Remove connection transformations using this webhook configuration before deleting it. " +
+              "To rotate the token, save a replacement instead."
+          throw StateConflictProblem(message, ProblemMessageData().message(message))
+        }
+      }
+    }
+
     fun updateWorkspaceName(workspaceUpdateName: WorkspaceUpdateName): WorkspaceRead {
       val workspaceId = workspaceUpdateName.workspaceId
 
@@ -402,42 +653,59 @@ class WorkspacesHandler
         .withName(workspaceUpdateName.name)
         .withSlug(generateUniqueSlug(workspaceUpdateName.name))
 
-      // NOTE: it's safe (and necessary) to use the NoSecrets variant because we never hydrated them in
-      // the first place.
-      workspaceService.writeStandardWorkspaceNoSecrets(persistedWorkspace)
+      // This request only changes the name; keep the current webhook settings in the database.
+      workspaceService.writeWorkspacePreservingWebhookConfigs(persistedWorkspace)
 
       return buildWorkspaceReadFromId(workspaceId)
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     fun updateWorkspaceOrganization(workspaceUpdateOrganization: WorkspaceUpdateOrganization): WorkspaceRead {
       val workspaceId = workspaceUpdateOrganization.workspaceId
 
       val persistedWorkspace = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, false)
+      val currentOrganizationId = persistedWorkspace.organizationId
       persistedWorkspace
         .withOrganizationId(workspaceUpdateOrganization.organizationId)
-      workspaceService.writeStandardWorkspaceNoSecrets(persistedWorkspace)
+      workspaceService.writeWorkspacePreservingWebhookConfigs(persistedWorkspace, currentOrganizationId)
+      workspaceHelper.invalidateWorkspaceOrganization(workspaceId)
       return buildWorkspaceReadFromId(workspaceId)
     }
 
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun setFeedbackDone(workspaceGiveFeedback: WorkspaceGiveFeedback) {
       workspaceService.setFeedback(workspaceGiveFeedback.workspaceId)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     private fun buildWorkspaceReadFromId(workspaceId: UUID): WorkspaceRead {
       val workspace = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, false)
       return domainToApiModel(workspace)
     }
 
-    private fun buildWorkspaceOrganizationInfoRead(organization: Organization): WorkspaceOrganizationInfoRead =
-      WorkspaceOrganizationInfoRead()
-        .organizationId(organization.organizationId)
-        .organizationName(organization.name)
-        .sso(organization.ssoRealm != null && !organization.ssoRealm.isEmpty())
+    private fun buildOrganizationInfoRead(
+      organization: Organization,
+      scimEnabled: Boolean,
+    ): OrganizationInfoRead =
+      OrganizationInfoRead(
+        organizationId = organization.organizationId,
+        organizationName = organization.name,
+        sso = organization.ssoRealm != null && organization.ssoRealm.isNotEmpty(),
+        scim = scimEnabled,
+      )
 
-    @Throws(IOException::class)
+    /**
+     * True only when SCIM is both configured as enabled and currently allowed for the organization.
+     * The access gate is checked second so organizations without an enabled configuration never pay
+     * for an entitlement lookup. Never throws: this flag is advisory, and both org-info endpoints
+     * are on the webapp's boot path.
+     */
+    private fun isScimEnabled(organizationId: OrganizationId): Boolean =
+      try {
+        scimConfigurationService.getConfiguration(organizationId).status == ScimConfigurationStatus.ENABLED &&
+          scimAccessGate.isAllowedForOrganizationInfo(organizationId)
+      } catch (e: Exception) {
+        log.warn(e) { "Could not resolve SCIM state for organization ${organizationId.value}; reporting it as disabled" }
+        false
+      }
+
     private fun generateUniqueSlug(workspaceName: String): String {
       val proposedSlug = slugify(workspaceName)
 
@@ -465,10 +733,9 @@ class WorkspacesHandler
       persistedWorkspace: StandardWorkspace,
       workspacePatch: WorkspaceUpdate,
     ) {
-      Preconditions.checkArgument(persistedWorkspace.workspaceId == workspacePatch.workspaceId)
+      require(persistedWorkspace.workspaceId == workspacePatch.workspaceId)
     }
 
-    @Throws(IOException::class)
     private fun applyPatchToStandardWorkspace(
       workspace: StandardWorkspace,
       workspacePatch: WorkspaceUpdate,
@@ -485,7 +752,7 @@ class WorkspacesHandler
       if (workspacePatch.securityUpdates != null) {
         workspace.securityUpdates = workspacePatch.securityUpdates
       }
-      if (!Strings.isNullOrEmpty(workspacePatch.email)) {
+      if (!workspacePatch.email.isNullOrBlank()) {
         workspace.email = workspacePatch.email
       }
       if (workspacePatch.initialSetupComplete != null) {
@@ -507,19 +774,18 @@ class WorkspacesHandler
       if (workspacePatch.notificationSettings != null) {
         workspace.notificationSettings = toConfig(workspacePatch.notificationSettings)
       } else if (workspacePatch.notificationsConfig != null) {
-        patchNotifications(workspace, workspacePatch.notificationsConfig)
+        patchNotifications(workspace, workspacePatch.notificationsConfig!!)
       }
-
       if (workspacePatch.dataplaneGroupId != null) {
+        validateDataplaneGroupAssignment(
+          DataplaneGroupId(workspacePatch.dataplaneGroupId!!),
+          OrganizationId(workspace.organizationId),
+        )
         workspace.dataplaneGroupId = workspacePatch.dataplaneGroupId
       }
       if (workspacePatch.name != null) {
         workspace.name = workspacePatch.name
-        workspace.slug = generateUniqueSlug(workspacePatch.name)
-      }
-      // Empty List is a valid value for webhookConfigs
-      if (workspacePatch.webhookConfigs != null) {
-        workspace.webhookOperationConfigs = toPersistenceWrite(workspacePatch.webhookConfigs, uuidSupplier)
+        workspace.slug = generateUniqueSlug(workspacePatch.name!!)
       }
       if (workspacePatch.name != null) {
         workspace.name = workspacePatch.name
@@ -568,7 +834,7 @@ class WorkspacesHandler
       }
 
       if (email != null && email.enabled != null) {
-        if (email.enabled) {
+        if (email.enabled!!) {
           addNotificationType(item, Notification.NotificationType.CUSTOMERIO)
         } else {
           removeNotificationType(item, Notification.NotificationType.CUSTOMERIO)
@@ -577,7 +843,7 @@ class WorkspacesHandler
 
       if (webhook != null) {
         if (webhook.enabled != null) {
-          if (webhook.enabled) {
+          if (webhook.enabled!!) {
             addNotificationType(item, Notification.NotificationType.SLACK)
           } else {
             removeNotificationType(item, Notification.NotificationType.SLACK)
@@ -619,7 +885,6 @@ class WorkspacesHandler
       item.notificationType.remove(type)
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     private fun persistStandardWorkspace(workspace: StandardWorkspace): WorkspaceRead {
       workspaceService.writeWorkspaceWithSecrets(workspace)
       return domainToApiModel(workspace)

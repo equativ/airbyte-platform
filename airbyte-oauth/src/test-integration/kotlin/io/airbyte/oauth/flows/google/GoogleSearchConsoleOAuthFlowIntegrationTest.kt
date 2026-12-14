@@ -1,25 +1,26 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.flows.google
 
-import com.google.common.collect.ImmutableMap
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.SourceOAuthParameter
 import io.airbyte.data.services.OAuthService
-import io.airbyte.validation.json.JsonValidationException
+import io.airbyte.oauth.AUTH_CODE_KEY
+import io.airbyte.oauth.CLIENT_ID_KEY
+import io.airbyte.oauth.CLIENT_SECRET_KEY
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.AfterEach
-import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.mockito.ArgumentMatchers
-import org.mockito.Mockito
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.http.HttpClient
@@ -38,17 +39,16 @@ class GoogleSearchConsoleOAuthFlowIntegrationTest {
   private lateinit var oAuthService: OAuthService
 
   @BeforeEach
-  @Throws(IOException::class)
   fun setup() {
     check(Files.exists(CREDENTIALS_PATH)) { "Must provide path to a oauth credentials file." }
-    oAuthService = Mockito.mock(OAuthService::class.java)
+    oAuthService = mockk<OAuthService>()
     httpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
     googleSearchConsoleOAuthFlow = GoogleSearchConsoleOAuthFlow(httpClient)
 
     server = HttpServer.create(InetSocketAddress(80), 0)
     server.setExecutor(null) // creates a default executor
     server.start()
-    serverHandler = ServerHandler("code")
+    serverHandler = ServerHandler(AUTH_CODE_KEY)
     server.createContext("/code", serverHandler)
   }
 
@@ -58,7 +58,6 @@ class GoogleSearchConsoleOAuthFlowIntegrationTest {
   }
 
   @Test
-  @Throws(InterruptedException::class, IOException::class, JsonValidationException::class)
   fun testFullGoogleOAuthFlow() {
     var limit = 20
     val workspaceId = UUID.randomUUID()
@@ -72,19 +71,16 @@ class GoogleSearchConsoleOAuthFlowIntegrationTest {
         .withWorkspaceId(workspaceId)
         .withConfiguration(
           Jsons.jsonNode(
-            java.util.Map.of(
-              "authorization",
-              ImmutableMap
-                .builder<Any, Any>()
-                .put("client_id", credentialsJson["authorization"]["client_id"].asText())
-                .put("client_secret", credentialsJson["authorization"]["client_secret"].asText())
-                .build(),
+            mapOf(
+              "authorization" to
+                mapOf(
+                  CLIENT_ID_KEY to credentialsJson["authorization"][CLIENT_ID_KEY].asText(),
+                  CLIENT_SECRET_KEY to credentialsJson["authorization"][CLIENT_SECRET_KEY].asText(),
+                ),
             ),
           ),
         )
-    Mockito
-      .`when`(oAuthService.getSourceOAuthParameterOptional(ArgumentMatchers.any(), ArgumentMatchers.any()))
-      .thenReturn(Optional.of(sourceOAuthParameter))
+    every { oAuthService.getSourceOAuthParameterOptional(any(), any()) } returns Optional.of(sourceOAuthParameter)
     val url =
       googleSearchConsoleOAuthFlow.getSourceConsentUrl(
         workspaceId,
@@ -101,22 +97,22 @@ class GoogleSearchConsoleOAuthFlowIntegrationTest {
       Thread.sleep(1000)
       limit -= 1
     }
-    Assertions.assertTrue(serverHandler.isSucceeded, "Failed to get User consent on time")
+    assertTrue(serverHandler.isSucceeded, "Failed to get User consent on time")
     val params =
       googleSearchConsoleOAuthFlow.completeSourceOAuth(
         workspaceId,
         definitionId,
-        mapOf("code" to serverHandler.paramValue),
+        mapOf(AUTH_CODE_KEY to serverHandler.paramValue),
         REDIRECT_URL,
         sourceOAuthParameter.configuration,
       )
     log.info { "Response from completing OAuth Flow is: $params" }
-    Assertions.assertTrue(params.containsKey("authorization"))
-    val credentials = params["authorization"] as Map<String, Any>?
-    Assertions.assertTrue(credentials!!.containsKey("refresh_token"))
-    Assertions.assertTrue(credentials["refresh_token"].toString().length > 0)
-    Assertions.assertTrue(credentials.containsKey("access_token"))
-    Assertions.assertTrue(credentials["access_token"].toString().length > 0)
+    assertTrue(params.containsKey("authorization"))
+    val credentials = params["authorization"] as Map<*, *>?
+    assertTrue(credentials!!.containsKey(CLIENT_SECRET_KEY))
+    assertTrue(credentials[CLIENT_SECRET_KEY].toString().isNotEmpty())
+    assertTrue(credentials.containsKey("access_token"))
+    assertTrue(credentials["access_token"].toString().isNotEmpty())
   }
 
   internal class ServerHandler(

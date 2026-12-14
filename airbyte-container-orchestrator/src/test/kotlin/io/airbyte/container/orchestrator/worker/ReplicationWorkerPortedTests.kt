@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
@@ -28,13 +28,14 @@ import io.airbyte.container.orchestrator.worker.fixtures.SimpleAirbyteDestinatio
 import io.airbyte.container.orchestrator.worker.fixtures.SimpleAirbyteSource
 import io.airbyte.container.orchestrator.worker.io.AirbyteDestination
 import io.airbyte.container.orchestrator.worker.io.AirbyteSource
+import io.airbyte.container.orchestrator.worker.state.StateEnricher
 import io.airbyte.container.orchestrator.worker.util.ClosableChannelQueue
 import io.airbyte.container.orchestrator.worker.util.ReplicationMetricReporter
-import io.airbyte.featureflag.FieldSelectionEnabled
 import io.airbyte.featureflag.RemoveValidationLimit
 import io.airbyte.mappers.application.RecordMapper
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator
 import io.airbyte.metrics.MetricClient
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.protocol.models.v0.AirbyteLogMessage
 import io.airbyte.protocol.models.v0.AirbyteMessage
@@ -61,7 +62,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
@@ -94,8 +94,6 @@ class ReplicationWorkerPortedTests {
     private val CONFIG_CONNECTOR: Config = Config().withAdditionalProperty("my_key", "my_new_value")
     private val CONFIG_MESSAGE: AirbyteMessage =
       AirbyteMessageUtils.createConfigControlMessage(CONFIG_CONNECTOR, 1.0)
-    private const val SOURCE_IMAGE = "source-img:latest"
-    private const val DESTINATION_IMAGE = "dest-img:latest"
   }
 
   private lateinit var jobRoot: Path
@@ -114,6 +112,7 @@ class ReplicationWorkerPortedTests {
   private lateinit var streamStatusCompletionTracker: StreamStatusCompletionTracker
   private lateinit var streamStatusTracker: StreamStatusTracker
   private lateinit var recordMapper: RecordMapper
+  private lateinit var stateEnricher: StateEnricher
   private lateinit var destinationCatalogGenerator: DestinationCatalogGenerator
 
   private lateinit var replicationInput: ReplicationInput
@@ -153,13 +152,16 @@ class ReplicationWorkerPortedTests {
     replicationMetricReporter = ReplicationMetricReporter(metricClient, replicationInput)
     replicationInputFeatureFlagReader =
       mockk {
-        every { read(FieldSelectionEnabled) } returns false
         every { read(RemoveValidationLimit) } returns false
       }
     replicationAirbyteMessageEventPublishingHelper = mockk(relaxed = true)
     analyticsMessageTracker = mockk(relaxed = true)
     streamStatusCompletionTracker = mockk(relaxed = true)
     recordMapper = mockk(relaxed = true)
+    stateEnricher =
+      mockk<StateEnricher>(relaxed = true) {
+        every { enrich(any()) } answers { firstArg() }
+      }
     destinationCatalogGenerator = mockk(relaxed = true)
     replicationMdcScopeBuilder = mockk(relaxed = true)
 
@@ -199,6 +201,7 @@ class ReplicationWorkerPortedTests {
           recordMapper,
           replicationWorkerState,
           ReplicationContextProvider.Context(replicationContext, replicationInput.catalog, false, replicationInput),
+          stateEnricher,
           destinationCatalogGenerator,
           metricClient,
         ),
@@ -206,8 +209,10 @@ class ReplicationWorkerPortedTests {
 
     ctx =
       ReplicationWorkerContext(
-        JOB_ID,
-        JOB_ATTEMPT,
+        AirbyteContextConfig(
+          attemptId = JOB_ATTEMPT,
+          jobId = JOB_ID,
+        ),
         withPollTimeout(1),
         replicationWorkerHelper,
         replicationWorkerState,
@@ -240,7 +245,8 @@ class ReplicationWorkerPortedTests {
       context = ctx,
       startReplicationJobs = startJobs,
       syncReplicationJobs = syncJobs,
-      replicationWorkerDispatcher = Executors.newFixedThreadPool(4),
+      replicationWorkerExecutor = Executors.newFixedThreadPool(4),
+      heartbeatExecutor = Executors.newSingleThreadExecutor(),
       replicationLogMdcBuilder = replicationMdcScopeBuilder,
     )
 
@@ -391,8 +397,6 @@ class ReplicationWorkerPortedTests {
 
   @Test
   fun `field selection enabled filters extra fields`() {
-    every { replicationInputFeatureFlagReader.read(FieldSelectionEnabled) } returns true
-
     val recordWithExtraFields =
       Jsons.clone(RECORD_MESSAGE1).apply {
         (this.record.data as ObjectNode).put("AnUnexpectedField", "SomeValue")
@@ -422,13 +426,16 @@ class ReplicationWorkerPortedTests {
         recordMapper,
         replicationWorkerState,
         ReplicationContextProvider.Context(replicationContext, replicationInput.catalog, false, replicationInput),
+        stateEnricher,
         destinationCatalogGenerator,
         metricClient,
       )
     val ctxEnabled =
       ReplicationWorkerContext(
-        JOB_ID,
-        JOB_ATTEMPT,
+        AirbyteContextConfig(
+          attemptId = JOB_ATTEMPT,
+          jobId = JOB_ID,
+        ),
         withPollTimeout(1),
         helperEnabled,
         replicationWorkerState,
@@ -447,7 +454,8 @@ class ReplicationWorkerPortedTests {
         context = ctxEnabled,
         startReplicationJobs = startJobs,
         syncReplicationJobs = syncJobs,
-        replicationWorkerDispatcher = Executors.newFixedThreadPool(4),
+        replicationWorkerExecutor = Executors.newFixedThreadPool(4),
+        heartbeatExecutor = Executors.newSingleThreadExecutor(),
         replicationLogMdcBuilder = replicationMdcScopeBuilder,
       )
 
@@ -487,13 +495,16 @@ class ReplicationWorkerPortedTests {
         recordMapper,
         replicationWorkerState,
         ReplicationContextProvider.Context(replicationContext, replicationInput.catalog, false, replicationInput),
+        stateEnricher,
         destinationCatalogGenerator,
         metricClient,
       )
     val ctxDisabled =
       ReplicationWorkerContext(
-        JOB_ID,
-        JOB_ATTEMPT,
+        AirbyteContextConfig(
+          attemptId = JOB_ATTEMPT,
+          jobId = JOB_ID,
+        ),
         withPollTimeout(1),
         helperDisabled,
         replicationWorkerState,
@@ -510,7 +521,8 @@ class ReplicationWorkerPortedTests {
         context = ctxDisabled,
         startReplicationJobs = startJobs,
         syncReplicationJobs = syncJobs,
-        replicationWorkerDispatcher = Executors.newFixedThreadPool(4),
+        replicationWorkerExecutor = Executors.newFixedThreadPool(4),
+        heartbeatExecutor = Executors.newSingleThreadExecutor(),
         replicationLogMdcBuilder = replicationMdcScopeBuilder,
       )
 
@@ -611,12 +623,6 @@ class ReplicationWorkerPortedTests {
     assertEquals(ReplicationStatus.COMPLETED, out.replicationAttemptSummary.status)
   }
 
-  @Test fun `does not populate state on failure if not available`() {
-    every { source.close() } throws IllegalStateException("induced")
-    val out = runBlocking { getWorker().run(jobRoot) }
-    assertNull(out.state)
-  }
-
   @Test fun `irrecoverable failure throws WorkerException`() {
     every { syncStatsTracker.getStats() } throws IllegalStateException("oops")
     assertThrows<WorkerException> {
@@ -651,6 +657,7 @@ class ReplicationWorkerPortedTests {
       replicationWorkerHelper = replicationWorkerHelper,
       source = source,
       streamStatusCompletionTracker = streamStatusCompletionTracker,
+      missingStateInjector = null,
     ),
     MessageProcessor(
       destinationQueue = destinationMessageQueue,

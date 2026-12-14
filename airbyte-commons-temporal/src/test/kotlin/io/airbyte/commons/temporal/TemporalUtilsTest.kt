@@ -1,11 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal
 
 import io.airbyte.commons.concurrency.VoidCallable
+import io.airbyte.micronaut.runtime.AirbyteTemporalConfig
 import io.micrometer.core.instrument.MeterRegistry
+import io.mockk.every
+import io.mockk.mockk
 import io.temporal.activity.Activity
 import io.temporal.activity.ActivityCancellationType
 import io.temporal.activity.ActivityInterface
@@ -22,9 +25,6 @@ import io.temporal.workflow.WorkflowInterface
 import io.temporal.workflow.WorkflowMethod
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
-import org.mockito.Mockito
-import org.mockito.kotlin.any
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.time.Duration
@@ -35,68 +35,58 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 
 internal class TemporalUtilsTest {
+  @Suppress("UNCHECKED_CAST")
   @Test
   fun testWaitForTemporalServerAndLogThrowsException() {
-    val temporalUtils = TemporalUtils(null, null, false, null, null, null, 10, Optional.empty<MeterRegistry>())
-    val workflowServiceStubs = Mockito.mock(WorkflowServiceStubs::class.java, Mockito.RETURNS_DEEP_STUBS)
-    val describeNamespaceResponse = Mockito.mock(DescribeNamespaceResponse::class.java)
-    val namespaceInfo = Mockito.mock(NamespaceInfo::class.java)
-    val serviceSupplier = Mockito.mock(Supplier::class.java) as Supplier<WorkflowServiceStubs>
+    val airbyteTemporalConfig = AirbyteTemporalConfig(retention = 10)
+    val temporalUtils = TemporalUtils(airbyteTemporalConfig = airbyteTemporalConfig, meterRegistry = Optional.empty<MeterRegistry>())
+    val workflowServiceStubs = mockk<WorkflowServiceStubs>(relaxed = true)
+    val describeNamespaceResponse = mockk<DescribeNamespaceResponse>()
+    val namespaceInfo = mockk<NamespaceInfo>()
+    val serviceSupplier = mockk<Supplier<WorkflowServiceStubs>>()
     val namespace = "default"
 
-    Mockito.`when`(namespaceInfo.isInitialized()).thenReturn(true)
-    Mockito.`when`(namespaceInfo.getName()).thenReturn(namespace)
-    Mockito.`when`(describeNamespaceResponse.getNamespaceInfo()).thenReturn(namespaceInfo)
-    Mockito
-      .`when`(serviceSupplier.get())
-      .thenThrow(java.lang.RuntimeException::class.java)
-      .thenReturn(workflowServiceStubs)
-    Mockito
-      .`when`(
-        workflowServiceStubs.blockingStub().describeNamespace(
-          any(),
-        ),
-      ).thenThrow(java.lang.RuntimeException::class.java)
-      .thenReturn(describeNamespaceResponse)
+    every { namespaceInfo.isInitialized } returns true
+    every { namespaceInfo.name } returns namespace
+    every { describeNamespaceResponse.namespaceInfo } returns namespaceInfo
+    every { serviceSupplier.get() } throws java.lang.RuntimeException() andThen workflowServiceStubs
+    every {
+      workflowServiceStubs.blockingStub().describeNamespace(any())
+    } throws java.lang.RuntimeException() andThen describeNamespaceResponse
     temporalUtils.getTemporalClientWhenConnected(Duration.ofMillis(10), Duration.ofSeconds(1), Duration.ofSeconds(0), serviceSupplier, namespace)
   }
 
+  @Suppress("UNCHECKED_CAST")
   @Test
   fun testWaitThatTimesOut() {
-    val temporalUtils = TemporalUtils(null, null, false, null, null, null, 10, Optional.empty<MeterRegistry>())
-    val workflowServiceStubs = Mockito.mock(WorkflowServiceStubs::class.java, Mockito.RETURNS_DEEP_STUBS)
-    val describeNamespaceResponse = Mockito.mock(DescribeNamespaceResponse::class.java)
-    val namespaceInfo = Mockito.mock(NamespaceInfo::class.java)
-    val serviceSupplier = Mockito.mock(Supplier::class.java) as Supplier<WorkflowServiceStubs>
+    val airbyteTemporalConfig = AirbyteTemporalConfig(retention = 10)
+    val temporalUtils = TemporalUtils(airbyteTemporalConfig = airbyteTemporalConfig, meterRegistry = Optional.empty<MeterRegistry>())
+    val workflowServiceStubs = mockk<WorkflowServiceStubs>(relaxed = true)
+    val describeNamespaceResponse = mockk<DescribeNamespaceResponse>()
+    val namespaceInfo = mockk<NamespaceInfo>()
+    val serviceSupplier = mockk<Supplier<WorkflowServiceStubs>>()
     val namespace = "default"
 
-    Mockito.`when`(namespaceInfo.getName()).thenReturn(namespace)
-    Mockito.`when`(describeNamespaceResponse.getNamespaceInfo()).thenReturn(namespaceInfo)
-    Mockito
-      .`when`(serviceSupplier.get())
-      .thenThrow(java.lang.RuntimeException::class.java)
-      .thenReturn(workflowServiceStubs)
-    Mockito
-      .`when`(
-        workflowServiceStubs
-          .blockingStub()
-          .listNamespaces(
-            any(),
-          ).getNamespacesList(),
-      ).thenThrow(java.lang.RuntimeException::class.java)
-      .thenReturn(listOf(describeNamespaceResponse))
-    Assertions.assertThrows<java.lang.RuntimeException>(
+    every { namespaceInfo.name } returns namespace
+    every { describeNamespaceResponse.namespaceInfo } returns namespaceInfo
+    every { serviceSupplier.get() } throws java.lang.RuntimeException() andThen workflowServiceStubs
+    every {
+      workflowServiceStubs
+        .blockingStub()
+        .listNamespaces(any())
+        .namespacesList
+    } throws java.lang.RuntimeException() andThen listOf(describeNamespaceResponse)
+    Assertions.assertThrows(
       java.lang.RuntimeException::class.java,
-      Executable {
-        temporalUtils.getTemporalClientWhenConnected(
-          Duration.ofMillis(100),
-          Duration.ofMillis(10),
-          Duration.ofSeconds(0),
-          serviceSupplier,
-          namespace,
-        )
-      },
-    )
+    ) {
+      temporalUtils.getTemporalClientWhenConnected(
+        Duration.ofMillis(100),
+        Duration.ofMillis(10),
+        Duration.ofSeconds(0),
+        serviceSupplier,
+        namespace,
+      )
+    }
   }
 
   @Test
@@ -104,24 +94,23 @@ internal class TemporalUtilsTest {
     val testEnv = TestWorkflowEnvironment.newInstance()
     val worker = testEnv.newWorker(TASK_QUEUE)
     worker.registerWorkflowImplementationTypes(TestFailingWorkflow.WorkflowImpl::class.java)
-    val client = testEnv.getWorkflowClient()
+    val client = testEnv.workflowClient
     val timesReachedEnd = AtomicInteger(0)
     worker.registerActivitiesImplementations(TestFailingWorkflow.Activity1Impl(timesReachedEnd))
     testEnv.start()
 
     val workflowStub: TestFailingWorkflow =
-      client.newWorkflowStub<TestFailingWorkflow>(
+      client.newWorkflowStub(
         TestFailingWorkflow::class.java,
         WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).build(),
       )
 
     // test runtime first
-    Assertions.assertThrows<java.lang.RuntimeException>(
+    Assertions.assertThrows(
       java.lang.RuntimeException::class.java,
-      Executable {
-        workflowStub.run("runtime")
-      },
-    )
+    ) {
+      workflowStub.run("runtime")
+    }
 
     // we should never retry enough to reach the end
     Assertions.assertEquals(0, timesReachedEnd.get())
@@ -132,19 +121,19 @@ internal class TemporalUtilsTest {
     val testEnv = TestWorkflowEnvironment.newInstance()
     val worker = testEnv.newWorker(TASK_QUEUE)
     worker.registerWorkflowImplementationTypes(TestFailingWorkflow.WorkflowImpl::class.java)
-    val client = testEnv.getWorkflowClient()
+    val client = testEnv.workflowClient
     val timesReachedEnd = AtomicInteger(0)
     worker.registerActivitiesImplementations(TestFailingWorkflow.Activity1Impl(timesReachedEnd))
     testEnv.start()
 
     val workflowStub: TestFailingWorkflow =
-      client.newWorkflowStub<TestFailingWorkflow>(
+      client.newWorkflowStub(
         TestFailingWorkflow::class.java,
         WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).build(),
       )
 
-    // throws workerexception wrapped in a WorkflowFailedException
-    Assertions.assertThrows<WorkflowFailedException>(WorkflowFailedException::class.java, Executable { workflowStub.run("worker") })
+    // throws WorkerException wrapped in a WorkflowFailedException
+    Assertions.assertThrows(WorkflowFailedException::class.java) { workflowStub.run("worker") }
 
     // we should never retry enough to reach the end
     Assertions.assertEquals(0, timesReachedEnd.get())
@@ -164,8 +153,8 @@ internal class TemporalUtilsTest {
           .setRetryOptions(TemporalConstants.NO_RETRY)
           .build()
 
-      private val activity1: Activity1 = Workflow.newActivityStub<Activity1>(Activity1::class.java, options)
-      private val activity2: Activity1 = Workflow.newActivityStub<Activity1>(Activity1::class.java, options)
+      private val activity1: Activity1 = Workflow.newActivityStub(Activity1::class.java, options)
+      private val activity2: Activity1 = Workflow.newActivityStub(Activity1::class.java, options)
 
       override fun run(arg: String?): String {
         LOGGER.info("workflow before activity 1")
@@ -225,7 +214,7 @@ internal class TemporalUtilsTest {
           .setHeartbeatTimeout(Duration.ofSeconds(1))
           .build()
 
-      private val activity1: Activity1 = Workflow.newActivityStub<Activity1>(Activity1::class.java, options)
+      private val activity1: Activity1 = Workflow.newActivityStub(Activity1::class.java, options)
 
       override fun run(arg: String?): String {
         LOGGER.info("workflow before activity 1")
@@ -256,13 +245,17 @@ internal class TemporalUtilsTest {
           AtomicReference<Runnable>(null),
           Callable {
             if (timesReachedEnd.get() == 0) {
-              if ("runtime" == arg) {
-                throw java.lang.RuntimeException("failed")
-              } else if ("timeout" == arg) {
-                Thread.sleep(10000)
-                return@Callable null
-              } else {
-                throw Exception("failed")
+              when (arg) {
+                "runtime" -> {
+                  throw java.lang.RuntimeException("failed")
+                }
+                "timeout" -> {
+                  Thread.sleep(10000)
+                  return@Callable null
+                }
+                else -> {
+                  throw Exception("failed")
+                }
               }
             } else {
               return@Callable null

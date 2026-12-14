@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
 
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.version.Version
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.annotation.Nullable
@@ -29,7 +29,7 @@ class V0_50_41_012__BreakingChangePinDataMigration : BaseJavaMigration() {
     migrateBreakingChangePins(ctx)
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun migrateBreakingChangePins(ctx: DSLContext) {
     getActorDefinitions(ctx).forEach {
       migrateBreakingChangePinsForDefinition(ctx, it)
@@ -253,20 +253,17 @@ class V0_50_41_012__BreakingChangePinDataMigration : BaseJavaMigration() {
       }
   }
 
-  @JvmRecord
   internal data class ActorDefinition(
     val actorDefinitionId: UUID,
     val defaultVersionId: UUID?,
   )
 
-  @JvmRecord
   internal data class ActorDefinitionVersion(
     val versionId: UUID,
     val actorDefinitionId: UUID,
     val dockerImageTag: String,
   )
 
-  @JvmRecord
   internal data class Actor(
     val actorId: UUID,
     val workspaceId: UUID,

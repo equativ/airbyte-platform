@@ -1,21 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal
 
 import io.airbyte.commons.duration.formatMilli
-import io.airbyte.commons.lang.Exceptions
 import io.airbyte.commons.logging.DEFAULT_LOG_FILENAME
-import io.airbyte.commons.temporal.config.TemporalSdkTimeouts
 import io.airbyte.commons.temporal.factories.TemporalCloudConfig
 import io.airbyte.commons.temporal.factories.TemporalSelfHostedConfig
 import io.airbyte.commons.temporal.factories.WorkflowServiceStubsFactory
 import io.airbyte.commons.temporal.factories.WorkflowServiceStubsTimeouts
+import io.airbyte.micronaut.runtime.AirbyteTemporalConfig
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micrometer.core.instrument.MeterRegistry
-import io.micronaut.context.annotation.Property
-import io.micronaut.context.annotation.Value
 import io.temporal.api.namespace.v1.NamespaceConfig
 import io.temporal.api.namespace.v1.NamespaceInfo
 import io.temporal.api.workflowservice.v1.DescribeNamespaceRequest
@@ -25,7 +22,6 @@ import io.temporal.serviceclient.WorkflowServiceStubsOptions
 import jakarta.inject.Singleton
 import java.nio.file.Path
 import java.time.Duration
-import java.util.Objects
 import java.util.Optional
 import java.util.function.Supplier
 
@@ -36,30 +32,32 @@ import java.util.function.Supplier
  */
 @Singleton
 class TemporalUtils(
-  @Property(name = "temporal.cloud.client.cert") temporalCloudClientCert: String?,
-  @Property(name = "temporal.cloud.client.key") temporalCloudClientKey: String?,
-  @Property(name = "temporal.cloud.enabled", defaultValue = "false") temporalCloudEnabled: Boolean,
-  @Value("\${temporal.cloud.host}") temporalCloudHost: String?,
-  @Value("\${temporal.cloud.namespace}") temporalCloudNamespace: String?,
-  @Value("\${temporal.host}") temporalHost: String?,
-  @Property(name = "temporal.retention", defaultValue = "30") temporalRetentionInDays: Int,
+  private val airbyteTemporalConfig: AirbyteTemporalConfig,
   meterRegistry: Optional<MeterRegistry>,
 ) {
   private val temporalCloudConfig =
-    TemporalCloudConfig(temporalCloudClientCert, temporalCloudClientKey, temporalCloudHost, temporalCloudNamespace)
+    TemporalCloudConfig(
+      airbyteTemporalConfig.cloud.client.cert,
+      airbyteTemporalConfig.cloud.client.key,
+      airbyteTemporalConfig.cloud.host,
+      airbyteTemporalConfig.cloud.namespace,
+    )
   private val workflowServiceStubsFactory: WorkflowServiceStubsFactory
-  private val temporalCloudEnabled: Boolean = Objects.requireNonNullElse(temporalCloudEnabled, false)
+  private val temporalCloudEnabled: Boolean = airbyteTemporalConfig.cloud.enabled
   private val temporalRetentionInDays: Int
 
   init {
     this.workflowServiceStubsFactory =
       WorkflowServiceStubsFactory(
         temporalCloudConfig,
-        TemporalSelfHostedConfig(temporalHost, if (this.temporalCloudEnabled) temporalCloudNamespace else DEFAULT_NAMESPACE),
+        TemporalSelfHostedConfig(
+          airbyteTemporalConfig.host,
+          if (this.temporalCloudEnabled) airbyteTemporalConfig.cloud.namespace else DEFAULT_NAMESPACE,
+        ),
         this.temporalCloudEnabled,
         meterRegistry.orElse(null),
       )
-    this.temporalRetentionInDays = temporalRetentionInDays
+    this.temporalRetentionInDays = airbyteTemporalConfig.retention
   }
 
   /**
@@ -90,12 +88,12 @@ class TemporalUtils(
    *
    * @return temporal service client
    */
-  fun createTemporalService(temporalSdkTimeouts: TemporalSdkTimeouts): WorkflowServiceStubs {
+  fun createTemporalService(): WorkflowServiceStubs {
     val timeouts =
       WorkflowServiceStubsTimeouts(
-        temporalSdkTimeouts.rpcTimeout,
-        temporalSdkTimeouts.rpcLongPollTimeout,
-        temporalSdkTimeouts.rpcQueryTimeout,
+        airbyteTemporalConfig.sdk.timeouts.rpcTimeout,
+        airbyteTemporalConfig.sdk.timeouts.rpcLongPollTimeout,
+        airbyteTemporalConfig.sdk.timeouts.rpcQueryTimeout,
         MAX_TIME_TO_CONNECT,
       )
     val options = workflowServiceStubsFactory.createWorkflowServiceStubsOptions(timeouts)
@@ -113,7 +111,7 @@ class TemporalUtils(
    */
   fun configureTemporalNamespace(temporalService: WorkflowServiceStubs) {
     if (temporalCloudEnabled) {
-      log.info("Skipping Temporal Namespace configuration because Temporal Cloud is in use.")
+      log.info { "Skipping Temporal Namespace configuration because Temporal Cloud is in use." }
       return
     }
 
@@ -125,12 +123,7 @@ class TemporalUtils(
     val humanReadableWorkflowExecutionTtl = formatMilli(workflowExecutionTtl.toMillis())
 
     if (currentRetention == workflowExecutionTtl) {
-      log.info(
-        (
-          "Workflow execution TTL already set for namespace " + DEFAULT_NAMESPACE + ". Remains unchanged as: " +
-            humanReadableWorkflowExecutionTtl
-        ),
-      )
+      log.info { "Workflow execution TTL already set for namespace $DEFAULT_NAMESPACE. Remains unchanged as: $humanReadableWorkflowExecutionTtl" }
     } else {
       val newGrpcDuration =
         com.google.protobuf.Duration
@@ -145,12 +138,9 @@ class TemporalUtils(
           .setNamespace(DEFAULT_NAMESPACE)
           .setConfig(namespaceConfig)
           .build()
-      log.info(
-        (
-          "Workflow execution TTL differs for namespace " + DEFAULT_NAMESPACE + ". Changing from (" + humanReadableCurrentRetention + ") to (" +
-            humanReadableWorkflowExecutionTtl + "). "
-        ),
-      )
+      log.info {
+        "Workflow execution TTL differs for namespace $DEFAULT_NAMESPACE. Changing from ($humanReadableCurrentRetention) to ($humanReadableWorkflowExecutionTtl)."
+      }
       client.updateNamespace(updateNamespaceRequest)
     }
   }
@@ -169,7 +159,7 @@ class TemporalUtils(
     temporalServiceSupplier: Supplier<WorkflowServiceStubs>,
     namespace: String,
   ): WorkflowServiceStubs {
-    log.info("Waiting for temporal server...")
+    log.info { "Waiting for temporal server..." }
 
     var temporalNamespaceInitialized = false
     var temporalService: WorkflowServiceStubs? = null
@@ -180,9 +170,9 @@ class TemporalUtils(
         throw RuntimeException("Could not create Temporal client within max timeout!")
       }
 
-      log.warn("Waiting for namespace {} to be initialized in temporal...", namespace)
-      Exceptions.toRuntime { Thread.sleep(waitInterval.toMillis()) }
-      millisWaited = millisWaited + waitInterval.toMillis()
+      log.warn { "Waiting for namespace $namespace to be initialized in temporal..." }
+      Thread.sleep(waitInterval.toMillis())
+      millisWaited += waitInterval.toMillis()
 
       try {
         temporalService = temporalServiceSupplier.get()
@@ -190,14 +180,14 @@ class TemporalUtils(
         temporalNamespaceInitialized = namespaceInfo.isInitialized
       } catch (e: Exception) {
         // Ignore the exception because this likely means that the Temporal service is still initializing.
-        log.warn("Ignoring exception while trying to request Temporal namespace:", e)
+        log.warn(e) { "Ignoring exception while trying to request Temporal namespace:" }
       }
     }
 
     // sometimes it takes a few additional seconds for workflow queue listening to be available
-    Exceptions.toRuntime { Thread.sleep(waitAfterConnection.toMillis()) }
+    Thread.sleep(waitAfterConnection.toMillis())
 
-    log.info("Temporal namespace {} initialized!", namespace)
+    log.info { "Temporal namespace $namespace initialized!" }
 
     return temporalService!!
   }

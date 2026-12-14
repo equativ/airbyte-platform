@@ -1,13 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.DestinationCreate
-import io.airbyte.api.model.generated.WorkspaceCreate
+import io.airbyte.api.server.generated.models.WorkspaceCreate
 import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
-import io.airbyte.data.repositories.ConnectionTemplateRepository
 import io.airbyte.data.repositories.WorkspaceRepository
 import io.airbyte.data.services.DataplaneGroupService
 import io.airbyte.domain.models.OrganizationId
@@ -19,8 +17,6 @@ import java.util.UUID
 class EmbeddedWorkspacesHandler(
   private val workspacesHandler: WorkspacesHandler,
   private val workspaceRepository: WorkspaceRepository,
-  private val destinationHandler: DestinationHandler,
-  private val connectionTemplateRepository: ConnectionTemplateRepository,
   private val dataplaneGroupService: DataplaneGroupService,
 ) {
   fun getOrCreate(
@@ -42,37 +38,19 @@ class EmbeddedWorkspacesHandler(
       // FIXME: we'll eventually want to make webhooks and notifications configurable
       // https://github.com/airbytehq/airbyte-internal-issues/issues/12785
 
-      val workspaceCreateRequest = WorkspaceCreate().name(workspaceName).organizationId(organizationId.value)
       // Create workspaces in the EU region if the organization is one of the embedded EU organizations.
       // Today, we hardcoded Genetica EU and Merkatus
       // We'll implement a proper solution soon https://github.com/airbytehq/sonar/issues/506
-      if (embeddedEUOrganizations.contains(organizationId.value)) {
-        val dataplaneGroupIdForEU = dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(DEFAULT_ORGANIZATION_ID, "EU")
-        workspaceCreateRequest.dataplaneGroupId(dataplaneGroupIdForEU.id)
-      }
+      val dataplaneGroupId =
+        if (embeddedEUOrganizations.contains(organizationId.value)) {
+          dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(DEFAULT_ORGANIZATION_ID, "EU").id
+        } else {
+          null
+        }
+      val workspaceCreateRequest =
+        WorkspaceCreate(name = workspaceName, organizationId = organizationId.value, dataplaneGroupId = dataplaneGroupId)
       val workspaceRead = workspacesHandler.createWorkspace(workspaceCreateRequest)
-      val workspaceId = WorkspaceId(workspaceRead.workspaceId)
-
-      createDestinationsFromConnectionTemplates(organizationId, workspaceId)
-
-      return workspaceId
-    }
-  }
-
-  private fun createDestinationsFromConnectionTemplates(
-    organizationId: OrganizationId,
-    workspaceId: WorkspaceId,
-  ) {
-    val connectionTemplates = connectionTemplateRepository.findByOrganizationIdAndTombstoneFalse(organizationId.value)
-    for (connectionTemplate in connectionTemplates) {
-      destinationHandler.createDestination(
-        DestinationCreate()
-          .name(connectionTemplate.destinationName)
-          .workspaceId(workspaceId.value)
-          .destinationDefinitionId(connectionTemplate.destinationDefinitionId)
-          .connectionConfiguration(connectionTemplate.destinationConfig),
-        // FIXME .resourceAllocation() We don't support scoped resource allocations yet. https://github.com/airbytehq/airbyte-internal-issues/issues/12792
-      )
+      return WorkspaceId(workspaceRead.workspaceId)
     }
   }
 

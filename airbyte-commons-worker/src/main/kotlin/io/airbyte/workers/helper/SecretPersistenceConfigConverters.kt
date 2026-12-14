@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.helper
@@ -36,6 +36,6 @@ fun SecretStorageRead.toConfigModel(): SecretPersistenceConfig =
         SecretStorageType.GOOGLE_SECRET_MANAGER -> SecretPersistenceConfig.SecretPersistenceType.GOOGLE
         SecretStorageType.VAULT -> SecretPersistenceConfig.SecretPersistenceType.VAULT
         SecretStorageType.LOCAL_TESTING -> SecretPersistenceConfig.SecretPersistenceType.TESTING
-        SecretStorageType.AZURE_KEY_VAULT -> throw IllegalStateException("Azure Key Vault is not supported")
+        SecretStorageType.AZURE_KEY_VAULT -> SecretPersistenceConfig.SecretPersistenceType.AZURE
       },
     )

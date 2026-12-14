@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal
@@ -12,7 +12,6 @@ import io.temporal.activity.ActivityExecutionContext
 import io.temporal.client.ActivityCanceledException
 import io.temporal.client.ActivityCompletionException
 import java.util.Locale
-import java.util.Map
 
 /**
  * For each call, checks if the current activity is cancelled. If it is, then it executes the
@@ -41,11 +40,9 @@ interface CancellationHandler {
     override fun checkAndHandleCancellation(onCancellationCallback: Runnable) {
       try {
         ApmTraceUtils.addTagsToTrace(
-          Map.of<String, Any>(
-            ApmTraceConstants.Tags.TEMPORAL_ACTIVITY_ID_KEY,
-            activityContext.info.activityId,
-            ApmTraceConstants.Tags.TEMPORAL_WORKFLOW_ID_KEY,
-            activityContext.info.workflowId,
+          mapOf<String?, Any?>(
+            ApmTraceConstants.Tags.TEMPORAL_ACTIVITY_ID_KEY to activityContext.info.activityId,
+            ApmTraceConstants.Tags.TEMPORAL_WORKFLOW_ID_KEY to activityContext.info.workflowId,
           ),
         )
                 /*
@@ -61,25 +58,24 @@ interface CancellationHandler {
         activityContext.heartbeat<Any?>(null)
       } catch (e: ActivityCanceledException) {
         ApmTraceUtils.addExceptionToTrace(e)
-        ApmTraceUtils.addTagsToTrace(Map.of<String, Any>(ApmTraceConstants.Tags.FAILURE_TYPES_KEY, e.javaClass.name))
+        ApmTraceUtils.addTagsToTrace(mapOf<String?, Any?>(ApmTraceConstants.Tags.FAILURE_TYPES_KEY to e.javaClass.name))
         onCancellationCallback.run()
-        log.warn("Job was cancelled.", e)
+        log.warn(e) { "Job was cancelled." }
       } catch (e: ActivityCompletionException) {
         ApmTraceUtils.addExceptionToTrace(e)
-        ApmTraceUtils.addTagsToTrace(Map.of<String, Any>(ApmTraceConstants.Tags.FAILURE_TYPES_KEY, e.javaClass.name))
+        ApmTraceUtils.addTagsToTrace(mapOf<String?, Any?>(ApmTraceConstants.Tags.FAILURE_TYPES_KEY to e.javaClass.name))
         // TODO: This is a hack to avoid having to manually destroy pod, it should be revisited
         if (!e.workflowId
             .orElse("")
             .lowercase(Locale.getDefault())
             .startsWith("sync")
         ) {
-          log.warn("The job timeout and was not a sync, we will destroy the pods related to it", e)
+          log.warn(e) { "The job timeout and was not a sync, we will destroy the pods related to it" }
           onCancellationCallback.run()
         } else {
           log.debug(
-            "An error happened while checking that the temporal activity is still alive but is not a cancellation, forcing the activity to retry",
             e,
-          )
+          ) { "An error happened while checking that the temporal activity is still alive but is not a cancellation, forcing the activity to retry" }
         }
         throw RetryableException(e)
       }

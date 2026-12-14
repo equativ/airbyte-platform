@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.factory
@@ -10,15 +10,19 @@ import com.fasterxml.jackson.databind.node.JsonNodeType
 import com.fasterxml.jackson.databind.node.ObjectNode
 import io.airbyte.analytics.TrackingClient
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.lang.Exceptions
 import io.airbyte.config.DestinationOAuthParameter
 import io.airbyte.config.ScopeType
 import io.airbyte.config.SourceOAuthParameter
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
+import io.airbyte.config.secrets.InlinedConfigWithSecretRefs
+import io.airbyte.config.secrets.toInlined
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.OAuthService
 import io.airbyte.data.services.SourceService
+import io.airbyte.domain.models.SecretReferenceScopeType
+import io.airbyte.domain.models.WorkspaceId
+import io.airbyte.domain.services.secrets.SecretReferenceService
 import io.airbyte.oauth.MoreOAuthParameters
 import io.airbyte.oauth.MoreOAuthParameters.flattenOAuthConfig
 import io.airbyte.oauth.MoreOAuthParameters.mergeJsons
@@ -26,6 +30,7 @@ import io.airbyte.persistence.job.tracker.TrackingMetadata
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
+import jakarta.inject.Singleton
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,12 +41,14 @@ import java.util.function.BiConsumer
  * or destination with workspace-wide credentials. This class provides too to handle the operations
  * safely.
  */
+@Singleton
 class OAuthConfigSupplier(
   private val trackingClient: TrackingClient,
   private val actorDefinitionVersionHelper: ActorDefinitionVersionHelper,
   private val oAuthService: OAuthService,
   private val sourceService: SourceService,
   private val destinationService: DestinationService,
+  private val secretReferenceService: SecretReferenceService,
 ) {
   /**
    * Mask secrets in OAuth params.
@@ -53,7 +60,6 @@ class OAuthConfigSupplier(
    * @return masked config
    * @throws IOException while fetching oauth configs
    */
-  @Throws(IOException::class)
   fun maskSourceOAuthParameters(
     sourceDefinitionId: UUID,
     workspaceId: UUID,
@@ -89,7 +95,6 @@ class OAuthConfigSupplier(
    * @return masked config
    * @throws IOException while fetching oauth configs
    */
-  @Throws(IOException::class)
   fun maskDestinationOAuthParameters(
     destinationDefinitionId: UUID,
     workspaceId: UUID,
@@ -125,7 +130,6 @@ class OAuthConfigSupplier(
    * @return config with oauth params injected
    * @throws IOException while fetching oauth configs
    */
-  @Throws(IOException::class)
   fun injectSourceOAuthParameters(
     sourceDefinitionId: UUID,
     sourceId: UUID?,
@@ -138,22 +142,30 @@ class OAuthConfigSupplier(
       oAuthService
         .getSourceOAuthParameterOptional(workspaceId, sourceDefinitionId)
         .ifPresent { sourceOAuthParameter: SourceOAuthParameter ->
+          val inlinedConfig =
+            secretReferenceService
+              .getConfigWithSecretReferences(
+                sourceOAuthParameter.oauthParameterId,
+                SecretReferenceScopeType.ACTOR_OAUTH_PARAMETER,
+                sourceOAuthParameter.configuration,
+                WorkspaceId(workspaceId),
+              ).toInlined()
           if (injectOAuthParameters(
               sourceDefinition.name,
               sourceVersion.spec,
-              sourceOAuthParameter.configuration,
+              inlinedConfig,
               sourceConnectorConfig,
             )
           ) {
             val metadata = TrackingMetadata.generateSourceDefinitionMetadata(sourceDefinition, sourceVersion)
-            Exceptions.swallow {
+            runCatching {
               trackingClient.track(
                 workspaceId,
                 ScopeType.WORKSPACE,
                 "OAuth Injection - Backend",
                 metadata,
               )
-            }
+            }.onFailure { log.error(it) { "Failed to track the source OAuth injection" } }
           }
         }
       return sourceConnectorConfig
@@ -174,7 +186,6 @@ class OAuthConfigSupplier(
    * @return config with oauth params injected
    * @throws IOException while fetching oauth configs
    */
-  @Throws(IOException::class)
   fun injectDestinationOAuthParameters(
     destinationDefinitionId: UUID,
     destinationId: UUID?,
@@ -185,25 +196,34 @@ class OAuthConfigSupplier(
       val destinationDefinition = destinationService.getStandardDestinationDefinition(destinationDefinitionId)
       val destinationVersion =
         actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, destinationId)
+
       oAuthService
         .getDestinationOAuthParameterOptional(workspaceId, destinationDefinitionId)
         .ifPresent { destinationOAuthParameter: DestinationOAuthParameter ->
+          val inlinedConfig =
+            secretReferenceService
+              .getConfigWithSecretReferences(
+                destinationOAuthParameter.oauthParameterId,
+                SecretReferenceScopeType.ACTOR_OAUTH_PARAMETER,
+                destinationOAuthParameter.configuration,
+                WorkspaceId(workspaceId),
+              ).toInlined()
           if (injectOAuthParameters(
               destinationDefinition.name,
               destinationVersion.spec,
-              destinationOAuthParameter.configuration,
+              inlinedConfig,
               destinationConnectorConfig,
             )
           ) {
             val metadata = TrackingMetadata.generateDestinationDefinitionMetadata(destinationDefinition, destinationVersion)
-            Exceptions.swallow {
+            runCatching {
               trackingClient.track(
                 workspaceId,
                 ScopeType.WORKSPACE,
                 "OAuth Injection - Backend",
                 metadata,
               )
-            }
+            }.onFailure { log.error(it) { "Failed to track the destination OAuth injection" } }
           }
         }
       return destinationConnectorConfig
@@ -247,12 +267,7 @@ class OAuthConfigSupplier(
       if (outputSpecTop != null && outputSpecTop.has(PROPERTIES)) {
         outputSpec = outputSpecTop[PROPERTIES]
       } else {
-        log.error(
-          String.format(
-            "In %s's advanced_auth spec, completeOAuthServerOutputSpecification does not declare properties.",
-            connectorName,
-          ),
-        )
+        log.error { "In $connectorName's advanced_auth spec, completeOAuthServerOutputSpecification does not declare properties." }
         return
       }
 
@@ -269,33 +284,17 @@ class OAuthConfigSupplier(
             if (!propertyPath.isEmpty()) {
               consumer.accept(key, propertyPath)
             } else {
-              log.error(
-                String.format(
-                  "In %s's advanced_auth spec, completeOAuthServerOutputSpecification includes an invalid empty %s for %s",
-                  connectorName,
-                  PATH_IN_CONNECTOR_CONFIG,
-                  key,
-                ),
-              )
+              log.error {
+                "In $connectorName's advanced_auth spec, completeOAuthServerOutputSpecification includes an invalid empty $PATH_IN_CONNECTOR_CONFIG for $key"
+              }
             }
           } else {
-            log.error(
-              String.format(
-                "In %s's advanced_auth spec, completeOAuthServerOutputSpecification does not declare an Array<String> %s for %s",
-                connectorName,
-                PATH_IN_CONNECTOR_CONFIG,
-                key,
-              ),
-            )
+            log.error {
+              "In $connectorName's advanced_auth spec, completeOAuthServerOutputSpecification does not declare an Array<String> $PATH_IN_CONNECTOR_CONFIG for $key"
+            }
           }
         } else {
-          log.error(
-            String.format(
-              "In %s's advanced_auth spec, completeOAuthServerOutputSpecification does not declare an ObjectNode for %s",
-              connectorName,
-              key,
-            ),
-          )
+          log.error { "In $connectorName's advanced_auth spec, completeOAuthServerOutputSpecification does not declare an ObjectNode for $key" }
         }
       }
     }
@@ -328,14 +327,14 @@ class OAuthConfigSupplier(
     private fun injectOAuthParameters(
       connectorName: String,
       spec: ConnectorSpecification?,
-      oauthParameters: JsonNode,
+      oauthParameters: InlinedConfigWithSecretRefs,
       connectorConfig: JsonNode,
     ): Boolean {
       if (!hasOAuthConfigSpecification(spec)) {
         // keep backward compatible behavior if connector does not declare an OAuth config spec
         mergeJsons(
           (connectorConfig as ObjectNode),
-          (oauthParameters as ObjectNode),
+          (oauthParameters.value as ObjectNode),
         )
         return true
       }
@@ -346,7 +345,7 @@ class OAuthConfigSupplier(
 
       // TODO: if we write a migration to flatten persisted configs in db, we don't need to flatten
       // here see https://github.com/airbytehq/airbyte/issues/7624
-      val flatOAuthParameters = flattenOAuthConfig(oauthParameters)
+      val flatOAuthParameters = flattenOAuthConfig(oauthParameters.value)
 
       val result = AtomicBoolean(false)
       traverseOAuthOutputPaths(

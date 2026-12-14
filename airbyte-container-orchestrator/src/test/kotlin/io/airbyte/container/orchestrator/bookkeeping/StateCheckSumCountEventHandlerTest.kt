@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
 
-import com.google.common.hash.Hashing
 import io.airbyte.analytics.Deployment
 import io.airbyte.analytics.DeploymentFetcher
 import io.airbyte.analytics.TrackingIdentity
@@ -14,9 +13,11 @@ import io.airbyte.commons.json.Jsons
 import io.airbyte.container.orchestrator.bookkeeping.StateCheckSumCountEventHandler.Companion.DUMMY_STATE_MESSAGE
 import io.airbyte.container.orchestrator.worker.exception.InvalidChecksumException
 import io.airbyte.container.orchestrator.worker.model.StateCheckSumCountEvent
-import io.airbyte.container.orchestrator.worker.model.attachIdToStateMessageFromSource
+import io.airbyte.container.orchestrator.worker.state.attachIdToStateMessageFromSource
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.metrics.MetricClient
+import io.airbyte.micronaut.runtime.AirbyteContainerOrchestratorConfig
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
 import io.airbyte.persistence.job.models.ReplicationInput
 import io.airbyte.protocol.models.v0.AirbyteStateMessage
 import io.airbyte.protocol.models.v0.AirbyteStateStats
@@ -63,7 +64,7 @@ internal class StateCheckSumCountEventHandlerTest {
     every { trackingIdentityFetcher.apply(any(), any()) } returns trackingIdentity
     every { deploymentFetcher.get() } returns deployment
     every { featureFlagClient.boolVariation(any(), any()) } returns true
-    every { stateCheckSumErrorReporter.reportError(any(), any(), any(), any(), any(), any(), any(), any(), any()) } just Runs
+    every { stateCheckSumErrorReporter.reportError(any(), any(), any(), any(), any(), any()) } just Runs
     handler =
       StateCheckSumCountEventHandler(
         pubSubWriter = pubSubWriter,
@@ -71,13 +72,16 @@ internal class StateCheckSumCountEventHandlerTest {
         deploymentFetcher = deploymentFetcher,
         trackingIdentityFetcher = trackingIdentityFetcher,
         stateCheckSumReporter = stateCheckSumErrorReporter,
-        connectionId = connectionId,
-        workspaceId = workspaceId,
-        jobId = jobId,
-        attemptNumber = attemptNumber,
+        airbyteContextConfig =
+          AirbyteContextConfig(
+            attemptId = attemptNumber,
+            connectionId = connectionId.toString(),
+            jobId = jobId,
+            workspaceId = workspaceId.toString(),
+          ),
+        airbyteContainerOrchestratorConfig = AirbyteContainerOrchestratorConfig(platformMode = ArchitectureConstants.ORCHESTRATOR),
         epochMilliSupplier = epochMilliSupplier,
         idSupplier = idSupplier,
-        platformMode = ArchitectureConstants.ORCHESTRATOR,
         metricClient = metricClient,
         replicationInput = replicationInput,
       )
@@ -104,13 +108,16 @@ internal class StateCheckSumCountEventHandlerTest {
         deploymentFetcher = deploymentFetcher,
         trackingIdentityFetcher = trackingIdentityFetcher,
         stateCheckSumReporter = stateCheckSumErrorReporter,
-        connectionId = connectionId,
-        workspaceId = workspaceId,
-        jobId = jobId,
-        attemptNumber = attemptNumber,
+        airbyteContextConfig =
+          AirbyteContextConfig(
+            attemptId = attemptNumber,
+            connectionId = connectionId.toString(),
+            jobId = jobId,
+            workspaceId = workspaceId.toString(),
+          ),
+        airbyteContainerOrchestratorConfig = AirbyteContainerOrchestratorConfig(platformMode = ArchitectureConstants.ORCHESTRATOR),
         epochMilliSupplier = { System.currentTimeMillis() },
         idSupplier = { UUID.randomUUID() },
-        platformMode = ArchitectureConstants.ORCHESTRATOR,
         metricClient = metricClient,
         replicationInput = replicationInput,
       )
@@ -571,7 +578,7 @@ internal class StateCheckSumCountEventHandlerTest {
       idSupplier.get().toString(),
       jobId,
       recordCount.toLong(),
-      stateMessage.getStateHashCode(Hashing.murmur3_32_fixed()).toString(),
+      stateMessage.getStateHashCode().toString(),
       stateMessage.getStateIdForStatsTracking().toString(),
       stateOrigin.name,
       stateMessage.type.toString(),

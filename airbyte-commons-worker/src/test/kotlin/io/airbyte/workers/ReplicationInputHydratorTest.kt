@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers
@@ -23,8 +23,8 @@ import io.airbyte.api.client.model.generated.ConnectionAndJobIdRequestBody
 import io.airbyte.api.client.model.generated.ConnectionIdRequestBody
 import io.airbyte.api.client.model.generated.ConnectionRead
 import io.airbyte.api.client.model.generated.ConnectionState
+import io.airbyte.api.client.model.generated.ConnectionStateCreateOrUpdate
 import io.airbyte.api.client.model.generated.ConnectionStatus
-import io.airbyte.api.client.model.generated.DestinationIdRequestBody
 import io.airbyte.api.client.model.generated.DestinationRead
 import io.airbyte.api.client.model.generated.DestinationSyncMode
 import io.airbyte.api.client.model.generated.FieldTransform
@@ -41,16 +41,22 @@ import io.airbyte.api.client.model.generated.StreamDescriptor
 import io.airbyte.api.client.model.generated.StreamTransform
 import io.airbyte.api.client.model.generated.StreamTransformUpdateStream
 import io.airbyte.commons.converters.CatalogClientConverters
+import io.airbyte.commons.converters.StateConverter.fromClientToApi
+import io.airbyte.commons.converters.StateConverter.toInternal
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.json.Jsons.emptyObject
+import io.airbyte.commons.version.Version
 import io.airbyte.config.ConfiguredAirbyteCatalog
 import io.airbyte.config.ConnectionContext
 import io.airbyte.config.JobSyncConfig
+import io.airbyte.config.StandardSyncInput
 import io.airbyte.config.State
 import io.airbyte.config.StateWrapper
 import io.airbyte.config.SyncMode
 import io.airbyte.config.SyncResourceRequirements
+import io.airbyte.config.WorkloadPriority
 import io.airbyte.config.helpers.FieldGenerator
+import io.airbyte.config.helpers.StateMessageHelper.getState
 import io.airbyte.config.helpers.StateMessageHelper.getTypedState
 import io.airbyte.metrics.MetricClient
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
@@ -61,22 +67,23 @@ import io.airbyte.workers.helper.MapperSecretHydrationHelper
 import io.airbyte.workers.helper.ResumableFullRefreshStatsHelper
 import io.airbyte.workers.hydration.ConnectorSecretsHydrator
 import io.airbyte.workers.input.ReplicationInputMapper
+import io.airbyte.workers.models.JobInput
 import io.airbyte.workers.models.RefreshSchemaActivityOutput
 import io.airbyte.workers.models.ReplicationActivityInput
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import io.mockk.verify
 import org.assertj.core.api.CollectionAssert
-import org.junit.Assert
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.mockito.ArgumentCaptor
-import org.mockito.Mockito
-import org.mockito.invocation.InvocationOnMock
-import org.mockito.kotlin.any
-import org.mockito.stubbing.Answer
-import java.io.IOException
-import java.util.List
-import java.util.Map
 import java.util.Optional
 import java.util.UUID
 
@@ -84,67 +91,61 @@ import java.util.UUID
  * Tests for the replication activity specifically.
  */
 internal class ReplicationInputHydratorTest {
-  private var secretsPersistenceConfigApi: SecretsPersistenceConfigApi? = null
-  private var actorDefinitionVersionApi: ActorDefinitionVersionApi? = null
-  private var attemptApi: AttemptApi? = null
-  private var destinationApi: DestinationApi? = null
-  private var resumableFullRefreshStatsHelper: ResumableFullRefreshStatsHelper? = null
-  private var backfillHelper: BackfillHelper? = null
-  private var catalogClientConverters: CatalogClientConverters? = null
-  private var metricClient: MetricClient? = null
+  private lateinit var secretsPersistenceConfigApi: SecretsPersistenceConfigApi
+  private lateinit var actorDefinitionVersionApi: ActorDefinitionVersionApi
+  private lateinit var attemptApi: AttemptApi
+  private lateinit var destinationApi: DestinationApi
+  private lateinit var resumableFullRefreshStatsHelper: ResumableFullRefreshStatsHelper
+  private lateinit var backfillHelper: BackfillHelper
+  private lateinit var catalogClientConverters: CatalogClientConverters
+  private lateinit var metricClient: MetricClient
 
   @BeforeEach
-  @Throws(IOException::class)
   fun setup() {
-    mapperSecretHydrationHelper = Mockito.mock<MapperSecretHydrationHelper>(MapperSecretHydrationHelper::class.java)
-    connectorSecretsHydrator = Mockito.mock<ConnectorSecretsHydrator>(ConnectorSecretsHydrator::class.java)
-    airbyteApiClient = Mockito.mock<AirbyteApiClient>(AirbyteApiClient::class.java)
-    attemptApi = Mockito.mock<AttemptApi?>(AttemptApi::class.java)
-    connectionApi = Mockito.mock<ConnectionApi>(ConnectionApi::class.java)
-    stateApi = Mockito.mock<StateApi>(StateApi::class.java)
-    jobsApi = Mockito.mock<JobsApi>(JobsApi::class.java)
-    secretsPersistenceConfigApi = Mockito.mock<SecretsPersistenceConfigApi?>(SecretsPersistenceConfigApi::class.java)
-    actorDefinitionVersionApi = Mockito.mock<ActorDefinitionVersionApi?>(ActorDefinitionVersionApi::class.java)
-    destinationApi = Mockito.mock<DestinationApi>(DestinationApi::class.java)
-    resumableFullRefreshStatsHelper = Mockito.mock(ResumableFullRefreshStatsHelper::class.java)
+    mapperSecretHydrationHelper = mockk(relaxed = true)
+    connectorSecretsHydrator = mockk(relaxed = true)
+    airbyteApiClient = mockk(relaxed = true)
+    attemptApi = mockk(relaxed = true)
+    connectionApi = mockk(relaxed = true)
+    stateApi = mockk(relaxed = true)
+    jobsApi = mockk(relaxed = true)
+    secretsPersistenceConfigApi = mockk(relaxed = true)
+    actorDefinitionVersionApi = mockk(relaxed = true)
+    destinationApi = mockk(relaxed = true)
+    resumableFullRefreshStatsHelper = mockk(relaxed = true)
     catalogClientConverters = CatalogClientConverters(FieldGenerator())
-    backfillHelper = BackfillHelper(catalogClientConverters!!)
-    metricClient = Mockito.mock(MetricClient::class.java)
-    Mockito.`when`<String?>(destinationApi!!.baseUrl).thenReturn("http://localhost:8001/api")
-    Mockito.`when`<DestinationRead?>(destinationApi!!.getDestination(any<DestinationIdRequestBody>())).thenReturn(
-      DESTINATION_READ,
-    )
-    Mockito.`when`<AttemptApi?>(airbyteApiClient.attemptApi).thenReturn(attemptApi)
-    Mockito.`when`<ConnectionApi?>(airbyteApiClient.connectionApi).thenReturn(connectionApi)
-    Mockito.`when`<DestinationApi?>(airbyteApiClient.destinationApi).thenReturn(destinationApi)
-    Mockito.`when`<StateApi?>(airbyteApiClient.stateApi).thenReturn(stateApi)
-    Mockito.`when`<JobsApi?>(airbyteApiClient.jobsApi).thenReturn(jobsApi)
-    Mockito.`when`<SecretsPersistenceConfigApi?>(airbyteApiClient.secretPersistenceConfigApi).thenReturn(secretsPersistenceConfigApi)
-    Mockito.`when`<ActorDefinitionVersionApi?>(airbyteApiClient.actorDefinitionVersionApi).thenReturn(actorDefinitionVersionApi)
-    Mockito.`when`<DestinationApi?>(airbyteApiClient.destinationApi).thenReturn(destinationApi)
-    Mockito.`when`<ConnectionState?>(stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID))).thenReturn(CONNECTION_STATE_RESPONSE)
-    Mockito
-      .`when`<ConfiguredAirbyteCatalog?>(
-        mapperSecretHydrationHelper.hydrateMapperSecrets(
-          any<ConfiguredAirbyteCatalog>(),
-          any<Boolean>(),
-          any<UUID>(),
-        ),
-      ).thenAnswer(
-        Answer { invocation: InvocationOnMock? -> invocation!!.getArgument<Any?>(0) },
+    backfillHelper = BackfillHelper(catalogClientConverters)
+    metricClient = mockk(relaxed = true)
+    every { destinationApi.baseUrl } returns "http://localhost:8001/api"
+    every { destinationApi.getDestination(any()) } returns DESTINATION_READ
+    every { airbyteApiClient.attemptApi } returns attemptApi
+    every { airbyteApiClient.connectionApi } returns connectionApi
+    every { airbyteApiClient.destinationApi } returns destinationApi
+    every { airbyteApiClient.stateApi } returns stateApi
+    every { airbyteApiClient.jobsApi } returns jobsApi
+    every { airbyteApiClient.secretPersistenceConfigApi } returns secretsPersistenceConfigApi
+    every { airbyteApiClient.actorDefinitionVersionApi } returns actorDefinitionVersionApi
+    every { airbyteApiClient.destinationApi } returns destinationApi
+    every { stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID)) } returns CONNECTION_STATE_RESPONSE
+    every {
+      mapperSecretHydrationHelper.hydrateMapperSecrets(
+        any<ConfiguredAirbyteCatalog>(),
+        any<Boolean>(),
+        any<UUID>(),
       )
+    } answers { firstArg() }
   }
 
   private val replicationInputHydrator: ReplicationInputHydrator
     get() =
       ReplicationInputHydrator(
         airbyteApiClient,
-        resumableFullRefreshStatsHelper!!,
+        resumableFullRefreshStatsHelper,
         mapperSecretHydrationHelper,
-        backfillHelper!!,
-        catalogClientConverters!!,
+        backfillHelper,
+        catalogClientConverters,
         ReplicationInputMapper(),
-        metricClient!!,
+        metricClient,
         connectorSecretsHydrator,
         USE_RUNTIME_PERSISTENCE,
       )
@@ -169,20 +170,40 @@ internal class ReplicationInputHydratorTest {
       null, // unused
       ConnectionContext().withWorkspaceId(UUID.randomUUID()).withOrganizationId(UUID.randomUUID()),
       null,
-      mutableListOf<String>(),
-      false,
-      false,
-      Map.of<String, Any?>(),
-      null,
-      supportsRefresh,
-      null,
-      null,
+      listOf(),
+      includesFiles = false,
+      omitFileTransferEnvVar = false,
+      featureFlags = emptyMap(),
+      heartbeatMaxSecondsBetweenMessages = null,
+      supportsRefreshes = supportsRefresh,
+      sourceIPCOptions = null,
+      destinationIPCOptions = null,
     )
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
-  @Throws(Exception::class)
   fun testGenerateReplicationInputRetrievesInputs(withRefresh: Boolean) {
+    every { jobsApi.getJobInput(any()) } returns
+      mockk<JobInput> {
+        every { destinationLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { sourceLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { syncInput } returns
+          mockk<StandardSyncInput>(relaxed = true) {
+            every { namespaceDefinition } returns JobSyncConfig.NamespaceDefinitionType.CUSTOMFORMAT
+            every { sourceConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+            every { destinationConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+          }
+        every { jobRunConfig } returns mockk<JobRunConfig>(relaxed = true)
+      }
+
     if (withRefresh) {
       mockRefresh()
     } else {
@@ -193,28 +214,207 @@ internal class ReplicationInputHydratorTest {
 
     val replicationActivityInput = getDefaultReplicationActivityInputForTest(withRefresh)
     val replicationInput = replicationInputHydrator.getHydratedReplicationInput(replicationActivityInput)
-    Assert.assertEquals(EXPECTED_STATE, replicationInput.getState())
-    Assert.assertEquals(
+    assertEquals(EXPECTED_STATE, replicationInput.state)
+    assertEquals(
       1,
       replicationInput
-        .getCatalog()
+        .catalog
         .streams.size
         .toLong(),
     )
-    Assert.assertEquals(
+    assertEquals(
       TEST_STREAM_NAME,
       replicationInput
-        .getCatalog()
-        .streams
-        .get(0)
+        .catalog
+        .streams[0]
         .stream.name,
+    )
+  }
+
+  @Test
+  fun testDeclaredStreamFieldsAreComputedBeforeFieldSelectionPrunesCatalog() {
+    val schema =
+      Jsons.deserialize(
+        """
+        {
+          "type": ["null", "object"],
+          "properties": {
+            "id": {"type": ["null", "string"]},
+            "deselected": {"type": ["null", "string"]}
+          }
+        }
+        """.trimIndent(),
+      )
+    val selectedStream =
+      AirbyteStream(
+        name = "selected",
+        jsonSchema = schema,
+        supportedSyncModes = listOf(io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL),
+        sourceDefinedCursor = null,
+        sourceDefinedPrimaryKey = null,
+        defaultCursorField = null,
+        namespace = TEST_STREAM_NAMESPACE,
+        isResumable = null,
+        isFileBased = null,
+      )
+    val unselectedStream =
+      AirbyteStream(
+        name = "unselected",
+        jsonSchema = schema.deepCopy(),
+        supportedSyncModes = listOf(io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL),
+        sourceDefinedCursor = null,
+        sourceDefinedPrimaryKey = null,
+        defaultCursorField = null,
+        namespace = TEST_STREAM_NAMESPACE,
+        isResumable = null,
+        isFileBased = null,
+      )
+    val selectedConfiguration =
+      AirbyteStreamConfiguration(
+        syncMode = io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL,
+        destinationSyncMode = DestinationSyncMode.APPEND,
+        cursorField = null,
+        primaryKey = null,
+        aliasName = null,
+        selected = true,
+        includeFiles = false,
+        suggested = null,
+        fieldSelectionEnabled = true,
+        selectedFields =
+          listOf(
+            io.airbyte.api.client.model.generated
+              .SelectedFieldInfo(fieldPath = listOf("id")),
+          ),
+        hashedFields = null,
+        mappers = null,
+        minimumGenerationId = null,
+        generationId = null,
+        syncId = null,
+      )
+    val unselectedConfiguration =
+      AirbyteStreamConfiguration(
+        syncMode = io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL,
+        destinationSyncMode = DestinationSyncMode.APPEND,
+        cursorField = null,
+        primaryKey = null,
+        aliasName = null,
+        selected = false,
+        includeFiles = false,
+        suggested = null,
+        fieldSelectionEnabled = false,
+        selectedFields = null,
+        hashedFields = null,
+        mappers = null,
+        minimumGenerationId = null,
+        generationId = null,
+        syncId = null,
+      )
+    val nullNamespaceStream =
+      AirbyteStream(
+        name = "null-namespace",
+        jsonSchema = schema.deepCopy(),
+        supportedSyncModes = listOf(io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL),
+        sourceDefinedCursor = null,
+        sourceDefinedPrimaryKey = null,
+        defaultCursorField = null,
+        namespace = null,
+        isResumable = null,
+        isFileBased = null,
+      )
+    val nullNamespaceConfiguration =
+      AirbyteStreamConfiguration(
+        syncMode = io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL,
+        destinationSyncMode = DestinationSyncMode.APPEND,
+        cursorField = null,
+        primaryKey = null,
+        aliasName = null,
+        selected = true,
+        includeFiles = false,
+        suggested = null,
+        fieldSelectionEnabled = false,
+        selectedFields = null,
+        hashedFields = null,
+        mappers = null,
+        minimumGenerationId = null,
+        generationId = null,
+        syncId = null,
+      )
+    val connectionCatalog =
+      AirbyteCatalog(
+        listOf(
+          AirbyteStreamAndConfiguration(selectedStream, selectedConfiguration),
+          AirbyteStreamAndConfiguration(unselectedStream, unselectedConfiguration),
+          AirbyteStreamAndConfiguration(nullNamespaceStream, nullNamespaceConfiguration),
+        ),
+      )
+    every { jobsApi.getJobInput(any()) } returns
+      mockk<JobInput> {
+        every { jobRunConfig } returns null
+        every { sourceLauncherConfig } returns null
+        every { destinationLauncherConfig } returns null
+        every { syncInput } returns null
+      }
+    every { connectionApi.getConnection(ConnectionIdRequestBody(CONNECTION_ID)) } returns
+      mockk<ConnectionRead>(relaxed = true) {
+        every { syncCatalog } returns connectionCatalog
+      }
+
+    val replicationInput =
+      replicationInputHydrator.getHydratedReplicationInput(
+        getDefaultReplicationActivityInputForTest(supportsRefresh = false),
+      )
+
+    assertEquals(2, replicationInput.declaredStreamFields.size)
+    assertEquals(
+      io.airbyte.config
+        .StreamDescriptor()
+        .withName("selected")
+        .withNamespace(TEST_STREAM_NAMESPACE),
+      replicationInput.declaredStreamFields[0].streamDescriptor,
+    )
+    assertEquals(
+      io.airbyte.config
+        .StreamDescriptor()
+        .withName("null-namespace"),
+      replicationInput.declaredStreamFields[1].streamDescriptor,
+    )
+    assertEquals(null, replicationInput.declaredStreamFields[1].streamDescriptor.namespace)
+    assertEquals(listOf("id", "deselected"), replicationInput.declaredStreamFields[0].fields)
+    assertEquals(
+      listOf("id"),
+      replicationInput.catalog.streams[0]
+        .stream.jsonSchema
+        .findPath("properties")
+        .fieldNames()
+        .asSequence()
+        .toList(),
     )
   }
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
-  @Throws(Exception::class)
   fun testGenerateReplicationInputHandlesResets(withRefresh: Boolean) {
+    every { jobsApi.getJobInput(any()) } returns
+      mockk<JobInput> {
+        every { destinationLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { sourceLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { syncInput } returns
+          mockk<StandardSyncInput>(relaxed = true) {
+            every { namespaceDefinition } returns JobSyncConfig.NamespaceDefinitionType.CUSTOMFORMAT
+            every { sourceConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+            every { destinationConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+          }
+        every { jobRunConfig } returns mockk<JobRunConfig>(relaxed = true)
+      }
+
     if (withRefresh) {
       mockRefresh()
     } else {
@@ -224,7 +424,7 @@ internal class ReplicationInputHydratorTest {
     val replicationInputHydrator = this.replicationInputHydrator
     val input = getDefaultReplicationActivityInputForTest(withRefresh)
     input.isReset = true
-    Mockito.`when`<JobOptionalRead?>(jobsApi.getLastReplicationJob(ConnectionIdRequestBody(CONNECTION_ID))).thenReturn(
+    every { jobsApi.getLastReplicationJob(ConnectionIdRequestBody(CONNECTION_ID)) } returns
       JobOptionalRead(
         JobRead(
           JOB_ID,
@@ -235,28 +435,47 @@ internal class ReplicationInputHydratorTest {
           JobStatus.CANCELLED,
           null,
           null,
-          ResetConfig(List.of<StreamDescriptor>(StreamDescriptor(TEST_STREAM_NAME, TEST_STREAM_NAMESPACE))),
+          ResetConfig(listOf(StreamDescriptor(TEST_STREAM_NAME, TEST_STREAM_NAMESPACE))),
           null,
           null,
           null,
         ),
-      ),
-    )
+      )
     val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
-    Assert.assertEquals(
+    assertEquals(
       1,
       replicationInput
-        .getCatalog()
+        .catalog
         .streams.size
         .toLong(),
     )
-    Assert.assertEquals(SyncMode.FULL_REFRESH, replicationInput.getCatalog().streams[0].syncMode)
+    assertEquals(SyncMode.FULL_REFRESH, replicationInput.catalog.streams[0].syncMode)
   }
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
-  @Throws(Exception::class)
   fun testGenerateReplicationInputHandlesBackfills(withRefresh: Boolean) {
+    every { jobsApi.getJobInput(any()) } returns
+      mockk<JobInput> {
+        every { destinationLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { sourceLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { syncInput } returns
+          mockk<StandardSyncInput>(relaxed = true) {
+            every { namespaceDefinition } returns JobSyncConfig.NamespaceDefinitionType.CUSTOMFORMAT
+            every { sourceConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+            every { destinationConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+          }
+        every { jobRunConfig } returns mockk<JobRunConfig>(relaxed = true)
+      }
+
     if (withRefresh) {
       mockRefresh()
     } else {
@@ -270,20 +489,369 @@ internal class ReplicationInputHydratorTest {
 
     input.schemaRefreshOutput = RefreshSchemaActivityOutput(toDomain(CATALOG_DIFF))
     val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
-    val typedState: Optional<StateWrapper> = getTypedState(replicationInput.getState().getState())
-    Assert.assertEquals(
-      JsonNodeFactory.instance.nullNode(),
+    val typedState: Optional<StateWrapper> = getTypedState(replicationInput.state.state)
+    assertNull(
       typedState
         .get()
-        .getStateMessages()
-        .get(0)
-        .getStream()
-        .getStreamState(),
+        .stateMessages[0]
+        .stream
+        .streamState,
+    )
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = [true, false])
+  fun testGenerateReplicationInputKeepsGlobalStateWhenBackfillCannotApply(withRefresh: Boolean) {
+    every { stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID)) } returns GLOBAL_CONNECTION_STATE_RESPONSE
+    every { jobsApi.getJobInput(any()) } returns
+      mockk<JobInput> {
+        every { destinationLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { sourceLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { syncInput } returns
+          mockk<StandardSyncInput>(relaxed = true) {
+            every { namespaceDefinition } returns JobSyncConfig.NamespaceDefinitionType.CUSTOMFORMAT
+            every { sourceConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+            every { destinationConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+          }
+        every { jobRunConfig } returns mockk<JobRunConfig>(relaxed = true)
+      }
+    if (withRefresh) {
+      mockRefresh()
+    } else {
+      mockNonRefresh()
+    }
+    mockEnableBackfillForConnection(withRefresh)
+    val input = getDefaultReplicationActivityInputForTest(withRefresh)
+    input.schemaRefreshOutput = RefreshSchemaActivityOutput(toDomain(CATALOG_DIFF))
+
+    val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
+    assertNotNull(replicationInput.state)
+    assertEquals(
+      getState(toInternal(fromClientToApi(GLOBAL_CONNECTION_STATE_RESPONSE))),
+      replicationInput.state,
+    )
+    verify(exactly = 0) { stateApi.createOrUpdateState(any()) }
+
+    val metadataCaptor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(metadataCaptor)) }
+    assertEquals(
+      false,
+      metadataCaptor.captured.streamMetadata
+        .orEmpty()
+        .any { it.wasBackfilled == true },
     )
   }
 
   @Test
-  @Throws(IOException::class)
+  fun testGenerateReplicationInputWithBackfillAndNullState() {
+    every {
+      stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID))
+    } returns NOT_SET_CONNECTION_STATE_RESPONSE
+    every { jobsApi.getJobInput(any()) } returns
+      mockk<JobInput> {
+        every { destinationLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { sourceLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { syncInput } returns
+          mockk<StandardSyncInput>(relaxed = true) {
+            every { namespaceDefinition } returns JobSyncConfig.NamespaceDefinitionType.CUSTOMFORMAT
+            every { sourceConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+            every { destinationConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+          }
+        every { jobRunConfig } returns mockk<JobRunConfig>(relaxed = true)
+      }
+    mockNonRefresh()
+    mockEnableBackfillForConnection(false)
+    val input = getDefaultReplicationActivityInputForTest(false)
+    input.schemaRefreshOutput = RefreshSchemaActivityOutput(toDomain(CATALOG_DIFF))
+
+    val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
+    assertNull(replicationInput.state)
+    verify(exactly = 0) { stateApi.createOrUpdateState(any()) }
+  }
+
+  @Test
+  fun testGenerateReplicationInputBackfillMarksStreamWithoutStateRow() {
+    every {
+      stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID))
+    } returns STREAM_STATE_WITH_OTHER_STREAM_RESPONSE
+    mockJobInputForSecretRefresh()
+    mockNonRefresh()
+    mockEnableBackfillForConnection(false)
+    every { resumableFullRefreshStatsHelper.getStreamsWithStates(any()) } returns
+      setOf(
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("other_stream")
+          .withNamespace(TEST_STREAM_NAMESPACE),
+      )
+    val input = getDefaultReplicationActivityInputForTest(false)
+    input.schemaRefreshOutput = RefreshSchemaActivityOutput(toDomain(CATALOG_DIFF))
+
+    val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
+    assertEquals(
+      getState(toInternal(fromClientToApi(STREAM_STATE_WITH_OTHER_STREAM_RESPONSE))),
+      replicationInput.state,
+    )
+    verify(exactly = 0) { stateApi.createOrUpdateState(any()) }
+
+    val metadataCaptor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(metadataCaptor)) }
+    val metadata = metadataCaptor.captured.streamMetadata.orEmpty()
+    assertEquals(2, metadata.size)
+    val targetMetadata = metadata.first { it.streamName == TEST_STREAM_NAME }
+    val otherMetadata = metadata.first { it.streamName == "other_stream" }
+    assertEquals(true, targetMetadata.wasBackfilled)
+    assertEquals(false, targetMetadata.wasResumed)
+    assertEquals(false, otherMetadata.wasBackfilled)
+    assertEquals(true, otherMetadata.wasResumed)
+  }
+
+  @Test
+  fun testGenerateReplicationInputBackfillMarksStreamWithoutStateRowUsingCatalogNamespace() {
+    every {
+      stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID))
+    } returns STREAM_STATE_WITH_OTHER_STREAM_RESPONSE
+    mockJobInputForSecretRefresh()
+    mockNonRefresh()
+    mockEnableBackfillForConnection(false, NULL_NAMESPACE_SYNC_CATALOG)
+    every { resumableFullRefreshStatsHelper.getStreamsWithStates(any()) } returns
+      setOf(
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("other_stream")
+          .withNamespace(TEST_STREAM_NAMESPACE),
+      )
+    val input = getDefaultReplicationActivityInputForTest(false)
+    input.schemaRefreshOutput = RefreshSchemaActivityOutput(toDomain(CATALOG_DIFF_WITH_EMPTY_NAMESPACE))
+
+    val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
+    assertEquals(
+      getState(toInternal(fromClientToApi(STREAM_STATE_WITH_OTHER_STREAM_RESPONSE))),
+      replicationInput.state,
+    )
+    verify(exactly = 0) { stateApi.createOrUpdateState(any()) }
+
+    val metadataCaptor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(metadataCaptor)) }
+    val metadata = metadataCaptor.captured.streamMetadata.orEmpty()
+    assertEquals(2, metadata.size)
+    val targetMetadata = metadata.single { it.streamName == TEST_STREAM_NAME }
+    assertNull(targetMetadata.streamNamespace)
+    assertEquals(true, targetMetadata.wasBackfilled)
+    assertEquals(false, targetMetadata.wasResumed)
+  }
+
+  @Test
+  fun testGenerateReplicationInputBackfillClearsStateWhenNamespaceNullVsEmpty() {
+    every {
+      stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID))
+    } returns NULL_NAMESPACE_STREAM_STATE_RESPONSE
+    mockJobInputForSecretRefresh()
+    mockEnableBackfillForConnection(false, NULL_NAMESPACE_SYNC_CATALOG)
+    every { resumableFullRefreshStatsHelper.getStreamsWithStates(any()) } returns
+      setOf(
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName(TEST_STREAM_NAME),
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("other_stream")
+          .withNamespace(TEST_STREAM_NAMESPACE),
+      )
+    val input = getDefaultReplicationActivityInputForTest(false)
+    input.schemaRefreshOutput = RefreshSchemaActivityOutput(toDomain(CATALOG_DIFF_WITH_EMPTY_NAMESPACE))
+
+    val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
+    val stateCaptor = slot<ConnectionStateCreateOrUpdate>()
+    verify(exactly = 1) { stateApi.createOrUpdateState(capture(stateCaptor)) }
+    assertEquals(CONNECTION_ID, stateCaptor.captured.connectionId)
+    val persistedState = toInternal(fromClientToApi(stateCaptor.captured.connectionState))
+    assertEquals(getState(persistedState), replicationInput.state)
+    val stateMessages = persistedState.stateMessages
+    assertNull(
+      stateMessages
+        .first { it.stream.streamDescriptor.name == TEST_STREAM_NAME }
+        .stream
+        .streamState,
+    )
+    assertEquals(
+      "other-cursor",
+      stateMessages
+        .first { it.stream.streamDescriptor.name == "other_stream" }
+        .stream
+        .streamState
+        .get("cursor")
+        .asText(),
+    )
+    val serializedState = Jsons.deserialize(Jsons.serialize(replicationInput.state.state))
+    val serializedTargetStream =
+      serializedState
+        .first { it["stream"]["stream_descriptor"]["name"].asText() == TEST_STREAM_NAME }
+        .get("stream")
+    assertFalse(serializedTargetStream.has("stream_state"))
+    val serializedOtherStream =
+      serializedState
+        .first { it["stream"]["stream_descriptor"]["name"].asText() == "other_stream" }
+        .get("stream")
+    assertTrue(serializedOtherStream.has("stream_state"))
+    assertEquals("other-cursor", serializedOtherStream["stream_state"]["cursor"].asText())
+
+    val metadataCaptor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(metadataCaptor)) }
+    val targetMetadata =
+      metadataCaptor.captured.streamMetadata
+        .orEmpty()
+        .single { it.streamName == TEST_STREAM_NAME && (it.streamNamespace ?: "") == "" }
+    assertEquals(
+      true,
+      targetMetadata.wasBackfilled,
+    )
+    assertEquals(true, targetMetadata.wasResumed)
+    assertNull(targetMetadata.streamNamespace)
+  }
+
+  @Test
+  fun testGenerateReplicationInputBackfillClearsStateWhenStateNamespaceEmptyAndCatalogNull() {
+    every {
+      stateApi.getState(ConnectionIdRequestBody(CONNECTION_ID))
+    } returns EMPTY_NAMESPACE_STREAM_STATE_RESPONSE
+    mockJobInputForSecretRefresh()
+    mockEnableBackfillForConnection(false, NULL_NAMESPACE_SYNC_CATALOG)
+    every { resumableFullRefreshStatsHelper.getStreamsWithStates(any()) } returns
+      setOf(
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName(TEST_STREAM_NAME)
+          .withNamespace(""),
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("other_stream")
+          .withNamespace(TEST_STREAM_NAMESPACE),
+      )
+    val input = getDefaultReplicationActivityInputForTest(false)
+    input.schemaRefreshOutput = RefreshSchemaActivityOutput(toDomain(CATALOG_DIFF_WITH_EMPTY_NAMESPACE))
+
+    val replicationInput = replicationInputHydrator.getHydratedReplicationInput(input)
+    val stateCaptor = slot<ConnectionStateCreateOrUpdate>()
+    verify(exactly = 1) { stateApi.createOrUpdateState(capture(stateCaptor)) }
+    assertEquals(CONNECTION_ID, stateCaptor.captured.connectionId)
+    val persistedState = toInternal(fromClientToApi(stateCaptor.captured.connectionState))
+    assertEquals(getState(persistedState), replicationInput.state)
+    val stateMessages = persistedState.stateMessages
+    assertNull(
+      stateMessages
+        .first { it.stream.streamDescriptor.name == TEST_STREAM_NAME }
+        .stream
+        .streamState,
+    )
+    assertEquals(
+      "other-cursor",
+      stateMessages
+        .first { it.stream.streamDescriptor.name == "other_stream" }
+        .stream
+        .streamState
+        .get("cursor")
+        .asText(),
+    )
+    val serializedState = Jsons.deserialize(Jsons.serialize(replicationInput.state.state))
+    val serializedTargetStream =
+      serializedState
+        .first { it["stream"]["stream_descriptor"]["name"].asText() == TEST_STREAM_NAME }
+        .get("stream")
+    assertFalse(serializedTargetStream.has("stream_state"))
+    val serializedOtherStream =
+      serializedState
+        .first { it["stream"]["stream_descriptor"]["name"].asText() == "other_stream" }
+        .get("stream")
+    assertTrue(serializedOtherStream.has("stream_state"))
+    assertEquals("other-cursor", serializedOtherStream["stream_state"]["cursor"].asText())
+
+    val metadataCaptor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(metadataCaptor)) }
+    val targetMetadata =
+      metadataCaptor.captured.streamMetadata
+        .orEmpty()
+        .single { it.streamName == TEST_STREAM_NAME }
+    assertNull(targetMetadata.streamNamespace)
+    assertEquals(true, targetMetadata.wasBackfilled)
+    assertEquals(true, targetMetadata.wasResumed)
+  }
+
+  @Test
+  fun testTrackBackfillAndResumeNormalizesNamespaces() {
+    replicationInputHydrator.trackBackfillAndResume(
+      1L,
+      2L,
+      listOf(
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("a"),
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("b")
+          .withNamespace("ns"),
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("d")
+          .withNamespace(""),
+      ),
+      listOf(
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("a")
+          .withNamespace(""),
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("c"),
+        io.airbyte.config
+          .StreamDescriptor()
+          .withName("d"),
+      ),
+    )
+
+    val metadataCaptor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(metadataCaptor)) }
+    val metadata = metadataCaptor.captured.streamMetadata.orEmpty()
+    assertEquals(4, metadata.size)
+
+    val aMetadata = metadata.single { it.streamName == "a" }
+    assertEquals(true, aMetadata.wasBackfilled)
+    assertEquals(true, aMetadata.wasResumed)
+    assertEquals("", aMetadata.streamNamespace)
+
+    val bMetadata = metadata.single { it.streamName == "b" }
+    assertEquals(false, bMetadata.wasBackfilled)
+    assertEquals(true, bMetadata.wasResumed)
+    assertEquals("ns", bMetadata.streamNamespace)
+
+    val cMetadata = metadata.single { it.streamName == "c" }
+    assertEquals(true, cMetadata.wasBackfilled)
+    assertEquals(false, cMetadata.wasResumed)
+    assertNull(cMetadata.streamNamespace)
+
+    val dMetadata = metadata.single { it.streamName == "d" }
+    assertEquals(true, dMetadata.wasBackfilled)
+    assertEquals(true, dMetadata.wasResumed)
+    assertNull(dMetadata.streamNamespace)
+  }
+
+  @Test
   fun testTrackBackfillAndResume() {
     val replicationInputHydrator = this.replicationInputHydrator
     val stream1 =
@@ -307,36 +875,32 @@ internal class ReplicationInputHydratorTest {
     replicationInputHydrator.trackBackfillAndResume(
       1L,
       2L,
-      List.of<io.airbyte.config.StreamDescriptor?>(stream1, stream2, stream4),
-      List.of<io.airbyte.config.StreamDescriptor?>(stream1, stream3, stream4),
+      listOf(stream1, stream2, stream4),
+      listOf(stream1, stream3, stream4),
     )
 
     val expectedRequest =
       SaveStreamAttemptMetadataRequestBody(
         1,
         2,
-        List.of<StreamAttemptMetadata>(
-          StreamAttemptMetadata("s1", true, true, "ns1"),
-          StreamAttemptMetadata("s1", false, true, null),
-          StreamAttemptMetadata("s1", true, false, "ns2"),
-          StreamAttemptMetadata("s2", true, true, null),
+        listOf(
+          StreamAttemptMetadata("s1", wasBackfilled = true, wasResumed = true, streamNamespace = "ns1"),
+          StreamAttemptMetadata("s1", wasBackfilled = false, wasResumed = true, streamNamespace = null),
+          StreamAttemptMetadata("s1", wasBackfilled = true, wasResumed = false, streamNamespace = "ns2"),
+          StreamAttemptMetadata("s2", true, wasResumed = true, streamNamespace = null),
         ),
       )
 
-    val captor =
-      ArgumentCaptor.forClass<SaveStreamAttemptMetadataRequestBody?, SaveStreamAttemptMetadataRequestBody?>(
-        SaveStreamAttemptMetadataRequestBody::class.java,
-      )
-    Mockito.verify<AttemptApi?>(attemptApi).saveStreamMetadata(captor.capture())
-    Assert.assertEquals(expectedRequest.jobId, captor.getValue()!!.jobId)
-    Assert.assertEquals(expectedRequest.attemptNumber.toLong(), captor.getValue()!!.attemptNumber.toLong())
+    val captor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(captor)) }
+    assertEquals(expectedRequest.jobId, captor.captured.jobId)
+    assertEquals(expectedRequest.attemptNumber.toLong(), captor.captured.attemptNumber.toLong())
     CollectionAssert
-      .assertThatCollection<StreamAttemptMetadata>(captor.getValue()!!.streamMetadata)
+      .assertThatCollection(captor.captured.streamMetadata)
       .containsExactlyInAnyOrderElementsOf(expectedRequest.streamMetadata)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testTrackBackfillAndResumeWithoutBackfill() {
     val replicationInputHydrator = this.replicationInputHydrator
     val stream1 =
@@ -355,7 +919,7 @@ internal class ReplicationInputHydratorTest {
     replicationInputHydrator.trackBackfillAndResume(
       1L,
       2L,
-      List.of<io.airbyte.config.StreamDescriptor?>(stream1, stream2, stream4),
+      listOf(stream1, stream2, stream4),
       null,
     )
 
@@ -363,27 +927,23 @@ internal class ReplicationInputHydratorTest {
       SaveStreamAttemptMetadataRequestBody(
         1,
         2,
-        List.of<StreamAttemptMetadata>(
-          StreamAttemptMetadata("s1", false, true, "ns1"),
-          StreamAttemptMetadata("s1", false, true, null),
-          StreamAttemptMetadata("s2", false, true, null),
+        listOf(
+          StreamAttemptMetadata("s1", wasBackfilled = false, wasResumed = true, streamNamespace = "ns1"),
+          StreamAttemptMetadata("s1", wasBackfilled = false, wasResumed = true, streamNamespace = null),
+          StreamAttemptMetadata("s2", wasBackfilled = false, wasResumed = true, streamNamespace = null),
         ),
       )
 
-    val captor =
-      ArgumentCaptor.forClass<SaveStreamAttemptMetadataRequestBody?, SaveStreamAttemptMetadataRequestBody?>(
-        SaveStreamAttemptMetadataRequestBody::class.java,
-      )
-    Mockito.verify<AttemptApi?>(attemptApi).saveStreamMetadata(captor.capture())
-    Assert.assertEquals(expectedRequest.jobId, captor.getValue()!!.jobId)
-    Assert.assertEquals(expectedRequest.attemptNumber.toLong(), captor.getValue()!!.attemptNumber.toLong())
+    val captor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(captor)) }
+    assertEquals(expectedRequest.jobId, captor.captured.jobId)
+    assertEquals(expectedRequest.attemptNumber.toLong(), captor.captured.attemptNumber.toLong())
     CollectionAssert
-      .assertThatCollection<StreamAttemptMetadata>(captor.getValue()!!.streamMetadata)
+      .assertThatCollection(captor.captured.streamMetadata)
       .containsExactlyInAnyOrderElementsOf(expectedRequest.streamMetadata)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testTrackBackfillAndResumeWithoutResume() {
     val replicationInputHydrator = this.replicationInputHydrator
     val stream1 =
@@ -404,168 +964,186 @@ internal class ReplicationInputHydratorTest {
       1L,
       2L,
       null,
-      List.of<io.airbyte.config.StreamDescriptor?>(stream1, stream3, stream4),
+      listOf(stream1, stream3, stream4),
     )
 
     val expectedRequest =
       SaveStreamAttemptMetadataRequestBody(
         1,
         2,
-        List.of<StreamAttemptMetadata>(
-          StreamAttemptMetadata("s1", true, false, "ns1"),
-          StreamAttemptMetadata("s1", true, false, "ns2"),
-          StreamAttemptMetadata("s2", true, false, null),
+        listOf(
+          StreamAttemptMetadata("s1", wasBackfilled = true, wasResumed = false, streamNamespace = "ns1"),
+          StreamAttemptMetadata("s1", wasBackfilled = true, wasResumed = false, streamNamespace = "ns2"),
+          StreamAttemptMetadata("s2", wasBackfilled = true, wasResumed = false, streamNamespace = null),
         ),
       )
 
-    val captor =
-      ArgumentCaptor.forClass<SaveStreamAttemptMetadataRequestBody?, SaveStreamAttemptMetadataRequestBody?>(
-        SaveStreamAttemptMetadataRequestBody::class.java,
-      )
-    Mockito.verify<AttemptApi?>(attemptApi).saveStreamMetadata(captor.capture())
-    Assert.assertEquals(expectedRequest.jobId, captor.getValue()!!.jobId)
-    Assert.assertEquals(expectedRequest.attemptNumber.toLong(), captor.getValue()!!.attemptNumber.toLong())
+    val captor = slot<SaveStreamAttemptMetadataRequestBody>()
+    verify { attemptApi.saveStreamMetadata(capture(captor)) }
+    assertEquals(expectedRequest.jobId, captor.captured.jobId)
+    assertEquals(expectedRequest.attemptNumber.toLong(), captor.captured.attemptNumber.toLong())
     CollectionAssert
-      .assertThatCollection<StreamAttemptMetadata>(captor.getValue()!!.streamMetadata)
+      .assertThatCollection(captor.captured.streamMetadata)
       .containsExactlyInAnyOrderElementsOf(expectedRequest.streamMetadata)
   }
 
-  @Throws(IOException::class)
-  private fun mockEnableBackfillForConnection(withRefresh: Boolean) {
+  private fun mockJobInputForSecretRefresh() {
+    every { jobsApi.getJobInput(any()) } returns
+      mockk<JobInput> {
+        every { destinationLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { sourceLauncherConfig } returns
+          mockk<IntegrationLauncherConfig>(relaxed = true) {
+            every { priority } returns WorkloadPriority.DEFAULT
+            every { protocolVersion } returns Version("0.1.0")
+          }
+        every { syncInput } returns
+          mockk<StandardSyncInput>(relaxed = true) {
+            every { namespaceDefinition } returns JobSyncConfig.NamespaceDefinitionType.CUSTOMFORMAT
+            every { sourceConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+            every { destinationConfiguration } returns Jsons.jsonNode(emptyMap<String, Any>())
+          }
+        every { jobRunConfig } returns mockk<JobRunConfig>(relaxed = true)
+      }
+  }
+
+  private fun mockEnableBackfillForConnection(
+    withRefresh: Boolean,
+    catalog: AirbyteCatalog = SYNC_CATALOG,
+  ) {
     if (withRefresh) {
-      Mockito
-        .`when`<ConnectionRead?>(connectionApi.getConnectionForJob(ConnectionAndJobIdRequestBody(CONNECTION_ID, JOB_ID)))
-        .thenReturn(
-          ConnectionRead(
-            CONNECTION_ID,
-            CONNECTION_NAME,
-            SOURCE_ID,
-            DESTINATION_ID,
-            SYNC_CATALOG,
-            ConnectionStatus.ACTIVE,
-            false,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            SchemaChangeBackfillPreference.ENABLED,
-            null,
-            null,
-            null,
-          ),
+      every {
+        connectionApi.getConnectionForJob(ConnectionAndJobIdRequestBody(CONNECTION_ID, JOB_ID))
+      } returns
+        ConnectionRead(
+          CONNECTION_ID,
+          CONNECTION_NAME,
+          SOURCE_ID,
+          DESTINATION_ID,
+          catalog,
+          ConnectionStatus.ACTIVE,
+          false,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          SchemaChangeBackfillPreference.ENABLED,
+          null,
+          null,
+          null,
         )
     } else {
-      Mockito
-        .`when`<ConnectionRead?>(connectionApi.getConnection(ConnectionIdRequestBody(CONNECTION_ID)))
-        .thenReturn(
-          ConnectionRead(
-            CONNECTION_ID,
-            CONNECTION_NAME,
-            SOURCE_ID,
-            DESTINATION_ID,
-            SYNC_CATALOG,
-            ConnectionStatus.ACTIVE,
-            false,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            SchemaChangeBackfillPreference.ENABLED,
-            null,
-            null,
-            null,
-          ),
+      every {
+        connectionApi.getConnection(ConnectionIdRequestBody(CONNECTION_ID))
+      } returns
+        ConnectionRead(
+          CONNECTION_ID,
+          CONNECTION_NAME,
+          SOURCE_ID,
+          DESTINATION_ID,
+          catalog,
+          ConnectionStatus.ACTIVE,
+          false,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          SchemaChangeBackfillPreference.ENABLED,
+          null,
+          null,
+          null,
         )
     }
   }
 
-  @Throws(IOException::class)
   private fun mockRefresh() {
-    Mockito
-      .`when`<ConnectionRead?>(connectionApi.getConnectionForJob(ConnectionAndJobIdRequestBody(CONNECTION_ID, JOB_ID)))
-      .thenReturn(
-        ConnectionRead(
-          CONNECTION_ID,
-          CONNECTION_NAME,
-          SOURCE_ID,
-          DESTINATION_ID,
-          SYNC_CATALOG,
-          ConnectionStatus.ACTIVE,
-          false,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-        ),
+    every {
+      connectionApi.getConnectionForJob(ConnectionAndJobIdRequestBody(CONNECTION_ID, JOB_ID))
+    } returns
+      ConnectionRead(
+        CONNECTION_ID,
+        CONNECTION_NAME,
+        SOURCE_ID,
+        DESTINATION_ID,
+        SYNC_CATALOG,
+        ConnectionStatus.ACTIVE,
+        false,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
       )
   }
 
-  @Throws(IOException::class)
   private fun mockNonRefresh() {
-    Mockito
-      .`when`<ConnectionRead?>(connectionApi.getConnection(ConnectionIdRequestBody(CONNECTION_ID)))
-      .thenReturn(
-        ConnectionRead(
-          CONNECTION_ID,
-          CONNECTION_NAME,
-          SOURCE_ID,
-          DESTINATION_ID,
-          SYNC_CATALOG,
-          ConnectionStatus.ACTIVE,
-          false,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-        ),
+    every {
+      connectionApi.getConnection(ConnectionIdRequestBody(CONNECTION_ID))
+    } returns
+      ConnectionRead(
+        CONNECTION_ID,
+        CONNECTION_NAME,
+        SOURCE_ID,
+        DESTINATION_ID,
+        SYNC_CATALOG,
+        ConnectionStatus.ACTIVE,
+        false,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
       )
   }
 
@@ -581,12 +1159,12 @@ internal class ReplicationInputHydratorTest {
     private const val TEST_STREAM_NAMESPACE = "test-stream-namespace"
     private val SYNC_CATALOG =
       AirbyteCatalog(
-        List.of<AirbyteStreamAndConfiguration>(
+        listOf(
           AirbyteStreamAndConfiguration(
             AirbyteStream(
               TEST_STREAM_NAME,
               emptyObject(),
-              List.of<io.airbyte.api.client.model.generated.SyncMode?>(io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL),
+              listOf(io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL),
               null,
               null,
               null,
@@ -616,6 +1194,25 @@ internal class ReplicationInputHydratorTest {
           ),
         ),
       )
+    private val NULL_NAMESPACE_SYNC_CATALOG =
+      AirbyteCatalog(
+        listOf(
+          AirbyteStreamAndConfiguration(
+            AirbyteStream(
+              TEST_STREAM_NAME,
+              emptyObject(),
+              listOf(io.airbyte.api.client.model.generated.SyncMode.INCREMENTAL),
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+            ),
+            SYNC_CATALOG.streams[0].config!!,
+          ),
+        ),
+      )
     private val CONNECTION_STATE_RESPONSE: ConnectionState =
       Jsons.deserialize<ConnectionState>(
         String.format(
@@ -640,6 +1237,131 @@ internal class ReplicationInputHydratorTest {
           TEST_STREAM_NAMESPACE,
           TEST_STREAM_NAME,
           TEST_STREAM_NAMESPACE,
+        ),
+        ConnectionState::class.java,
+      )
+    private val STREAM_STATE_WITH_OTHER_STREAM_RESPONSE: ConnectionState =
+      Jsons.deserialize<ConnectionState>(
+        String.format(
+          """
+          {
+            "stateType": "stream",
+            "connectionId": "%s",
+            "state": null,
+            "streamState": [{
+              "streamDescriptor": {
+                "name": "other_stream",
+                "namespace": "%s"
+              },
+              "streamState": {"cursor":"other-cursor"}
+            }],
+            "globalState": null
+          }
+          """.trimIndent(),
+          CONNECTION_ID,
+          TEST_STREAM_NAMESPACE,
+        ),
+        ConnectionState::class.java,
+      )
+    private val NULL_NAMESPACE_STREAM_STATE_RESPONSE: ConnectionState =
+      Jsons.deserialize<ConnectionState>(
+        String.format(
+          """
+          {
+            "stateType": "stream",
+            "connectionId": "%s",
+            "state": null,
+            "streamState": [{
+              "streamDescriptor": {
+                "name": "%s"
+              },
+              "streamState": {"cursor":"6"}
+            }, {
+              "streamDescriptor": {
+                "name": "other_stream",
+                "namespace": "%s"
+              },
+              "streamState": {"cursor":"other-cursor"}
+            }],
+            "globalState": null
+          }
+          """.trimIndent(),
+          CONNECTION_ID,
+          TEST_STREAM_NAME,
+          TEST_STREAM_NAMESPACE,
+        ),
+        ConnectionState::class.java,
+      )
+    private val EMPTY_NAMESPACE_STREAM_STATE_RESPONSE: ConnectionState =
+      Jsons.deserialize<ConnectionState>(
+        String.format(
+          """
+          {
+            "stateType": "stream",
+            "connectionId": "%s",
+            "state": null,
+            "streamState": [{
+              "streamDescriptor": {
+                "name": "%s",
+                "namespace": ""
+              },
+              "streamState": {"cursor":"6"}
+            }, {
+              "streamDescriptor": {
+                "name": "other_stream",
+                "namespace": "%s"
+              },
+              "streamState": {"cursor":"other-cursor"}
+            }],
+            "globalState": null
+          }
+          """.trimIndent(),
+          CONNECTION_ID,
+          TEST_STREAM_NAME,
+          TEST_STREAM_NAMESPACE,
+        ),
+        ConnectionState::class.java,
+      )
+    private val GLOBAL_CONNECTION_STATE_RESPONSE: ConnectionState =
+      Jsons.deserialize<ConnectionState>(
+        String.format(
+          """
+          {
+            "stateType": "global",
+            "connectionId": "%s",
+            "state": null,
+            "streamState": null,
+            "globalState": {
+              "sharedState": {"cdc":"token"},
+              "streamStates": [{
+                "streamDescriptor": {
+                  "name": "%s",
+                  "namespace": "%s"
+                },
+                "streamState": {"cursor":"6"}
+              }]
+            }
+          }
+          """.trimIndent(),
+          CONNECTION_ID,
+          TEST_STREAM_NAME,
+          TEST_STREAM_NAMESPACE,
+        ),
+        ConnectionState::class.java,
+      )
+    private val NOT_SET_CONNECTION_STATE_RESPONSE: ConnectionState =
+      Jsons.deserialize<ConnectionState>(
+        String.format(
+          """
+          {
+            "stateType": "not_set",
+            "connectionId": "%s",
+            "state": null,
+            "streamState": null,
+            "globalState": null
+          }
+          """.trimIndent(),
+          CONNECTION_ID,
         ),
         ConnectionState::class.java,
       )
@@ -672,7 +1394,7 @@ internal class ReplicationInputHydratorTest {
     private const val USE_RUNTIME_PERSISTENCE = false
     private val CATALOG_DIFF =
       CatalogDiff(
-        List.of<StreamTransform>(
+        listOf(
           StreamTransform(
             StreamTransform.TransformType.UPDATE_STREAM,
             StreamDescriptor(
@@ -680,7 +1402,29 @@ internal class ReplicationInputHydratorTest {
               SYNC_CATALOG.streams[0].stream!!.namespace,
             ),
             StreamTransformUpdateStream(
-              List.of<FieldTransform>(
+              listOf(
+                FieldTransform(
+                  FieldTransform.TransformType.ADD_FIELD,
+                  mutableListOf<String>(),
+                  false,
+                  null,
+                  null,
+                  null,
+                ),
+              ),
+              mutableListOf<StreamAttributeTransform>(),
+            ),
+          ),
+        ),
+      )
+    private val CATALOG_DIFF_WITH_EMPTY_NAMESPACE =
+      CatalogDiff(
+        listOf(
+          StreamTransform(
+            StreamTransform.TransformType.UPDATE_STREAM,
+            StreamDescriptor(TEST_STREAM_NAME, ""),
+            StreamTransformUpdateStream(
+              listOf(
                 FieldTransform(
                   FieldTransform.TransformType.ADD_FIELD,
                   mutableListOf<String>(),
@@ -705,15 +1449,15 @@ internal class ReplicationInputHydratorTest {
         "destinationName",
         1L,
         "icon",
-        false,
-        true,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
+        isVersionOverrideApplied = false,
+        isEntitled = true,
+        breakingChanges = null,
+        supportState = null,
+        status = null,
+        resourceAllocation = null,
+        numConnections = null,
+        lastSync = null,
+        connectionJobStatuses = null,
       )
 
     private lateinit var mapperSecretHydrationHelper: MapperSecretHydrationHelper

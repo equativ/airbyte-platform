@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.helpers
@@ -7,25 +7,24 @@ package io.airbyte.commons.server.helpers
 import com.fasterxml.jackson.core.JsonFactory
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.airbyte.api.model.generated.AirbyteCatalog
-import io.airbyte.api.model.generated.AirbyteCatalogDiff
-import io.airbyte.api.model.generated.AirbyteStream
-import io.airbyte.api.model.generated.AirbyteStreamAndConfiguration
-import io.airbyte.api.model.generated.AirbyteStreamConfiguration
-import io.airbyte.api.model.generated.CatalogConfigDiff
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.StreamCursorFieldDiff
-import io.airbyte.api.model.generated.StreamDescriptor
-import io.airbyte.api.model.generated.StreamFieldStatusChanged
-import io.airbyte.api.model.generated.StreamPrimaryKeyDiff
-import io.airbyte.api.model.generated.StreamSyncModeDiff
 import io.airbyte.api.problems.throwable.generated.UnexpectedProblem
-import io.airbyte.commons.server.handlers.logger
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.AirbyteCatalogDiff
+import io.airbyte.api.server.generated.models.AirbyteStream
+import io.airbyte.api.server.generated.models.AirbyteStreamAndConfiguration
+import io.airbyte.api.server.generated.models.AirbyteStreamConfiguration
+import io.airbyte.api.server.generated.models.CatalogConfigDiff
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.StreamCursorFieldDiff
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamFieldStatusChanged
+import io.airbyte.api.server.generated.models.StreamPrimaryKeyDiff
+import io.airbyte.api.server.generated.models.StreamSyncModeDiff
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Singleton
 import java.io.IOException
 
-private val log = KotlinLogging.logger {}
+private val logger = KotlinLogging.logger {}
 
 @Singleton
 class CatalogConfigDiffHelper {
@@ -44,7 +43,7 @@ class CatalogConfigDiffHelper {
         try {
           jsonMapper.readTree(connectorSchema.traverse())
         } catch (e: IOException) {
-          log.error { "Error getting stream fields from schema: ${e.message}" }
+          logger.error { "Error getting stream fields from schema: ${e.message}" }
           throw UnexpectedProblem()
         }
 
@@ -69,16 +68,7 @@ class CatalogConfigDiffHelper {
     oldConfig: AirbyteCatalog,
     newConfig: AirbyteCatalog,
   ): CatalogConfigDiff {
-    val catalogConfigDiff =
-      CatalogConfigDiff().apply {
-        this.streamsEnabled = mutableListOf<StreamFieldStatusChanged>()
-        this.streamsDisabled = mutableListOf<StreamFieldStatusChanged>()
-        this.fieldsEnabled = mutableListOf<StreamFieldStatusChanged>()
-        this.fieldsDisabled = mutableListOf<StreamFieldStatusChanged>()
-        this.primaryKeysChanged = mutableListOf<StreamPrimaryKeyDiff>()
-        this.cursorFieldsChanged = mutableListOf<StreamCursorFieldDiff>()
-        this.syncModesChanged = mutableListOf<StreamSyncModeDiff>()
-      }
+    val catalogConfigDiff = CatalogConfigDiffBuilder()
 
     // Convert catalogs to maps with StreamDescriptor as key
     val oldStreamMap = streamDescriptorToMap(oldConfig)
@@ -90,18 +80,19 @@ class CatalogConfigDiffHelper {
     // Find new streams enabled
     newStreamKeys.subtract(oldStreamKeys).forEach { streamKey ->
       val newStream = newStreamMap[streamKey] ?: return@forEach
-      if (newStream.config.selected == true) {
+      if (newStream.config!!.selected == true) {
         catalogConfigDiff.streamsEnabled.add(
-          StreamFieldStatusChanged().apply {
-            this.streamName = newStream.stream.name
-            this.streamNamespace = newStream.stream.namespace
-            this.status = StreamFieldStatusChanged.StatusEnum.ENABLED
+          StreamFieldStatusChanged(
+            streamName = newStream.stream!!.name,
+            streamNamespace = newStream.stream!!.namespace,
+            status = StreamFieldStatusChanged.Status.ENABLED,
             // Note: if all fields are selected, fieldSelectionEnabled will be false and selectedFields will be empty
-            this.fields =
-              newStream.config.selectedFields
+            fields =
+              newStream.config!!
+                .selectedFields
                 ?.takeIf { it.isNotEmpty() }
-                ?.mapNotNull { it.fieldPath.firstOrNull()?.toString() }
-          },
+                ?.mapNotNull { it.fieldPath?.firstOrNull()?.toString() },
+          ),
         )
       }
     }
@@ -112,58 +103,52 @@ class CatalogConfigDiffHelper {
       val newStream = newStreamMap[streamKey] ?: return@forEach
       sourceStreamMap[streamKey]?.let {
         compareStreamConfigs(
-          it.stream,
-          oldStream.config,
-          newStream.config,
+          it.stream!!,
+          oldStream.config!!,
+          newStream.config!!,
           catalogConfigDiff,
         )
       }
     }
-    return catalogConfigDiff
+    return catalogConfigDiff.build()
   }
 
   private fun streamDescriptorToMap(catalog: AirbyteCatalog): Map<StreamDescriptor, AirbyteStreamAndConfiguration> =
     catalog.streams.associateBy {
-      StreamDescriptor().apply {
-        name = it.stream.name
-        namespace = it.stream.namespace
-      }
+      StreamDescriptor(name = it.stream!!.name, namespace = it.stream!!.namespace)
     }
 
   private fun AirbyteStream.toStreamDescriptor(): StreamDescriptor =
-    StreamDescriptor().apply {
-      name = this@toStreamDescriptor.name
-      namespace = this@toStreamDescriptor.namespace
-    }
+    StreamDescriptor(name = this@toStreamDescriptor.name, namespace = this@toStreamDescriptor.namespace)
 
-  fun compareStreamConfigs(
+  private fun compareStreamConfigs(
     stream: AirbyteStream,
     oldConfig: AirbyteStreamConfiguration,
     newConfig: AirbyteStreamConfiguration,
-    catalogConfigDiff: CatalogConfigDiff,
+    catalogConfigDiff: CatalogConfigDiffBuilder,
   ) {
     val streamDescriptor = stream.toStreamDescriptor()
     // Compare stream enablement status
     val streamWasEnabled = oldConfig.selected
     val streamIsEnabled = newConfig.selected
     // Get all fields from the stream schema
-    val allFields = getStreamTopLevelFields(stream.jsonSchema)
+    val allFields = getStreamTopLevelFields(stream.jsonSchema!!)
 
     // Stream was enabled and is now disabled
     if (streamWasEnabled == true && streamIsEnabled == false) {
       val streamFieldStatusChanged =
-        StreamFieldStatusChanged().apply {
-          this.streamName = streamDescriptor.name
-          this.streamNamespace = streamDescriptor.namespace
-          this.status = StreamFieldStatusChanged.StatusEnum.DISABLED
-        }
+        StreamFieldStatusChanged(
+          streamName = streamDescriptor.name,
+          streamNamespace = streamDescriptor.namespace,
+          status = StreamFieldStatusChanged.Status.DISABLED,
+        )
       catalogConfigDiff.streamsDisabled.add(streamFieldStatusChanged)
     }
     // Stream is still enabled, further compare field selection changes
     if (streamWasEnabled == true && streamIsEnabled == true) {
       compareSelectedFields(
-        prevSelectedFields = oldConfig.selectedFields?.mapNotNull { it.fieldPath.firstOrNull()?.toString() },
-        newSelectedFields = newConfig.selectedFields?.mapNotNull { it.fieldPath.firstOrNull()?.toString() },
+        prevSelectedFields = oldConfig.selectedFields?.mapNotNull { it.fieldPath?.firstOrNull()?.toString() },
+        newSelectedFields = newConfig.selectedFields?.mapNotNull { it.fieldPath?.firstOrNull()?.toString() },
         allFields = allFields.toSet(),
         streamDescriptor = streamDescriptor,
         catalogConfigDiff = catalogConfigDiff,
@@ -173,14 +158,14 @@ class CatalogConfigDiffHelper {
     // Compare primary keys
     // Primary keys are array of multiple field paths, e.g. [["f1", "f2", ...], ["c1", "c2", ...], ...]
     if (!(oldConfig.primaryKey.isNullOrEmpty() && newConfig.primaryKey.isNullOrEmpty())) {
-      if (!arePrimaryKeysEqual(oldConfig.primaryKey, newConfig.primaryKey)) {
+      if (!arePrimaryKeysEqual(oldConfig.primaryKey.orEmpty(), newConfig.primaryKey.orEmpty())) {
         catalogConfigDiff.primaryKeysChanged.add(
-          StreamPrimaryKeyDiff().apply {
-            this.streamName = streamDescriptor.name
-            this.streamNamespace = streamDescriptor.namespace
-            this.current = newConfig.primaryKey
-            this.prev = oldConfig.primaryKey
-          },
+          StreamPrimaryKeyDiff(
+            streamName = streamDescriptor.name,
+            streamNamespace = streamDescriptor.namespace,
+            current = newConfig.primaryKey,
+            prev = oldConfig.primaryKey,
+          ),
         )
       }
     }
@@ -188,15 +173,15 @@ class CatalogConfigDiffHelper {
     // Compare cursor fields
     // Cursor fields are array of one single field path, e.g. ["f1", "f2", "f3", ...]
     if (!(oldConfig.cursorField.isNullOrEmpty() && newConfig.cursorField.isNullOrEmpty()) &&
-      !oldConfig.cursorField.equals(newConfig.cursorField)
+      oldConfig.cursorField != newConfig.cursorField
     ) {
       catalogConfigDiff.cursorFieldsChanged.add(
-        StreamCursorFieldDiff().apply {
-          this.streamName = streamDescriptor.name
-          this.streamNamespace = streamDescriptor.namespace
-          this.current = newConfig.cursorField
-          this.prev = oldConfig.cursorField
-        },
+        StreamCursorFieldDiff(
+          streamName = streamDescriptor.name,
+          streamNamespace = streamDescriptor.namespace,
+          current = newConfig.cursorField,
+          prev = oldConfig.cursorField,
+        ),
       )
     }
 
@@ -204,14 +189,14 @@ class CatalogConfigDiffHelper {
     // syncMode and destinationSyncMode are required fields
     if (oldConfig.syncMode != newConfig.syncMode || oldConfig.destinationSyncMode != newConfig.destinationSyncMode) {
       catalogConfigDiff.syncModesChanged.add(
-        StreamSyncModeDiff().apply {
-          this.streamName = streamDescriptor.name
-          this.streamNamespace = streamDescriptor.namespace
-          this.currentDestinationSyncMode = newConfig.destinationSyncMode
-          this.currentSourceSyncMode = newConfig.syncMode
-          this.prevDestinationSyncMode = oldConfig.destinationSyncMode
-          this.prevSourceSyncMode = oldConfig.syncMode
-        },
+        StreamSyncModeDiff(
+          streamName = streamDescriptor.name,
+          streamNamespace = streamDescriptor.namespace,
+          currentDestinationSyncMode = newConfig.destinationSyncMode,
+          currentSourceSyncMode = newConfig.syncMode,
+          prevDestinationSyncMode = oldConfig.destinationSyncMode,
+          prevSourceSyncMode = oldConfig.syncMode,
+        ),
       )
     }
   }
@@ -230,7 +215,7 @@ class CatalogConfigDiffHelper {
     newSelectedFields: List<String>?,
     allFields: Set<String>,
     streamDescriptor: StreamDescriptor,
-    catalogConfigDiff: CatalogConfigDiff,
+    catalogConfigDiff: CatalogConfigDiffBuilder,
   ) {
     val prevSelectedFieldsSet = prevSelectedFields?.toSet() ?: emptySet()
     val newSelectedFieldsSet = newSelectedFields?.toSet() ?: emptySet()
@@ -243,23 +228,23 @@ class CatalogConfigDiffHelper {
     // case 1: deselect a few fields from ALL fields
     if (prevSelectedFieldsSet.isEmpty() && newSelectedFieldsSet.isNotEmpty()) {
       catalogConfigDiff.fieldsDisabled.add(
-        StreamFieldStatusChanged().apply {
-          this.streamName = streamDescriptor.name
-          this.streamNamespace = streamDescriptor.namespace
-          this.status = StreamFieldStatusChanged.StatusEnum.DISABLED
-          this.fields = (allFields - newSelectedFieldsSet).toList()
-        },
+        StreamFieldStatusChanged(
+          streamName = streamDescriptor.name,
+          streamNamespace = streamDescriptor.namespace,
+          status = StreamFieldStatusChanged.Status.DISABLED,
+          fields = (allFields - newSelectedFieldsSet).toList(),
+        ),
       )
     }
     // case 2: select more fields to enable ALL
     if (prevSelectedFieldsSet.isNotEmpty() && newSelectedFieldsSet.isEmpty()) {
       catalogConfigDiff.fieldsEnabled.add(
-        StreamFieldStatusChanged().apply {
-          this.streamName = streamDescriptor.name
-          this.streamNamespace = streamDescriptor.namespace
-          this.status = StreamFieldStatusChanged.StatusEnum.ENABLED
-          this.fields = (allFields - prevSelectedFieldsSet).toList()
-        },
+        StreamFieldStatusChanged(
+          streamName = streamDescriptor.name,
+          streamNamespace = streamDescriptor.namespace,
+          status = StreamFieldStatusChanged.Status.ENABLED,
+          fields = (allFields - prevSelectedFieldsSet).toList(),
+        ),
       )
     }
     if (prevSelectedFieldsSet.isNotEmpty() && newSelectedFieldsSet.isNotEmpty()) {
@@ -267,24 +252,24 @@ class CatalogConfigDiffHelper {
       val disabledFields = prevSelectedFieldsSet - newSelectedFieldsSet
       if (disabledFields.isNotEmpty()) {
         catalogConfigDiff.fieldsDisabled.add(
-          StreamFieldStatusChanged().apply {
-            this.streamName = streamDescriptor.name
-            this.streamNamespace = streamDescriptor.namespace
-            this.status = StreamFieldStatusChanged.StatusEnum.DISABLED
-            this.fields = disabledFields.toList()
-          },
+          StreamFieldStatusChanged(
+            streamName = streamDescriptor.name,
+            streamNamespace = streamDescriptor.namespace,
+            status = StreamFieldStatusChanged.Status.DISABLED,
+            fields = disabledFields.toList(),
+          ),
         )
       }
       // case 4: select more fields but not all
       val enabledFields = newSelectedFieldsSet - prevSelectedFieldsSet
       if (enabledFields.isNotEmpty()) {
         catalogConfigDiff.fieldsEnabled.add(
-          StreamFieldStatusChanged().apply {
-            this.streamName = streamDescriptor.name
-            this.streamNamespace = streamDescriptor.namespace
-            this.status = StreamFieldStatusChanged.StatusEnum.ENABLED
-            this.fields = enabledFields.toList()
-          },
+          StreamFieldStatusChanged(
+            streamName = streamDescriptor.name,
+            streamNamespace = streamDescriptor.namespace,
+            status = StreamFieldStatusChanged.Status.ENABLED,
+            fields = enabledFields.toList(),
+          ),
         )
       }
     }
@@ -297,10 +282,7 @@ class CatalogConfigDiffHelper {
     if (catalogDiff?.transforms.isNullOrEmpty() && (catalogConfigDiff == null || isCatalogConfigDiffEmpty(catalogConfigDiff))) {
       return null
     }
-    return AirbyteCatalogDiff().apply {
-      this.catalogDiff = catalogDiff
-      this.catalogConfigDiff = catalogConfigDiff
-    }
+    return AirbyteCatalogDiff(catalogDiff = catalogDiff, catalogConfigDiff = catalogConfigDiff)
   }
 
   private fun isCatalogConfigDiffEmpty(catalogConfigDiff: CatalogConfigDiff): Boolean =
@@ -311,4 +293,26 @@ class CatalogConfigDiffHelper {
       catalogConfigDiff.primaryKeysChanged.isNullOrEmpty() &&
       catalogConfigDiff.cursorFieldsChanged.isNullOrEmpty() &&
       catalogConfigDiff.syncModesChanged.isNullOrEmpty()
+}
+
+/** Collects the changes as [CatalogConfigDiffHelper] walks the streams, then builds the immutable diff. */
+private class CatalogConfigDiffBuilder {
+  val streamsEnabled = mutableListOf<StreamFieldStatusChanged>()
+  val streamsDisabled = mutableListOf<StreamFieldStatusChanged>()
+  val fieldsEnabled = mutableListOf<StreamFieldStatusChanged>()
+  val fieldsDisabled = mutableListOf<StreamFieldStatusChanged>()
+  val primaryKeysChanged = mutableListOf<StreamPrimaryKeyDiff>()
+  val cursorFieldsChanged = mutableListOf<StreamCursorFieldDiff>()
+  val syncModesChanged = mutableListOf<StreamSyncModeDiff>()
+
+  fun build(): CatalogConfigDiff =
+    CatalogConfigDiff(
+      streamsEnabled = streamsEnabled,
+      streamsDisabled = streamsDisabled,
+      fieldsEnabled = fieldsEnabled,
+      fieldsDisabled = fieldsDisabled,
+      primaryKeysChanged = primaryKeysChanged,
+      cursorFieldsChanged = cursorFieldsChanged,
+      syncModesChanged = syncModesChanged,
+    )
 }

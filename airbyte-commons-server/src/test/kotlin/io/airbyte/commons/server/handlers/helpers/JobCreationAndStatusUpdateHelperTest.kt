@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
@@ -16,17 +16,22 @@ import io.airbyte.config.JobSyncConfig
 import io.airbyte.config.ReleaseStage
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectionService
+import io.airbyte.domain.services.dataworker.DataWorkerUsageService
 import io.airbyte.metrics.MetricClient
 import io.airbyte.persistence.job.JobNotifier
 import io.airbyte.persistence.job.JobPersistence
 import io.airbyte.persistence.job.tracker.JobTracker
-import org.junit.jupiter.api.Assertions
+import io.mockk.Runs
+import io.mockk.confirmVerified
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.eq
-import java.io.IOException
 import java.nio.file.Path
 import java.util.UUID
 
@@ -41,6 +46,7 @@ internal class JobCreationAndStatusUpdateHelperTest {
   lateinit var mJobPersistence: JobPersistence
 
   lateinit var mJobTracker: JobTracker
+  lateinit var dataWorkerUsageService: DataWorkerUsageService
 
   lateinit var helper: JobCreationAndStatusUpdateHelper
   lateinit var connectionTimelineEventHelper: ConnectionTimelineEventHelper
@@ -48,13 +54,14 @@ internal class JobCreationAndStatusUpdateHelperTest {
 
   @BeforeEach
   fun setup() {
-    mActorDefinitionService = Mockito.mock(ActorDefinitionService::class.java)
-    mConnectionService = Mockito.mock(ConnectionService::class.java)
-    mJobNotifier = Mockito.mock(JobNotifier::class.java)
-    mJobPersistence = Mockito.mock(JobPersistence::class.java)
-    mJobTracker = Mockito.mock(JobTracker::class.java)
-    connectionTimelineEventHelper = Mockito.mock(ConnectionTimelineEventHelper::class.java)
-    metricClient = Mockito.mock(MetricClient::class.java)
+    mActorDefinitionService = mockk<ActorDefinitionService>()
+    mConnectionService = mockk<ConnectionService>()
+    mJobNotifier = mockk<JobNotifier>()
+    mJobPersistence = mockk<JobPersistence>()
+    mJobTracker = mockk<JobTracker>()
+    dataWorkerUsageService = mockk<DataWorkerUsageService>()
+    connectionTimelineEventHelper = mockk<ConnectionTimelineEventHelper>()
+    metricClient = mockk<MetricClient>(relaxed = true)
 
     helper =
       JobCreationAndStatusUpdateHelper(
@@ -65,6 +72,7 @@ internal class JobCreationAndStatusUpdateHelperTest {
         mJobTracker,
         connectionTimelineEventHelper,
         metricClient,
+        dataWorkerUsageService,
       )
   }
 
@@ -81,28 +89,28 @@ internal class JobCreationAndStatusUpdateHelperTest {
       )
 
     val result1 = helper.findPreviousJob(jobs, 1)
-    Assertions.assertTrue(result1.isPresent())
-    Assertions.assertEquals(2, result1.get().id)
+    assertTrue(result1.isPresent)
+    assertEquals(2, result1.get().id)
     val result2 = helper.findPreviousJob(jobs, 2)
-    Assertions.assertTrue(result2.isPresent())
-    Assertions.assertEquals(3, result2.get().id)
+    assertTrue(result2.isPresent)
+    assertEquals(3, result2.get().id)
     val result3 = helper.findPreviousJob(jobs, 3)
-    Assertions.assertTrue(result3.isEmpty())
+    assertTrue(result3.isEmpty)
     val result4 = helper.findPreviousJob(jobs, 4)
-    Assertions.assertTrue(result4.isPresent())
-    Assertions.assertEquals(1, result4.get().id)
+    assertTrue(result4.isPresent)
+    assertEquals(1, result4.get().id)
     val result5 = helper.findPreviousJob(jobs, 5)
-    Assertions.assertTrue(result5.isPresent())
-    Assertions.assertEquals(4, result5.get().id)
+    assertTrue(result5.isPresent)
+    assertEquals(4, result5.get().id)
     val result6 = helper.findPreviousJob(jobs, 6)
-    Assertions.assertTrue(result6.isPresent())
-    Assertions.assertEquals(5, result6.get().id)
+    assertTrue(result6.isPresent)
+    assertEquals(5, result6.get().id)
     val result7 = helper.findPreviousJob(jobs, 7)
-    Assertions.assertTrue(result7.isEmpty())
+    assertTrue(result7.isEmpty)
     val result8 = helper.findPreviousJob(jobs, 8)
-    Assertions.assertTrue(result8.isEmpty())
+    assertTrue(result8.isEmpty)
     val result9 = helper.findPreviousJob(mutableListOf(), 1)
-    Assertions.assertTrue(result9.isEmpty())
+    assertTrue(result9.isEmpty)
   }
 
   @Test
@@ -114,16 +122,15 @@ internal class JobCreationAndStatusUpdateHelperTest {
     val job5 = Fixtures.job(JobStatus.SUCCEEDED)
     val job6 = Fixtures.job(JobStatus.CANCELLED)
 
-    Assertions.assertFalse(helper.didJobSucceed(job1))
-    Assertions.assertFalse(helper.didJobSucceed(job2))
-    Assertions.assertFalse(helper.didJobSucceed(job3))
-    Assertions.assertFalse(helper.didJobSucceed(job4))
-    Assertions.assertTrue(helper.didJobSucceed(job5))
-    Assertions.assertFalse(helper.didJobSucceed(job6))
+    assertFalse(helper.didJobSucceed(job1))
+    assertFalse(helper.didJobSucceed(job2))
+    assertFalse(helper.didJobSucceed(job3))
+    assertFalse(helper.didJobSucceed(job4))
+    assertTrue(helper.didJobSucceed(job5))
+    assertFalse(helper.didJobSucceed(job6))
   }
 
   @Test
-  @Throws(IOException::class)
   fun failNonTerminalJobs() {
     val jobId1 = 1
     val jobId2 = 2
@@ -136,54 +143,116 @@ internal class JobCreationAndStatusUpdateHelperTest {
     val runningJob = Fixtures.job(jobId1.toLong(), mutableListOf(failedAttempt, runningAttempt), JobStatus.RUNNING)
     val pendingJob = Fixtures.job(jobId2.toLong(), mutableListOf(), JobStatus.PENDING)
 
-    Mockito
-      .`when`(
-        mJobPersistence.listJobsForConnectionWithStatuses(
-          Fixtures.CONNECTION_ID,
-          Job.REPLICATION_TYPES,
-          JobStatus.NON_TERMINAL_STATUSES,
-        ),
-      ).thenReturn(listOf(runningJob, pendingJob))
-    Mockito.`when`(mJobPersistence.getJob(runningJob.id)).thenReturn(runningJob)
-    Mockito.`when`(mJobPersistence.getJob(pendingJob.id)).thenReturn(pendingJob)
+    every {
+      mJobPersistence.listJobsForConnectionWithStatuses(
+        Fixtures.CONNECTION_ID,
+        Job.REPLICATION_TYPES,
+        JobStatus.NON_TERMINAL_STATUSES,
+      )
+    } returns listOf(runningJob, pendingJob)
+    every { mJobPersistence.getJob(runningJob.id) } returns runningJob
+    every { mJobPersistence.getJob(pendingJob.id) } returns pendingJob
+    every { mConnectionService.getDataplaneGroupNameForConnection(any()) } returns "us-west"
+    every { mActorDefinitionService.getActorDefinitionVersions(any()) } returns emptyList()
+    every { mJobPersistence.failAttempt(any(), any()) } just Runs
+    every { mJobPersistence.writeAttemptFailureSummary(any(), any(), any()) } just Runs
+    every { mJobPersistence.failJob(any()) } just Runs
+    every { mJobPersistence.getAttemptStats(any(), any()) } returns mockk()
+    every { dataWorkerUsageService.releaseReservedUsageForJob(any()) } just Runs
+    every { mJobNotifier.failJob(any(), any()) } just Runs
+    every { connectionTimelineEventHelper.logJobFailureEventInConnectionTimeline(any(), any(), any()) } just Runs
+    every { mJobTracker.trackSync(any(), any()) } just Runs
 
     helper.failNonTerminalJobs(Fixtures.CONNECTION_ID)
 
-    Mockito.verify(mJobPersistence).failJob(runningJob.id)
-    Mockito.verify(mJobPersistence).failJob(pendingJob.id)
-    Mockito.verify(mJobPersistence).getAttemptStats(runningJob.id, attemptNo1)
-    Mockito.verify(mJobPersistence).getAttemptStats(runningJob.id, attemptNo2)
-    Mockito.verify(mJobPersistence).failAttempt(runningJob.id, attemptNo2)
-    Mockito.verify(mJobPersistence).writeAttemptFailureSummary(
-      eq(runningJob.id),
-      eq(attemptNo2),
-      anyOrNull(),
-    )
-    Mockito.verify(mJobPersistence).getJob(runningJob.id)
-    Mockito.verify(mJobPersistence).getJob(pendingJob.id)
-    Mockito
-      .verify(mJobNotifier)
-      .failJob(eq(runningJob), anyOrNull())
-    Mockito
-      .verify(mJobNotifier)
-      .failJob(eq(pendingJob), anyOrNull())
-    Mockito.verify(mJobTracker).trackSync(runningJob, JobTracker.JobState.FAILED)
-    Mockito.verify(mJobTracker).trackSync(pendingJob, JobTracker.JobState.FAILED)
-    Mockito
-      .verify(mJobPersistence)
-      .listJobsForConnectionWithStatuses(Fixtures.CONNECTION_ID, Job.REPLICATION_TYPES, JobStatus.NON_TERMINAL_STATUSES)
-    Mockito.verifyNoMoreInteractions(mJobPersistence, mJobNotifier, mJobTracker)
+    verify { mJobPersistence.failJob(runningJob.id) }
+    verify { mJobPersistence.failJob(pendingJob.id) }
+    verify { mJobPersistence.getAttemptStats(runningJob.id, attemptNo1) }
+    verify { mJobPersistence.getAttemptStats(runningJob.id, attemptNo2) }
+    verify { mJobPersistence.failAttempt(runningJob.id, attemptNo2) }
+    verify {
+      mJobPersistence.writeAttemptFailureSummary(
+        runningJob.id,
+        attemptNo2,
+        any(),
+      )
+    }
+    verify { mJobPersistence.getJob(runningJob.id) }
+    verify { mJobPersistence.getJob(pendingJob.id) }
+    verify { dataWorkerUsageService.releaseReservedUsageForJob(runningJob.id) }
+    verify { dataWorkerUsageService.releaseReservedUsageForJob(pendingJob.id) }
+    verify { mJobNotifier.failJob(runningJob, any()) }
+    verify { mJobNotifier.failJob(pendingJob, any()) }
+    verify { mJobTracker.trackSync(runningJob, JobTracker.JobState.FAILED) }
+    verify { mJobTracker.trackSync(pendingJob, JobTracker.JobState.FAILED) }
+    verify { mJobPersistence.listJobsForConnectionWithStatuses(Fixtures.CONNECTION_ID, Job.REPLICATION_TYPES, JobStatus.NON_TERMINAL_STATUSES) }
+    confirmVerified(mJobPersistence, mJobNotifier, mJobTracker, dataWorkerUsageService)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testReportJobStart() {
     val jobId = 5L
-    val job = Mockito.mock(Job::class.java)
-    Mockito.`when`(mJobPersistence.getJob(jobId)).thenReturn(job)
+    val job = mockk<Job>()
+    every { mJobPersistence.getJob(jobId) } returns job
+    every { mJobTracker.trackSync(any(), any()) } just Runs
 
     helper.reportJobStart(jobId)
-    Mockito.verify(mJobTracker).trackSync(job, JobTracker.JobState.STARTED)
+    verify { mJobTracker.trackSync(job, JobTracker.JobState.STARTED) }
+  }
+
+  @Test
+  fun testSetJobQueued() {
+    val queuedJob = Fixtures.job(Fixtures.JOB_ID, mutableListOf(), JobStatus.QUEUED)
+    every { mJobPersistence.queueJob(Fixtures.JOB_ID) } returns true
+    every { mJobPersistence.getJob(Fixtures.JOB_ID) } returns queuedJob
+    every { mJobNotifier.queuedJob(any()) } just Runs
+
+    helper.setJobQueued(Fixtures.JOB_ID)
+
+    verify { mJobPersistence.queueJob(Fixtures.JOB_ID) }
+    verify { mJobPersistence.getJob(Fixtures.JOB_ID) }
+    verify { mJobNotifier.queuedJob(queuedJob) }
+  }
+
+  @Test
+  fun testSetJobQueuedSkipsNotificationForExistingQueuedJob() {
+    every { mJobPersistence.queueJob(Fixtures.JOB_ID) } returns false
+
+    helper.setJobQueued(Fixtures.JOB_ID)
+
+    verify { mJobPersistence.queueJob(Fixtures.JOB_ID) }
+    verify(exactly = 0) { mJobPersistence.getJob(Fixtures.JOB_ID) }
+    verify(exactly = 0) { mJobNotifier.queuedJob(any()) }
+  }
+
+  @Test
+  fun testCancelQueuedJobReleasesReservedUsage() {
+    every { mJobPersistence.cancelQueuedJob(Fixtures.JOB_ID) } returns true
+
+    helper.cancelQueuedJob(Fixtures.JOB_ID)
+
+    verify { mJobPersistence.cancelQueuedJob(Fixtures.JOB_ID) }
+    verify { dataWorkerUsageService.releaseReservedUsageForJob(Fixtures.JOB_ID) }
+  }
+
+  @Test
+  fun testCancelQueuedJobSkipsReleaseWhenJobWasNotQueued() {
+    every { mJobPersistence.cancelQueuedJob(Fixtures.JOB_ID) } returns false
+
+    helper.cancelQueuedJob(Fixtures.JOB_ID)
+
+    verify { mJobPersistence.cancelQueuedJob(Fixtures.JOB_ID) }
+    verify(exactly = 0) { dataWorkerUsageService.releaseReservedUsageForJob(Fixtures.JOB_ID) }
+  }
+
+  @Test
+  fun testCancelQueuedJobSwallowsReleaseFailure() {
+    every { mJobPersistence.cancelQueuedJob(Fixtures.JOB_ID) } returns true
+    every { dataWorkerUsageService.releaseReservedUsageForJob(Fixtures.JOB_ID) } throws RuntimeException("boom")
+
+    helper.cancelQueuedJob(Fixtures.JOB_ID)
+
+    verify { dataWorkerUsageService.releaseReservedUsageForJob(Fixtures.JOB_ID) }
   }
 
   @Test
@@ -197,7 +266,6 @@ internal class JobCreationAndStatusUpdateHelperTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetSyncJobToReleaseStages() {
     val sourceDefVersionId = UUID.randomUUID()
     val destinationDefVersionId = UUID.randomUUID()
@@ -223,19 +291,17 @@ internal class JobCreationAndStatusUpdateHelperTest {
         true,
       )
 
-    Mockito
-      .`when`(
-        mActorDefinitionService.getActorDefinitionVersions(
-          listOf(
-            destinationDefVersionId,
-            sourceDefVersionId,
-          ),
-        ),
-      ).thenReturn(
+    every {
+      mActorDefinitionService.getActorDefinitionVersions(
         listOf(
-          ActorDefinitionVersion().withReleaseStage(ReleaseStage.ALPHA),
-          ActorDefinitionVersion().withReleaseStage(ReleaseStage.GENERALLY_AVAILABLE),
+          destinationDefVersionId,
+          sourceDefVersionId,
         ),
+      )
+    } returns
+      listOf(
+        ActorDefinitionVersion().withReleaseStage(ReleaseStage.ALPHA),
+        ActorDefinitionVersion().withReleaseStage(ReleaseStage.GENERALLY_AVAILABLE),
       )
 
     val releaseStages = helper.getJobToReleaseStages(job)
@@ -246,7 +312,6 @@ internal class JobCreationAndStatusUpdateHelperTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetResetJobToReleaseStages() {
     val destinationDefVersionId = UUID.randomUUID()
     val jobConfig =
@@ -270,17 +335,15 @@ internal class JobCreationAndStatusUpdateHelperTest {
         true,
       )
 
-    Mockito
-      .`when`(
-        mActorDefinitionService.getActorDefinitionVersions(
-          listOf(
-            destinationDefVersionId,
-          ),
-        ),
-      ).thenReturn(
+    every {
+      mActorDefinitionService.getActorDefinitionVersions(
         listOf(
-          ActorDefinitionVersion().withReleaseStage(ReleaseStage.ALPHA),
+          destinationDefVersionId,
         ),
+      )
+    } returns
+      listOf(
+        ActorDefinitionVersion().withReleaseStage(ReleaseStage.ALPHA),
       )
     val releaseStages = helper.getJobToReleaseStages(job)
 

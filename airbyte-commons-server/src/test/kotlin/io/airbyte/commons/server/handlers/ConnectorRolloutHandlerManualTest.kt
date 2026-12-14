@@ -1,19 +1,20 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ConnectorRolloutManualFinalizeRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutManualRolloutRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutManualStartRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutRead
-import io.airbyte.api.model.generated.ConnectorRolloutState
-import io.airbyte.api.model.generated.ConnectorRolloutStateTerminal
-import io.airbyte.api.model.generated.ConnectorRolloutStrategy
-import io.airbyte.api.model.generated.ConnectorRolloutTierFilter
-import io.airbyte.api.model.generated.ConnectorRolloutUpdateStateRequestBody
+import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.throwable.generated.ConnectorRolloutInvalidRequestProblem
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualFinalizeRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualRolloutRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualStartRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutRead
+import io.airbyte.api.server.generated.models.ConnectorRolloutState
+import io.airbyte.api.server.generated.models.ConnectorRolloutStateTerminal
+import io.airbyte.api.server.generated.models.ConnectorRolloutStrategy
+import io.airbyte.api.server.generated.models.ConnectorRolloutTierFilter
+import io.airbyte.api.server.generated.models.ConnectorRolloutUpdateStateRequestBody
 import io.airbyte.commons.server.handlers.helpers.ConnectorRolloutHelper
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.AttributeName
@@ -27,11 +28,13 @@ import io.airbyte.config.Operator
 import io.airbyte.config.User
 import io.airbyte.config.persistence.UserPersistence
 import io.airbyte.connector.rollout.client.ConnectorRolloutClient
+import io.airbyte.connector.rollout.shared.Constants.AIRBYTE_API_CLIENT_EXCEPTION
 import io.airbyte.connector.rollout.shared.RolloutActorFinder
 import io.airbyte.connector.rollout.shared.models.ConnectorRolloutOutput
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectorRolloutService
+import io.airbyte.micronaut.runtime.AirbyteConnectorRolloutConfig
 import io.mockk.Runs
 import io.mockk.clearAllMocks
 import io.mockk.every
@@ -40,6 +43,8 @@ import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
 import io.mockk.verifyAll
+import io.temporal.client.WorkflowUpdateException
+import io.temporal.failure.ApplicationFailure
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -70,9 +75,14 @@ internal class ConnectorRolloutHandlerManualTest {
     )
   private val connectorRolloutHandler =
     ConnectorRolloutHandlerManual(
-      1,
-      1,
-      1,
+      AirbyteConnectorRolloutConfig(
+        timeouts =
+          AirbyteConnectorRolloutConfig.AirbyteConnectorRolloutTimeoutsConfig(
+            waitBetweenRolloutSeconds = 1,
+            waitBetweenSyncResultsQueriesSeconds = 1,
+            rolloutExpirationSeconds = 1,
+          ),
+      ),
       connectorRolloutService,
       actorDefinitionService,
       actorDefinitionVersionUpdater,
@@ -205,14 +215,14 @@ internal class ConnectorRolloutHandlerManualTest {
   fun `test manualStartConnectorRollout with no filters`() {
     val rolloutId = UUID.randomUUID()
     val connectorRolloutWorkflowStart =
-      ConnectorRolloutManualStartRequestBody().apply {
-        dockerRepository = DOCKER_REPOSITORY
-        dockerImageTag = DOCKER_IMAGE_TAG
-        actorDefinitionId = ACTOR_DEFINITION_ID
-        updatedBy = UPDATED_BY
-        rolloutStrategy = ConnectorRolloutStrategy.MANUAL
-        migratePins = false
-      }
+      ConnectorRolloutManualStartRequestBody(
+        dockerRepository = DOCKER_REPOSITORY,
+        dockerImageTag = DOCKER_IMAGE_TAG,
+        actorDefinitionId = ACTOR_DEFINITION_ID,
+        updatedBy = UPDATED_BY,
+        rolloutStrategy = ConnectorRolloutStrategy.MANUAL,
+        migratePins = false,
+      )
     val connectorRollout = createMockConnectorRollout(rolloutId, rolloutStrategy = null)
 
     every { connectorRolloutService.listConnectorRollouts(any(), any()) } returns listOf(connectorRollout)
@@ -259,22 +269,18 @@ internal class ConnectorRolloutHandlerManualTest {
   fun `test manualStartConnectorRollout with filters`() {
     val rolloutId = UUID.randomUUID()
     val connectorRolloutWorkflowStart =
-      ConnectorRolloutManualStartRequestBody().apply {
-        dockerRepository = DOCKER_REPOSITORY
-        dockerImageTag = DOCKER_IMAGE_TAG
-        actorDefinitionId = ACTOR_DEFINITION_ID
-        updatedBy = UPDATED_BY
-        rolloutStrategy = ConnectorRolloutStrategy.MANUAL
-        migratePins = false
+      ConnectorRolloutManualStartRequestBody(
+        dockerRepository = DOCKER_REPOSITORY,
+        dockerImageTag = DOCKER_IMAGE_TAG,
+        actorDefinitionId = ACTOR_DEFINITION_ID,
+        updatedBy = UPDATED_BY,
+        rolloutStrategy = ConnectorRolloutStrategy.MANUAL,
+        migratePins = false,
         filters =
-          io.airbyte.api.model.generated
-            .ConnectorRolloutFilters()
-            .tierFilter(
-              ConnectorRolloutTierFilter().tier(
-                io.airbyte.api.model.generated.CustomerTier.TIER_1,
-              ),
-            )
-      }
+          io.airbyte.api.server.generated.models.ConnectorRolloutFilters(
+            tierFilter = ConnectorRolloutTierFilter(tier = io.airbyte.api.server.generated.models.CustomerTier.TIER_1),
+          ),
+      )
     val connectorRollout = createMockConnectorRollout(rolloutId, rolloutStrategy = null)
 
     every { connectorRolloutService.listConnectorRollouts(any(), any()) } returns listOf(connectorRollout)
@@ -329,22 +335,18 @@ internal class ConnectorRolloutHandlerManualTest {
   fun `test manualStartConnectorRollout all tiers`() {
     val rolloutId = UUID.randomUUID()
     val connectorRolloutWorkflowStart =
-      ConnectorRolloutManualStartRequestBody().apply {
-        dockerRepository = DOCKER_REPOSITORY
-        dockerImageTag = DOCKER_IMAGE_TAG
-        actorDefinitionId = ACTOR_DEFINITION_ID
-        updatedBy = UPDATED_BY
-        rolloutStrategy = ConnectorRolloutStrategy.MANUAL
-        migratePins = false
+      ConnectorRolloutManualStartRequestBody(
+        dockerRepository = DOCKER_REPOSITORY,
+        dockerImageTag = DOCKER_IMAGE_TAG,
+        actorDefinitionId = ACTOR_DEFINITION_ID,
+        updatedBy = UPDATED_BY,
+        rolloutStrategy = ConnectorRolloutStrategy.MANUAL,
+        migratePins = false,
         filters =
-          io.airbyte.api.model.generated
-            .ConnectorRolloutFilters()
-            .tierFilter(
-              ConnectorRolloutTierFilter().tier(
-                io.airbyte.api.model.generated.CustomerTier.ALL,
-              ),
-            )
-      }
+          io.airbyte.api.server.generated.models.ConnectorRolloutFilters(
+            tierFilter = ConnectorRolloutTierFilter(tier = io.airbyte.api.server.generated.models.CustomerTier.ALL),
+          ),
+      )
     val connectorRollout = createMockConnectorRollout(rolloutId, rolloutStrategy = null)
 
     every { connectorRolloutService.listConnectorRollouts(any(), any()) } returns listOf(connectorRollout)
@@ -415,13 +417,14 @@ internal class ConnectorRolloutHandlerManualTest {
     val rolloutId = UUID.randomUUID()
     val actorIds = listOf(UUID.randomUUID(), UUID.randomUUID())
     val connectorRolloutWorkflowUpdate =
-      ConnectorRolloutManualRolloutRequestBody().apply {
-        dockerRepository = DOCKER_REPOSITORY
-        dockerImageTag = DOCKER_IMAGE_TAG
-        actorDefinitionId = ACTOR_DEFINITION_ID
-        id = rolloutId
-        this.actorIds = actorIds
-      }
+      ConnectorRolloutManualRolloutRequestBody(
+        updatedBy = UPDATED_BY,
+        dockerRepository = DOCKER_REPOSITORY,
+        dockerImageTag = DOCKER_IMAGE_TAG,
+        actorDefinitionId = ACTOR_DEFINITION_ID,
+        id = rolloutId,
+        actorIds = actorIds,
+      )
     val connectorRollout = createMockConnectorRollout(rolloutId)
     // Rollout has been started
     connectorRollout.apply { this.state = state }
@@ -449,13 +452,14 @@ internal class ConnectorRolloutHandlerManualTest {
     rollout.apply { state = initialState }
     val state = ConnectorRolloutStateTerminal.SUCCEEDED
     val connectorRolloutFinalizeWorkflowUpdate =
-      ConnectorRolloutManualFinalizeRequestBody().apply {
-        dockerRepository = "airbyte/source-faker"
-        dockerImageTag = "0.1"
-        actorDefinitionId = UUID.randomUUID()
-        id = rolloutId
-        this.state = state
-      }
+      ConnectorRolloutManualFinalizeRequestBody(
+        updatedBy = UPDATED_BY,
+        dockerRepository = "airbyte/source-faker",
+        dockerImageTag = "0.1",
+        actorDefinitionId = UUID.randomUUID(),
+        id = rolloutId,
+        state = state,
+      )
 
     every { connectorRolloutService.getConnectorRollout(any()) } returns rollout
     every { actorDefinitionService.getActorDefinitionVersion(any()) } returns createMockActorDefinitionVersion()
@@ -476,14 +480,15 @@ internal class ConnectorRolloutHandlerManualTest {
     val rollout = createMockConnectorRollout(rolloutId)
     val state = ConnectorRolloutStateTerminal.CANCELED
     val connectorRolloutFinalizeWorkflowUpdate =
-      ConnectorRolloutManualFinalizeRequestBody().apply {
-        dockerRepository = "airbyte/source-faker"
-        dockerImageTag = "0.1"
-        actorDefinitionId = UUID.randomUUID()
-        id = rolloutId
-        this.state = state
-        retainPinsOnCancellation = false
-      }
+      ConnectorRolloutManualFinalizeRequestBody(
+        updatedBy = UPDATED_BY,
+        dockerRepository = "airbyte/source-faker",
+        dockerImageTag = "0.1",
+        actorDefinitionId = UUID.randomUUID(),
+        id = rolloutId,
+        state = state,
+        retainPinsOnCancellation = false,
+      )
 
     every { connectorRolloutService.getConnectorRollout(any()) } returns rollout
     every { actorDefinitionService.getActorDefinitionVersion(any()) } returns createMockActorDefinitionVersion()
@@ -510,14 +515,15 @@ internal class ConnectorRolloutHandlerManualTest {
     val rollout = createMockConnectorRollout(rolloutId)
     val state = ConnectorRolloutStateTerminal.CANCELED
     val connectorRolloutFinalizeWorkflowUpdate =
-      ConnectorRolloutManualFinalizeRequestBody().apply {
-        dockerRepository = "airbyte/source-faker"
-        dockerImageTag = "0.1"
-        actorDefinitionId = UUID.randomUUID()
-        id = rolloutId
-        this.state = state
-        retainPinsOnCancellation = true
-      }
+      ConnectorRolloutManualFinalizeRequestBody(
+        updatedBy = UPDATED_BY,
+        dockerRepository = "airbyte/source-faker",
+        dockerImageTag = "0.1",
+        actorDefinitionId = UUID.randomUUID(),
+        id = rolloutId,
+        state = state,
+        retainPinsOnCancellation = true,
+      )
 
     every { connectorRolloutService.getConnectorRollout(any()) } returns rollout
     every { actorDefinitionService.getActorDefinitionVersion(any()) } returns createMockActorDefinitionVersion()
@@ -539,14 +545,14 @@ internal class ConnectorRolloutHandlerManualTest {
   fun `test manualPauseConnectorRollout`(rolloutState: ConnectorEnumRolloutState) {
     val rolloutId = UUID.randomUUID()
     val connectorRolloutWorkflowUpdate =
-      ConnectorRolloutUpdateStateRequestBody().apply {
-        dockerRepository = DOCKER_REPOSITORY
-        dockerImageTag = DOCKER_IMAGE_TAG
-        actorDefinitionId = ACTOR_DEFINITION_ID
-        id = rolloutId
-        state = ConnectorRolloutState.PAUSED
-        pausedReason = "test"
-      }
+      ConnectorRolloutUpdateStateRequestBody(
+        dockerRepository = DOCKER_REPOSITORY,
+        dockerImageTag = DOCKER_IMAGE_TAG,
+        actorDefinitionId = ACTOR_DEFINITION_ID,
+        id = rolloutId,
+        state = ConnectorRolloutState.PAUSED,
+        pausedReason = "test",
+      )
     val connectorRollout = createMockConnectorRollout(rolloutId)
     // Rollout has been started
     connectorRollout.apply { this.state = state }
@@ -856,4 +862,35 @@ internal class ConnectorRolloutHandlerManualTest {
       .withActorDefinitionId(ACTOR_DEFINITION_ID)
       .withDockerRepository(DOCKER_REPOSITORY)
       .withDockerImageTag(DOCKER_IMAGE_TAG)
+
+  @Test
+  fun `rollout update failures do not expose Temporal exception text`() {
+    val rolloutId = UUID.randomUUID()
+    every { connectorRolloutService.getConnectorRollout(rolloutId) } returns createMockConnectorRollout(rolloutId)
+    val failure = mockk<WorkflowUpdateException>()
+    every { failure.cause } returns RuntimeException(ApplicationFailure.newFailure("private upstream response", AIRBYTE_API_CLIENT_EXCEPTION))
+    every { connectorRolloutClient.doRollout(any(), any(), any(), any(), any(), any(), any(), any()) } throws failure
+
+    val problem =
+      assertThrows<ConnectorRolloutInvalidRequestProblem> {
+        connectorRolloutHandler.manualDoConnectorRollout(
+          ConnectorRolloutManualRolloutRequestBody(
+            updatedBy = UPDATED_BY,
+            id = rolloutId,
+            dockerRepository = DOCKER_REPOSITORY,
+            dockerImageTag = DOCKER_IMAGE_TAG,
+            actorDefinitionId = ACTOR_DEFINITION_ID,
+            actorIds = listOf(UUID.randomUUID()),
+          ),
+        )
+      }
+    assertEquals(
+      "The connector rollout request is not valid. Check the request fields and rollout state, then retry.",
+      problem.problem.getDetail(),
+    )
+    assertEquals(
+      "The rollout workflow rejected the `doRollout` update. Check the rollout state and retry.",
+      (problem.problem.getData() as ProblemMessageData).message,
+    )
+  }
 }

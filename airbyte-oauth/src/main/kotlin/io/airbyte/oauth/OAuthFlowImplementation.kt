@@ -1,20 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth
 
 import com.fasterxml.jackson.databind.JsonNode
 import io.airbyte.protocol.models.v0.OAuthConfigSpecification
-import io.airbyte.validation.json.JsonValidationException
-import java.io.IOException
 import java.util.UUID
 
 /**
  * OAuth flow impl.
  */
 interface OAuthFlowImplementation {
-  @Throws(IOException::class, JsonValidationException::class)
   fun getSourceConsentUrl(
     workspaceId: UUID,
     sourceDefinitionId: UUID?,
@@ -24,7 +21,6 @@ interface OAuthFlowImplementation {
     sourceOAuthParamConfig: JsonNode?,
   ): String
 
-  @Throws(IOException::class, JsonValidationException::class)
   fun getDestinationConsentUrl(
     workspaceId: UUID,
     destinationDefinitionId: UUID?,
@@ -35,7 +31,6 @@ interface OAuthFlowImplementation {
   ): String
 
   @Deprecated("")
-  @Throws(IOException::class)
   fun completeSourceOAuth(
     workspaceId: UUID,
     sourceDefinitionId: UUID?,
@@ -44,7 +39,6 @@ interface OAuthFlowImplementation {
     oauthParamConfig: JsonNode,
   ): Map<String, Any>
 
-  @Throws(IOException::class, JsonValidationException::class)
   fun completeSourceOAuth(
     workspaceId: UUID,
     sourceDefinitionId: UUID?,
@@ -56,7 +50,6 @@ interface OAuthFlowImplementation {
   ): Map<String, Any>
 
   @Deprecated("")
-  @Throws(IOException::class)
   fun completeDestinationOAuth(
     workspaceId: UUID,
     destinationDefinitionId: UUID?,
@@ -65,7 +58,6 @@ interface OAuthFlowImplementation {
     oauthParamConfig: JsonNode,
   ): Map<String, Any>
 
-  @Throws(IOException::class, JsonValidationException::class)
   fun completeDestinationOAuth(
     workspaceId: UUID,
     destinationDefinitionId: UUID?,
@@ -76,7 +68,6 @@ interface OAuthFlowImplementation {
     oauthParamConfig: JsonNode,
   ): Map<String, Any>
 
-  @Throws(IOException::class)
   fun revokeSourceOauth(
     workspaceId: UUID,
     sourceDefinitionId: UUID,

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.connector.rollout.shared
@@ -9,12 +9,10 @@ import io.airbyte.config.ConfigOriginType
 import io.airbyte.config.ConfigResourceType
 import io.airbyte.config.ConfigScopeType
 import io.airbyte.config.ConnectionSummary
-import io.airbyte.config.ConnectionWithLatestJob
 import io.airbyte.config.ConnectorRollout
 import io.airbyte.config.ConnectorRolloutFilters
 import io.airbyte.config.CustomerTier
 import io.airbyte.config.CustomerTierFilter
-import io.airbyte.config.Job
 import io.airbyte.config.JobConfig
 import io.airbyte.config.JobStatus
 import io.airbyte.config.Schedule
@@ -29,8 +27,9 @@ import io.airbyte.data.services.ScopedConfigurationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.shared.ConfigScopeMapWithId
 import io.airbyte.data.services.shared.ConnectorVersionKey
+import io.airbyte.data.services.shared.LatestJobHealthSummary
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.micronaut.http.annotation.Trace
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Singleton
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -80,7 +79,7 @@ class RolloutActorFinder(
    * - The most recent sync for each of their connections succeeded.
    * - They are using the default version of the connector (i.e. aren't pinned to a non-default image).
    */
-  @Trace
+  @WithSpan
   fun getActorSelectionInfo(
     connectorRollout: ConnectorRollout,
     targetPercent: Int?,
@@ -220,7 +219,29 @@ class RolloutActorFinder(
     )
   }
 
-  @Trace
+  fun getActorIdsWithFailingLatestJob(
+    connectorRollout: ConnectorRollout,
+    actorIds: List<UUID>,
+  ): Set<UUID> {
+    if (actorIds.isEmpty()) return emptySet()
+
+    val actorType = getActorType(connectorRollout.actorDefinitionId)
+    val connectionsWithLatestJob =
+      getSortedConnectionsWithLatestJob(
+        connectorRollout,
+        actorIds,
+        connectorRollout.actorDefinitionId,
+        actorType,
+        false,
+        null,
+        jobsCreatedAtStart = OffsetDateTime.now().minusDays(1),
+      )
+    val actorJobInfo = getActorJobInfo(connectorRollout, connectionsWithLatestJob, actorType, null)
+    // Match candidate selection: one failing latest job across any connection excludes the actor from migration.
+    return actorJobInfo.filterValues { it.nFailed > 0 }.keys
+  }
+
+  @WithSpan
   internal fun getActorJobInfo(
     connectorRollout: ConnectorRollout,
     connectionsWithLatestJob: List<ConnectionWithLatestJob>,
@@ -287,7 +308,7 @@ class RolloutActorFinder(
 
   internal fun updateActorSyncJobInfo(
     jobInfo: ActorSyncJobInfo,
-    job: Job,
+    job: LatestJobHealthSummary,
   ) {
     if (job.status == JobStatus.SUCCEEDED) jobInfo.nSucceeded++
     if (job.status == JobStatus.FAILED) jobInfo.nFailed++
@@ -296,23 +317,23 @@ class RolloutActorFinder(
 
   internal fun jobDefinitionVersionIdEq(
     actorType: ActorType,
-    job: Job,
+    job: LatestJobHealthSummary,
     versionId: UUID,
   ): Boolean =
     if (actorType == ActorType.SOURCE) {
-      job.config.sync.sourceDefinitionVersionId == versionId
+      job.sourceDefinitionVersionId == versionId
     } else {
-      job.config.sync.destinationDefinitionVersionId == versionId
+      job.destinationDefinitionVersionId == versionId
     }
 
   internal fun jobDockerImageIsDefault(
     actorType: ActorType,
-    job: Job,
+    job: LatestJobHealthSummary,
   ): Boolean =
     if (actorType == ActorType.SOURCE) {
-      job.config.sync.sourceDockerImageIsDefault
+      job.sourceDockerImageIsDefault == true
     } else {
-      job.config.sync.destinationDockerImageIsDefault
+      job.destinationDockerImageIsDefault == true
     }
 
   internal fun getActorType(actorDefinitionId: UUID): ActorType =
@@ -331,37 +352,44 @@ class RolloutActorFinder(
       }
     }
 
-  @Trace
+  @WithSpan
   internal fun filterByTier(
     connectorRollout: ConnectorRollout,
     candidates: Collection<ConfigScopeMapWithId>,
     filters: List<CustomerTierFilter>?,
   ): Collection<ConfigScopeMapWithId> {
-    val organizationTiers = organizationCustomerAttributesService.getOrganizationTiers()
-    logger.debug { "RolloutActorFinder.filterByTier: connectorRollout.id=${connectorRollout.id} organizationTiers=$organizationTiers" }
     if (filters.isNullOrEmpty()) {
       logger.debug { "RolloutActorFinder.filterByTier: connectorRollout.id=${connectorRollout.id} no tier filter specified." }
       return candidates
-    } else {
-      logger.debug { "RolloutActorFinder.filterByTier: connectorRollout.id=${connectorRollout.id} applying tier filter for filters=$filters" }
-      return candidates.filter { candidate ->
-        val organizationId = candidate.scopeMap[ConfigScopeType.ORGANIZATION] ?: return@filter false
-
-        val tier = organizationTiers[organizationId]
-        filters.all { filter ->
-          // Evaluate the filter based on the organization's tier:
-          // - If the tier is known, evaluate it normally.
-          // - If the tier is unknown but the filter allows TIER_2, treat it as a match.
-          // - Otherwise, the filter fails.
-          when {
-            tier != null -> filter.evaluate(tier)
-            filter.value.contains(CustomerTier.TIER_2) -> true
-            else -> false
-          }
-        }
+    }
+    val organizationTiers = organizationCustomerAttributesService.getOrganizationTiers()
+    logger.debug { "RolloutActorFinder.filterByTier: connectorRollout.id=${connectorRollout.id} organizationTiers=$organizationTiers" }
+    logger.debug { "RolloutActorFinder.filterByTier: connectorRollout.id=${connectorRollout.id} applying tier filter for filters=$filters" }
+    val organizationsWithUnknownTier = getOrganizationsWithUnknownTier(candidates, organizationTiers)
+    if (organizationsWithUnknownTier.isNotEmpty()) {
+      logger.warn {
+        "Rollout ${connectorRollout.id}: ${organizationsWithUnknownTier.size} organizations have unknown customer tier and will be " +
+          "excluded from rollout. organizationIds=${organizationsWithUnknownTier.joinToString()}"
+      }
+    }
+    return candidates.filter { candidate ->
+      val organizationId = candidate.scopeMap[ConfigScopeType.ORGANIZATION] ?: return@filter false
+      // Unknown tier never matches - exclude these customers from all progressive rollouts.
+      val tier = organizationTiers[organizationId] ?: return@filter false
+      filters.all { filter ->
+        filter.evaluate(tier)
       }
     }
   }
+
+  private fun getOrganizationsWithUnknownTier(
+    candidates: Collection<ConfigScopeMapWithId>,
+    organizationTiers: Map<UUID, CustomerTier?>,
+  ): List<UUID> =
+    candidates
+      .mapNotNull { it.scopeMap[ConfigScopeType.ORGANIZATION] }
+      .distinct()
+      .filter { organizationTiers[it] == null }
 
   internal fun filterByTier(
     connectorRollout: ConnectorRollout,
@@ -382,7 +410,7 @@ class RolloutActorFinder(
       connectorRollout.filters?.customerTierFilters,
     ).map { it.id }
 
-  @Trace
+  @WithSpan
   internal fun filterByAlreadyPinned(
     actorDefinitionId: UUID,
     configScopeMaps: Collection<ConfigScopeMapWithId>,
@@ -397,7 +425,7 @@ class RolloutActorFinder(
     }
   }
 
-  @Trace
+  @WithSpan
   internal fun getActorsPinnedToReleaseCandidate(connectorRollout: ConnectorRollout): List<UUID> {
     val scopedConfigurations =
       scopedConfigurationService.listScopedConfigurationsWithValues(
@@ -424,7 +452,7 @@ class RolloutActorFinder(
     return filtered
   }
 
-  @Trace
+  @WithSpan
   internal fun getSortedConnectionsWithLatestJob(
     connectorRollout: ConnectorRollout,
     actorIds: List<UUID>,
@@ -432,6 +460,7 @@ class RolloutActorFinder(
     actorType: ActorType,
     includeManual: Boolean,
     versionId: UUID?,
+    jobsCreatedAtStart: OffsetDateTime? = null,
   ): List<ConnectionWithLatestJob> {
     logger.info {
       "Getting sorted actor definition connections for actor Ids. " +
@@ -453,12 +482,19 @@ class RolloutActorFinder(
             batchActorIds,
           )
 
+        // Manual connections are dropped downstream when includeManual is false, so skip the
+        // latest-job lookup for them entirely. This avoids resolving the latest job for
+        // connections that would be discarded, which dominates the cost of actor selection on
+        // high-volume connectors.
+        val batchConnectionsForJobLookup =
+          if (includeManual) batchConnections else batchConnections.filter { it.manual != true }
+
         val batchConnectionSummariesWithLatestJob =
           getConnectionsWithLatestJob(
             connectorRollout,
-            batchConnections.associateBy { it.connectionId },
+            batchConnectionsForJobLookup.associateBy { it.connectionId },
             actorType,
-            Instant.ofEpochMilli(connectorRollout.createdAt).atOffset(ZoneOffset.UTC),
+            jobsCreatedAtStart ?: Instant.ofEpochMilli(connectorRollout.createdAt).atOffset(ZoneOffset.UTC),
             versionId,
           )
 
@@ -468,6 +504,7 @@ class RolloutActorFinder(
             "actorIdBatchIndex=$actorIdBatchIndex " +
             "batchActorIds.size=${batchActorIds.size} " +
             "batchConnections.size=${batchConnections.size} " +
+            "batchConnectionsForJobLookup.size=${batchConnectionsForJobLookup.size} " +
             "batchConnectionSummariesWithLatestJob.size=${batchConnectionSummariesWithLatestJob.size}"
         }
 
@@ -497,7 +534,7 @@ class RolloutActorFinder(
     return sortedConnections
   }
 
-  @Trace
+  @WithSpan
   internal fun getConnectionsWithLatestJob(
     connectorRollout: ConnectorRollout,
     connectionSummaryMap: Map<UUID, ConnectionSummary>,
@@ -538,7 +575,7 @@ class RolloutActorFinder(
     configTypes: Set<JobConfig.ConfigType>,
     connectionIds: Set<String>,
     createdAt: OffsetDateTime?,
-    processJobs: (Map<UUID, Job>) -> Unit,
+    processJobs: (Map<UUID, LatestJobHealthSummary>) -> Unit,
   ) {
     connectionIds.chunked(SCOPE_FETCH_LIMIT).forEachIndexed { batchIndex, batch ->
       logger.info {
@@ -574,7 +611,7 @@ class RolloutActorFinder(
 
   internal fun isJobCompatibleWithVersion(
     actorType: ActorType,
-    job: Job,
+    job: LatestJobHealthSummary,
     versionId: UUID?,
   ): Boolean =
     versionId?.let {

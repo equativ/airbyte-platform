@@ -7,8 +7,10 @@ export const intentToRbacQuery = {
   UpdateOrganization: { resourceType: "ORGANIZATION", role: "ADMIN" },
   ViewOrganizationSettings: { resourceType: "ORGANIZATION", role: "READER" },
   ViewLicenseDetails: { resourceType: "WORKSPACE", role: "READER" },
-  CreateConfigTemplate: { resourceType: "ORGANIZATION", role: "ADMIN" },
-  DownloadDiagnostics: { resourceType: "ORGANIZATION", role: "READER" },
+  DownloadDiagnostics: { resourceType: "INSTANCE", role: "ADMIN" },
   ViewOrganizationWorkspaces: { resourceType: "ORGANIZATION", role: "READER" },
   CreateOrganizationWorkspaces: { resourceType: "ORGANIZATION", role: "EDITOR" },
+
+  // workspace
+  EditConnectionSemanticSearch: { resourceType: "WORKSPACE", role: "EDITOR" }, // matches the WORKSPACE_EDITOR check on the connection enablement endpoints
 } as const;

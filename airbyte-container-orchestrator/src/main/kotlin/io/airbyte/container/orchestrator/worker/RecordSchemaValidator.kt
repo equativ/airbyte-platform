@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
@@ -10,7 +10,6 @@ import io.airbyte.protocol.models.v0.AirbyteRecordMessage
 import io.airbyte.protocol.models.v0.AirbyteStreamNameNamespacePair
 import io.airbyte.validation.json.JsonSchemaValidator
 import java.io.Closeable
-import java.io.IOException
 import java.util.concurrent.ConcurrentMap
 import java.util.concurrent.ExecutorService
 
@@ -93,7 +92,6 @@ class RecordSchemaValidator(
   /**
    * Shuts down the ExecutorService used by this validator.
    */
-  @Throws(IOException::class)
   override fun close() {
     schemaValidationExecutorService.shutdownNow()
   }

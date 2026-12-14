@@ -1,14 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling.activities
 
-import datadog.trace.api.Trace
 import io.airbyte.api.client.AirbyteApiClient
 import io.airbyte.api.client.model.generated.ConnectionIdRequestBody
 import io.airbyte.commons.temporal.exception.RetryableException
-import io.airbyte.metrics.lib.ApmTraceConstants.ACTIVITY_TRACE_OPERATION_NAME
 import io.airbyte.metrics.lib.ApmTraceConstants.Tags.CONNECTION_ID_KEY
 import io.airbyte.metrics.lib.ApmTraceConstants.Tags.WORKSPACE_ID_KEY
 import io.airbyte.metrics.lib.ApmTraceUtils
@@ -18,10 +16,10 @@ import io.airbyte.workers.temporal.scheduling.activities.RetryStatePersistenceAc
 import io.airbyte.workers.temporal.scheduling.activities.RetryStatePersistenceActivity.PersistInput
 import io.airbyte.workers.temporal.scheduling.activities.RetryStatePersistenceActivity.PersistOutput
 import io.micronaut.http.HttpStatus
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Singleton
 import org.openapitools.client.infrastructure.ClientException
 import java.io.IOException
-import java.util.Map
 import java.util.UUID
 
 /**
@@ -33,11 +31,11 @@ class RetryStatePersistenceActivityImpl(
   private val airbyteApiClient: AirbyteApiClient,
   private val client: RetryStateClient,
 ) : RetryStatePersistenceActivity {
-  @Trace(operationName = ACTIVITY_TRACE_OPERATION_NAME)
+  @WithSpan
   override fun hydrateRetryState(input: HydrateInput): HydrateOutput {
-    ApmTraceUtils.addTagsToTrace(Map.of<String?, UUID?>(CONNECTION_ID_KEY, input.connectionId))
+    ApmTraceUtils.addTagsToTrace(mapOf(CONNECTION_ID_KEY to input.connectionId))
     val workspaceId = getWorkspaceId(input.connectionId!!)
-    ApmTraceUtils.addTagsToTrace(Map.of<String?, UUID?>(WORKSPACE_ID_KEY, workspaceId))
+    ApmTraceUtils.addTagsToTrace(mapOf(WORKSPACE_ID_KEY to workspaceId))
 
     val manager = client.hydrateRetryState(input.jobId, workspaceId)
 
@@ -46,8 +44,8 @@ class RetryStatePersistenceActivityImpl(
 
   override fun persistRetryState(input: PersistInput): PersistOutput {
     try {
-      val success = client.persistRetryState(input.jobId!!, input.connectionId!!, input.manager!!)
-      return PersistOutput(success)
+      client.persistRetryState(input.jobId!!, input.connectionId!!, input.manager!!)
+      return PersistOutput(true)
     } catch (e: ClientException) {
       if (e.statusCode == HttpStatus.NOT_FOUND.code) {
         throw e

@@ -1,17 +1,23 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services
 
 import io.airbyte.config.Application
 import io.airbyte.config.AuthenticatedUser
+import java.util.UUID
 
 /**
  * An Application provides API access on behalf of a User.
  *
  */
 interface ApplicationService {
+  /**
+   * Whether application deletions participate in the caller's config-database transaction.
+   */
+  fun deletesApplicationsTransactionally(): Boolean = false
+
   /**
    * Creates an Application associated with the [user].
    * @param user the [user] associated with this Application.
@@ -29,6 +35,12 @@ interface ApplicationService {
    * @return a list of Applications.
    */
   fun listApplicationsByUser(user: AuthenticatedUser): List<Application>
+
+  /** Check saved ownership of a Config API application ID without reading credentials or mutating the application. */
+  fun requireApplicationOwner(
+    authUserId: String,
+    applicationId: UUID,
+  )
 
   /**
    * Deletes an Application. The [user] must own the Application for it to be deleted.

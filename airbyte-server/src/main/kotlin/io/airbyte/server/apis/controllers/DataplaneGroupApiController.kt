@@ -1,28 +1,34 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.controllers
 
-import io.airbyte.api.generated.DataplaneGroupApi
-import io.airbyte.api.model.generated.DataplaneGroupCreateRequestBody
-import io.airbyte.api.model.generated.DataplaneGroupDeleteRequestBody
-import io.airbyte.api.model.generated.DataplaneGroupListRequestBody
-import io.airbyte.api.model.generated.DataplaneGroupListResponse
-import io.airbyte.api.model.generated.DataplaneGroupRead
-import io.airbyte.api.model.generated.DataplaneGroupUpdateRequestBody
-import io.airbyte.api.model.generated.DataplaneRead
 import io.airbyte.api.problems.throwable.generated.DataplaneGroupNameAlreadyExistsProblem
+import io.airbyte.api.server.generated.apis.DataplaneGroupApi
+import io.airbyte.api.server.generated.models.DataplaneGroupCreateRequestBody
+import io.airbyte.api.server.generated.models.DataplaneGroupDeleteRequestBody
+import io.airbyte.api.server.generated.models.DataplaneGroupListRequestBody
+import io.airbyte.api.server.generated.models.DataplaneGroupListResponse
+import io.airbyte.api.server.generated.models.DataplaneGroupRead
+import io.airbyte.api.server.generated.models.DataplaneGroupUpdateRequestBody
+import io.airbyte.api.server.generated.models.DataplaneRead
 import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
-import io.airbyte.commons.auth.roles.AuthRoleConstants
+import io.airbyte.commons.PRIVATELINK_DATAPLANE_GROUP_ORGANIZATION_ID
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
+import io.airbyte.commons.entitlements.EntitlementService
+import io.airbyte.commons.entitlements.models.PrivateLinkEntitlement
+import io.airbyte.commons.entitlements.models.SelfManagedRegionsEntitlement
 import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
 import io.airbyte.config.DataplaneGroup
 import io.airbyte.data.services.DataplaneGroupService
+import io.airbyte.domain.models.DataplaneGroupId
+import io.airbyte.domain.models.OrganizationId
 import io.airbyte.server.services.DataplaneService
 import io.micronaut.context.annotation.Context
 import io.micronaut.http.annotation.Body
 import io.micronaut.http.annotation.Controller
-import io.micronaut.http.annotation.Post
 import io.micronaut.scheduling.annotation.ExecuteOn
 import io.micronaut.security.annotation.Secured
 import io.micronaut.security.rules.SecurityRule
@@ -31,19 +37,23 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
-@Controller("/api/v1/dataplane_group")
+@Controller
 @Context
 @Secured(SecurityRule.IS_AUTHENTICATED)
 class DataplaneGroupApiController(
   protected val dataplaneGroupService: DataplaneGroupService,
   protected val dataplaneService: DataplaneService,
+  private val entitlementService: EntitlementService,
 ) : DataplaneGroupApi {
-  @Post("/create")
-  @Secured(AuthRoleConstants.ADMIN)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = io.airbyte.server.auth.DataplaneGroupManageRule::class,
+  )
   override fun createDataplaneGroup(
     @Body dataplaneGroupCreateRequestBody: DataplaneGroupCreateRequestBody,
-  ): DataplaneGroupRead? {
+  ): DataplaneGroupRead {
+    entitlementService.ensureEntitled(OrganizationId(dataplaneGroupCreateRequestBody.organizationId), SelfManagedRegionsEntitlement)
     val createdDataplaneGroup =
       DataplaneGroup().apply {
         organizationId = dataplaneGroupCreateRequestBody.organizationId
@@ -53,12 +63,15 @@ class DataplaneGroupApiController(
     return toDataplaneGroupRead(writeDataplaneGroup(createdDataplaneGroup))
   }
 
-  @Post("/update")
-  @Secured(AuthRoleConstants.ADMIN)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = io.airbyte.server.auth.DataplaneGroupManageRule::class,
+  )
   override fun updateDataplaneGroup(
     @Body dataplaneGroupUpdateRequestBody: DataplaneGroupUpdateRequestBody,
   ): DataplaneGroupRead {
+    ensureManageDataplanesAndDataplaneGroupsEntitlement(DataplaneGroupId(dataplaneGroupUpdateRequestBody.dataplaneGroupId))
     val updatedDataplaneGroup = dataplaneGroupService.getDataplaneGroup(dataplaneGroupUpdateRequestBody.dataplaneGroupId)
 
     val dataplaneGroup =
@@ -70,12 +83,15 @@ class DataplaneGroupApiController(
     return toDataplaneGroupRead(writeDataplaneGroup(dataplaneGroup))
   }
 
-  @Post("/delete")
-  @Secured(AuthRoleConstants.ADMIN)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = io.airbyte.server.auth.DataplaneGroupManageRule::class,
+  )
   override fun deleteDataplaneGroup(
     @Body dataplaneGroupDeleteRequestBody: DataplaneGroupDeleteRequestBody,
-  ): DataplaneGroupRead? {
+  ): DataplaneGroupRead {
+    ensureManageDataplanesAndDataplaneGroupsEntitlement(DataplaneGroupId(dataplaneGroupDeleteRequestBody.dataplaneGroupId))
     val deletedDataplaneGroup = dataplaneGroupService.getDataplaneGroup(dataplaneGroupDeleteRequestBody.dataplaneGroupId)
     val tombstonedGroup =
       deletedDataplaneGroup.apply {
@@ -87,47 +103,81 @@ class DataplaneGroupApiController(
     return toDataplaneGroupRead(writeDataplaneGroup(tombstonedGroup))
   }
 
-  @Post("/list")
-  @Secured(AuthRoleConstants.AUTHENTICATED_USER)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = io.airbyte.server.auth.DataplaneGroupListRule::class,
+  )
   override fun listDataplaneGroups(
     @Body dataplaneGroupListRequestBody: DataplaneGroupListRequestBody,
-  ): DataplaneGroupListResponse? {
+  ): DataplaneGroupListResponse {
+    val organizationId = dataplaneGroupListRequestBody.organizationId
+
+    // Build list of organization IDs to query based on entitlements
+    val organizationIds = mutableListOf(DEFAULT_ORGANIZATION_ID)
+
+    // Check if organization has PrivateLink entitlement
+    val hasPrivateLink =
+      entitlementService
+        .checkEntitlement(
+          organizationId = OrganizationId(organizationId),
+          entitlement = PrivateLinkEntitlement,
+        ).isEntitled
+
+    if (hasPrivateLink) {
+      organizationIds.add(PRIVATELINK_DATAPLANE_GROUP_ORGANIZATION_ID)
+    }
+
+    // Check if organization has SelfManagedRegions entitlement
+    val hasSelfManagedRegions =
+      entitlementService
+        .checkEntitlement(
+          organizationId = OrganizationId(organizationId),
+          entitlement = SelfManagedRegionsEntitlement,
+        ).isEntitled
+
+    if (hasSelfManagedRegions) {
+      organizationIds.add(organizationId)
+    }
+
     val dataplaneGroups =
       dataplaneGroupService.listDataplaneGroups(
-        listOf(DEFAULT_ORGANIZATION_ID, dataplaneGroupListRequestBody.organizationId),
+        organizationIds,
         false,
       )
-    return DataplaneGroupListResponse()
-      .dataplaneGroups(
+
+    return DataplaneGroupListResponse(
+      dataplaneGroups =
         dataplaneGroups.map { dataplaneGroup ->
           this.toDataplaneGroupRead(dataplaneGroup)
         },
-      )
+    )
   }
 
-  private fun toDataplaneGroupRead(dataplaneGroup: DataplaneGroup): DataplaneGroupRead {
-    val dataplaneGroupRead = DataplaneGroupRead()
-    dataplaneGroupRead
-      .dataplaneGroupId(dataplaneGroup.id)
-      .name(dataplaneGroup.name)
-      .organizationId(dataplaneGroup.organizationId)
-      .enabled(dataplaneGroup.enabled)
-      .createdAt(OffsetDateTime.ofInstant(Instant.ofEpochMilli(dataplaneGroup.createdAt), ZoneOffset.UTC))
-      .updatedAt(OffsetDateTime.ofInstant(Instant.ofEpochMilli(dataplaneGroup.updatedAt), ZoneOffset.UTC))
-      .dataplanes(
+  private fun toDataplaneGroupRead(dataplaneGroup: DataplaneGroup): DataplaneGroupRead =
+    DataplaneGroupRead(
+      dataplaneGroupId = dataplaneGroup.id,
+      name = dataplaneGroup.name,
+      organizationId = dataplaneGroup.organizationId,
+      enabled = dataplaneGroup.enabled,
+      createdAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(dataplaneGroup.createdAt), ZoneOffset.UTC),
+      updatedAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(dataplaneGroup.updatedAt), ZoneOffset.UTC),
+      dataplanes =
         dataplaneService.listDataplanes(dataplaneGroup.id).map {
-          DataplaneRead().apply {
-            dataplaneId = it.id
-            dataplaneGroupId = it.dataplaneGroupId
-            name = it.name
-            enabled = it.enabled
-            createdAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(it.createdAt), ZoneOffset.UTC)
-            updatedAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(it.updatedAt), ZoneOffset.UTC)
-          }
+          DataplaneRead(
+            dataplaneId = it.id,
+            dataplaneGroupId = it.dataplaneGroupId,
+            name = it.name,
+            enabled = it.enabled,
+            createdAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(it.createdAt), ZoneOffset.UTC),
+            updatedAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(it.updatedAt), ZoneOffset.UTC),
+          )
         },
-      )
-    return dataplaneGroupRead
+    )
+
+  private fun ensureManageDataplanesAndDataplaneGroupsEntitlement(dataplaneGroupId: DataplaneGroupId) {
+    val orgId = OrganizationId(dataplaneGroupService.getOrganizationIdFromDataplaneGroup(dataplaneGroupId.value))
+    entitlementService.ensureEntitled(orgId, SelfManagedRegionsEntitlement)
   }
 
   fun writeDataplaneGroup(dataplaneGroup: DataplaneGroup): DataplaneGroup {

@@ -127,9 +127,6 @@ exports[`ConnectionReplicationPage should render 1`] = `
                               />
                             </span>
                           </button>
-                          <div
-                            style="position: absolute; z-index: 9999; top: 0px; left: 0px; transform: translate(5px,5px);"
-                          />
                         </div>
                         <div
                           class="<removed-for-snapshot-test>"
@@ -333,11 +330,67 @@ exports[`ConnectionReplicationPage should render 1`] = `
                               <th
                                 class="<removed-for-snapshot-test>"
                                 colspan="1"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Primary key
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </th>
                               <th
                                 class="<removed-for-snapshot-test>"
                                 colspan="1"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Cursor
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </th>
                               <th
                                 class="<removed-for-snapshot-test>"
                                 colspan="1"
@@ -451,10 +504,66 @@ exports[`ConnectionReplicationPage should render 1`] = `
                               </td>
                               <td
                                 class="<removed-for-snapshot-test>"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Primary key
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </td>
                               <td
                                 class="<removed-for-snapshot-test>"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Cursor
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </td>
                               <td
                                 class="<removed-for-snapshot-test>"
                               >
@@ -543,7 +652,7 @@ exports[`ConnectionReplicationPage should render 1`] = `
                                   class="<removed-for-snapshot-test>"
                                   data-headlessui-state=""
                                   data-testid="sync-mode-select-listbox-button"
-                                  id="headlessui-listbox-button-:rn:"
+                                  id="headlessui-listbox-button-:r1c:"
                                   type="button"
                                 >
                                   <span
@@ -570,9 +679,6 @@ exports[`ConnectionReplicationPage should render 1`] = `
                                     </span>
                                   </span>
                                 </button>
-                                <div
-                                  style="position: absolute; z-index: 9999; top: 0px; left: 0px; transform: translate(5px,5px);"
-                                />
                               </td>
                               <td
                                 class="<removed-for-snapshot-test>"
@@ -678,7 +784,7 @@ exports[`ConnectionReplicationPage should render 1`] = `
                                   class="<removed-for-snapshot-test>"
                                   data-headlessui-state=""
                                   data-testid="sync-mode-select-listbox-button"
-                                  id="headlessui-listbox-button-:rq:"
+                                  id="headlessui-listbox-button-:r1i:"
                                   type="button"
                                 >
                                   <span
@@ -705,9 +811,6 @@ exports[`ConnectionReplicationPage should render 1`] = `
                                     </span>
                                   </span>
                                 </button>
-                                <div
-                                  style="position: absolute; z-index: 9999; top: 0px; left: 0px; transform: translate(5px,5px);"
-                                />
                               </td>
                               <td
                                 class="<removed-for-snapshot-test>"
@@ -938,7 +1041,7 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                             class="<removed-for-snapshot-test>"
                             data-headlessui-state=""
                             data-testid="sync-catalog-filter-depth-listbox-button"
-                            id="headlessui-listbox-button-:rt:"
+                            id="headlessui-listbox-button-:r1o:"
                             type="button"
                           >
                             <span
@@ -965,9 +1068,6 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                               />
                             </span>
                           </button>
-                          <div
-                            style="position: absolute; z-index: 9999; top: 0px; left: 0px; transform: translate(5px,5px);"
-                          />
                         </div>
                         <div
                           class="<removed-for-snapshot-test>"
@@ -1171,11 +1271,67 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                               <th
                                 class="<removed-for-snapshot-test>"
                                 colspan="1"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Primary key
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </th>
                               <th
                                 class="<removed-for-snapshot-test>"
                                 colspan="1"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Cursor
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </th>
                               <th
                                 class="<removed-for-snapshot-test>"
                                 colspan="1"
@@ -1289,10 +1445,66 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                               </td>
                               <td
                                 class="<removed-for-snapshot-test>"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Primary key
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </td>
                               <td
                                 class="<removed-for-snapshot-test>"
-                              />
+                              >
+                                <div
+                                  class="<removed-for-snapshot-test>"
+                                >
+                                  <p
+                                    class="<removed-for-snapshot-test>"
+                                    data-type="text"
+                                  >
+                                    Cursor
+                                  </p>
+                                  <span
+                                    class="<removed-for-snapshot-test>"
+                                  >
+                                    <span
+                                      class="<removed-for-snapshot-test>"
+                                    >
+                                      <span
+                                        class="<removed-for-snapshot-test>"
+                                      >
+                                        <div
+                                          class="<removed-for-snapshot-test>"
+                                          data-icon="info-outline"
+                                          data-testid="mocksvg"
+                                        />
+                                      </span>
+                                    </span>
+                                  </span>
+                                </div>
+                              </td>
                               <td
                                 class="<removed-for-snapshot-test>"
                               >
@@ -1381,7 +1593,7 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                                   class="<removed-for-snapshot-test>"
                                   data-headlessui-state=""
                                   data-testid="sync-mode-select-listbox-button"
-                                  id="headlessui-listbox-button-:r1i:"
+                                  id="headlessui-listbox-button-:r32:"
                                   type="button"
                                 >
                                   <span
@@ -1408,9 +1620,6 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                                     </span>
                                   </span>
                                 </button>
-                                <div
-                                  style="position: absolute; z-index: 9999; top: 0px; left: 0px; transform: translate(5px,5px);"
-                                />
                               </td>
                               <td
                                 class="<removed-for-snapshot-test>"
@@ -1516,7 +1725,7 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                                   class="<removed-for-snapshot-test>"
                                   data-headlessui-state=""
                                   data-testid="sync-mode-select-listbox-button"
-                                  id="headlessui-listbox-button-:r1l:"
+                                  id="headlessui-listbox-button-:r38:"
                                   type="button"
                                 >
                                   <span
@@ -1543,9 +1752,6 @@ exports[`ConnectionReplicationPage should show an error if there is a schemaErro
                                     </span>
                                   </span>
                                 </button>
-                                <div
-                                  style="position: absolute; z-index: 9999; top: 0px; left: 0px; transform: translate(5px,5px);"
-                                />
                               </td>
                               <td
                                 class="<removed-for-snapshot-test>"

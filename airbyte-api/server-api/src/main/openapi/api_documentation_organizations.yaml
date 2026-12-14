@@ -65,6 +65,46 @@ paths:
         \ OAuth credentials used for source/destination OAuth.\nIn order to determine\
         \ what the credential configuration needs to be, please see the connector\
         \ specification of the relevant source/destination."
+  /organizations/{organizationId}/oauthCredentials/{actorType}/{name}:
+    delete:
+      parameters:
+        - name: "organizationId"
+          schema:
+            format: "UUID"
+            type: "string"
+          in: "path"
+          required: true
+        - name: "actorType"
+          schema:
+            $ref: "#/components/schemas/ActorTypeEnum"
+          in: "path"
+          required: true
+        - name: "name"
+          schema:
+            type: "string"
+          in: "path"
+          required: true
+          description: "The name of the source or destination i.e. google-ads"
+      tags:
+        - "public_organizations"
+        - "public"
+        - "Organizations"
+      responses:
+        "204":
+          description: "OAuth credential override was deleted successfully."
+        "400":
+          description: "A field in the path has not been set appropriately."
+        "403":
+          description: "API key is invalid."
+      operationId: "deleteOrganizationOAuthCredentials"
+      x-speakeasy-alias: "deleteOrganizationOAuthCredentials"
+      x-speakeasy-group: "Organizations"
+      summary: "Delete OAuth override credentials for an organization and source/destination type."
+      description:
+        "Delete a set of OAuth credentials that overrides the Airbyte-provided\
+        \ OAuth credentials used for source/destination OAuth.\n\n> \U0001F6A7 Warning\n\
+        >\n> Deleting an override that is actively used by existing sources or destinations\
+        \ will cause those connectors to fail on their next sync and require re-authentication."
 components:
   responses:
     InitiateOauthResponse:
@@ -213,6 +253,7 @@ components:
         - "field-renaming"
         - "row-filtering"
         - "encryption"
+        - "field-filtering"
       x-speakeasy-component: true
     ConfiguredStreamMapper:
       type: "object"
@@ -233,6 +274,7 @@ components:
       description: "The values required to configure the mapper."
       oneOf:
         - $ref: "#/components/schemas/HashingMapperConfiguration"
+        - $ref: "#/components/schemas/FieldFilteringMapperConfiguration"
         - $ref: "#/components/schemas/FieldRenamingMapperConfiguration"
         - $ref: "#/components/schemas/RowFilteringMapperConfiguration"
         - $ref: "#/components/schemas/EncryptionMapperConfiguration"
@@ -264,6 +306,17 @@ components:
       required:
         - "fieldNameSuffix"
         - "method"
+        - "targetField"
+      x-speakeasy-component: true
+    FieldFilteringMapperConfiguration:
+      title: "Field Filtering"
+      type: "object"
+      properties:
+        targetField:
+          type: "string"
+          title: "The Field to Filter"
+          description: "The name of the field to filter."
+      required:
         - "targetField"
       x-speakeasy-component: true
     FieldRenamingMapperConfiguration:
@@ -419,6 +472,7 @@ components:
     SelectedFields:
       description: "Paths to the fields that will be included in the configured catalog."
       type: "array"
+      format: "set"
       items:
         $ref: "#/components/schemas/SelectedFieldInfo"
       x-speakeasy-component: true
@@ -775,6 +829,7 @@ components:
     JobStatusEnum:
       enum:
         - "pending"
+        - "queued"
         - "running"
         - "incomplete"
         - "failed"
@@ -954,6 +1009,8 @@ components:
           type: "array"
           items:
             $ref: "#/components/schemas/Tag"
+        statusReason:
+          type: "string"
       x-speakeasy-entity: "Connection"
       x-speakeasy-param-suppress-computed-diff: true
       x-speakeasy-component: true
@@ -969,6 +1026,11 @@ components:
           $ref: "#/components/schemas/ScheduleTypeEnum"
         cronExpression:
           type: "string"
+        cronTimeZone:
+          type: "string"
+          description:
+            "Supported timezone ID or fixed offset for the cron schedule;\
+            \ defaults to UTC and cannot start with Etc."
       x-speakeasy-component: true
     ScheduleTypeEnum:
       type: "string"
@@ -1004,6 +1066,7 @@ components:
         - "active"
         - "inactive"
         - "deprecated"
+        - "locked"
       x-speakeasy-component: true
     NamespaceDefinitionEnum:
       type: "string"
@@ -2115,6 +2178,23 @@ components:
         token:
           type: "string"
       x-speakeasy-component: true
+    EmbeddedScopedTokenRequest:
+      type: "object"
+      required:
+        - "workspaceId"
+      properties:
+        workspaceId:
+          type: "string"
+          format: "uuid"
+      x-speakeasy-component: true
+    EmbeddedScopedTokenResponse:
+      type: "object"
+      required:
+        - "token"
+      properties:
+        token:
+          type: "string"
+      x-speakeasy-component: true
     ConnectionTemplateCreateRequestBody:
       type: "object"
       required:
@@ -2189,6 +2269,12 @@ components:
         permission:
           $ref: "#/components/schemas/PermissionType"
       x-speakeasy-component: true
+    SSOConfigStatus:
+      type: "string"
+      enum:
+        - "draft"
+        - "active"
+      x-speakeasy-component: true
     shopify:
       properties:
         credentials:
@@ -2235,7 +2321,7 @@ components:
               description: "The Client Secret of your Drift developer application."
               title: "Client Secret"
               type: "string"
-      title: null
+      title: "Drift Spec"
     snapchat-marketing:
       properties:
         client_id:
@@ -2250,7 +2336,7 @@ components:
           order: 1
           title: "Client Secret"
           type: "string"
-      title: null
+      title: "Snapchat Marketing Spec"
     gitlab:
       properties:
         credentials:
@@ -2328,7 +2414,7 @@ components:
               description: "Client Secret"
               title: "Client Secret"
               type: "string"
-      title: null
+      title: "Zendesk Talk Spec"
     linkedin-ads:
       properties:
         credentials:
@@ -2416,7 +2502,7 @@ components:
               airbyte_secret: true
               description: "The Client Secret the Typeform developer application."
               type: "string"
-      title: null
+      title: "Typeform Spec"
     facebook-pages:
       title: "Facebook Pages Spec"
     surveymonkey:
@@ -2435,7 +2521,7 @@ components:
               order: 2
               title: "Client Secret"
               type: "string"
-      title: null
+      title: "SurveyMonkey Spec"
     amazon-ads:
       properties:
         client_id:
@@ -2534,8 +2620,29 @@ components:
               title: "Client Secret"
               type: "string"
       title: "Config"
+    ticktick:
+      properties:
+        authorization:
+          properties:
+            client_id:
+              airbyte_secret: true
+              description:
+                "The client ID of your Ticktick application. Read more\
+                \ <a href=\"https://developer.ticktick.com/api#/openapi?id=getting-started\"\
+                >here</a>."
+              title: "Client ID"
+              type: "string"
+            client_secret:
+              airbyte_secret: true
+              description:
+                "The client secret of of your Ticktick application. application.\
+                \ Read more <a href=\"https://developer.ticktick.com/api#/openapi?id=getting-started\"\
+                >here</a>."
+              title: "Client Secret"
+              type: "string"
+      title: "TickTick Spec"
     trello:
-      title: null
+      title: "Trello Spec"
     sharepoint-enterprise:
       properties:
         credentials:
@@ -2786,7 +2893,7 @@ components:
               type: "string"
       title: "Google Analytics (Data API) Spec"
     intercom:
-      title: null
+      title: "Intercom Spec"
     facebook-marketing:
       properties:
         credentials:
@@ -2866,7 +2973,7 @@ components:
               description: "The client secret of the Airtable developer application."
               title: "Client Secret"
               type: "string"
-      title: null
+      title: "Airtable Spec"
 
     OAuthCredentialsConfiguration:
       description: The values required to configure the source.
@@ -2946,6 +3053,8 @@ components:
           $ref: "#/components/schemas/snapchat-marketing"
         - title: surveymonkey
           $ref: "#/components/schemas/surveymonkey"
+        - title: ticktick
+          $ref: "#/components/schemas/ticktick"
         - title: tiktok-marketing
           $ref: "#/components/schemas/tiktok-marketing"
         - title: trello
@@ -3047,6 +3156,7 @@ components:
         - smartsheets
         - snapchat-marketing
         - surveymonkey
+        - ticktick
         - tiktok-marketing
         - trello
         - typeform

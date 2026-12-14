@@ -1,12 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.support
 
 /**
- * Enumeration of the ID values that are used to perform authentication. These values are used to
- * fetch roles associated with an authenticated user.
+ * Identifier fields used to resolve a request's workspace and organization.
+ *
+ * The header names are property keys for callers that already have parsed request values. They must
+ * never be read from client-supplied HTTP headers.
  */
 enum class AuthenticationId(
   @JvmField val fieldName: String,
@@ -18,7 +20,7 @@ enum class AuthenticationId(
 
   DESTINATION_ID_(AuthenticationFields.DESTINATION_ID_FIELD_NAME, AuthenticationHttpHeaders.DESTINATION_ID_HEADER),
   JOB_ID(AuthenticationFields.JOB_ID_FIELD_NAME, AuthenticationHttpHeaders.JOB_ID_HEADER),
-  JOB_ID_ALT(AuthenticationFields.JOB_ID_ALT_FIELD_NAME, AuthenticationHttpHeaders.JOB_ID_HEADER),
+  JOB_ID_ALT(AuthenticationFields.JOB_ID_ALT_FIELD_NAME, AuthenticationHttpHeaders.JOB_ID_ALT_HEADER),
   OPERATION_ID(AuthenticationFields.OPERATION_ID_FIELD_NAME, AuthenticationHttpHeaders.OPERATION_ID_HEADER),
   SOURCE_ID(AuthenticationFields.SOURCE_ID_FIELD_NAME, AuthenticationHttpHeaders.SOURCE_ID_HEADER),
   SOURCE_DEFINITION_ID(AuthenticationFields.SOURCE_DEFINITION_ID_FIELD_NAME, AuthenticationHttpHeaders.SOURCE_DEFINITION_ID_HEADER),
@@ -31,4 +33,16 @@ enum class AuthenticationId(
   PERMISSION_ID(AuthenticationFields.PERMISSION_ID_FIELD_NAME, AuthenticationHttpHeaders.PERMISSION_ID_HEADER),
   SCOPE_TYPE(AuthenticationFields.SCOPE_TYPE_FIELD_NAME, AuthenticationHttpHeaders.SCOPE_TYPE_HEADER),
   SCOPE_ID(AuthenticationFields.SCOPE_ID_FIELD_NAME, AuthenticationHttpHeaders.SCOPE_ID_HEADER),
+
+  /**
+   * The dataplane and dataplane group APIs use snake case for their request body field names,
+   * which is inconsistent with the rest of the API. Unfortunately, this is already part of the
+   * public API interface, so for now we have to support it in order to avoid breaking changes.
+   */
+  DATAPLANE_GROUP_ID_SNAKE_CASE(AuthenticationFields.DATAPLANE_GROUP_ID_SNAKE_CASE_FIELD_NAME, AuthenticationHttpHeaders.DATAPLANE_GROUP_ID_HEADER),
+  DATAPLANE_ID_SNAKE_CASE(AuthenticationFields.DATAPLANE_ID_SNAKE_CASE_FIELD_NAME, AuthenticationHttpHeaders.DATAPLANE_ID_HEADER),
+  ORGANIZATION_ID_SNAKE_CASE(
+    AuthenticationFields.ORGANIZATION_ID_SNAKE_CASE_FIELD_NAME,
+    AuthenticationHttpHeaders.ORGANIZATION_ID_SNAKE_CASE_HEADER,
+  ),
 }

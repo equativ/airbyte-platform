@@ -1,14 +1,14 @@
 import { useMutation, useQueryClient, useQuery, UseInfiniteQueryResult, useInfiniteQuery } from "@tanstack/react-query";
 
 import { useCurrentOrganizationId } from "area/organization/utils";
-import { useCurrentWorkspaceId } from "area/workspace/utils";
 import { useCurrentUser } from "core/services/auth";
+import { Intent, useGeneratedIntent } from "core/utils/rbac";
 
-import { useGetWorkspace } from "./workspaces";
+import { getWorkspaceQueryKey } from "./workspaces";
 import { ApiCallOptions } from "../apiCall";
+import { HttpError } from "../errors";
 import {
   getOrganization,
-  getOrganizationInfo,
   getOrgInfo,
   listUsersInOrganization,
   updateOrganization,
@@ -17,13 +17,13 @@ import {
   listWorkspacesInOrganization,
   listOrganizationsByUser,
   listOrganizationSummaries,
+  getOrganizationDataWorkerUsage,
+  updateOrganizationOnboardingStatus,
 } from "../generated/AirbyteClient";
-import { OrganizationUpdateRequestBody } from "../generated/AirbyteClient.schemas";
 import {
-  listInternalAccountOrganizations,
-  getEmbeddedOrganizationsCurrentScoped,
-  createInternalAccountOrganizationsIdOnboardingProgress,
-} from "../generated/SonarClient";
+  OrganizationOnboardingStatusUpdateRequestBody,
+  OrganizationUpdateRequestBody,
+} from "../generated/AirbyteClient.schemas";
 import { SCOPE_ORGANIZATION, SCOPE_USER } from "../scopes";
 import {
   ConsumptionTimeWindow,
@@ -36,8 +36,9 @@ import {
   ListOrganizationSummariesResponse,
   WorkspaceReadList,
   ListWorkspacesInOrganizationRequestBody,
+  WorkspaceRead,
+  OrganizationDataWorkerUsageRequestBody,
 } from "../types/AirbyteClient";
-import { OnboardingStatusEnum, Organization } from "../types/SonarClient";
 import { useRequestOptions } from "../useRequestOptions";
 import { useSuspenseQuery } from "../useSuspenseQuery";
 export const organizationKeys = {
@@ -52,8 +53,13 @@ export const organizationKeys = {
   trialStatus: (organizationId: string) => [SCOPE_ORGANIZATION, "trial", organizationId] as const,
   usage: (organizationId: string, timeWindow: string) =>
     [SCOPE_ORGANIZATION, "usage", organizationId, timeWindow] as const,
+  workerUsage: (organizationId: string, startDate: string, endDate: string) =>
+    [SCOPE_ORGANIZATION, "workerUsage", organizationId, startDate, endDate] as const,
+  billingDetails: (organizationId: string) => [SCOPE_ORGANIZATION, "billingDetails", organizationId] as const,
+  workspacesList: (organizationId: string) => [SCOPE_ORGANIZATION, "workspaces", "list", organizationId] as const,
   workspaces: (organizationId: string, pageSize: number, nameContains?: string) =>
-    [SCOPE_ORGANIZATION, "workspaces", "list", organizationId, pageSize, nameContains] as const,
+    [...organizationKeys.workspacesList(organizationId), pageSize, nameContains] as const,
+  firstWorkspace: (organizationId: string) => [SCOPE_ORGANIZATION, organizationId, "workspaces", "first"] as const,
   listByUser: (requestBody: ListOrganizationsByUserRequestBody) =>
     [...organizationKeys.all, "byUser", requestBody] as const,
   summaries: (requestBody: ListOrganizationSummariesRequestBody) =>
@@ -61,23 +67,28 @@ export const organizationKeys = {
   scopedTokenOrganization: () => [...organizationKeys.all, "scopedTokenOrganization"] as const,
 };
 
-/**
- * Returns the organization of the workspace the user is currently in. Throws an error if the
- * user isn't inside a workspace.
- */
-export const useCurrentOrganizationInfo = () => {
+export const useCurrentOrganizationInfo = (): OrganizationInfoRead | undefined => {
   const requestOptions = useRequestOptions();
-  const workspaceId = useCurrentWorkspaceId();
+  const organizationId = useCurrentOrganizationId();
 
-  if (!workspaceId) {
-    throw new Error(`Called useCurrentOrganizationInfo outside of a workspace`);
-  }
+  return useSuspenseQuery(organizationKeys.info(organizationId), () => getOrgInfo({ organizationId }, requestOptions), {
+    enabled: Boolean(organizationId),
+  });
+};
 
-  const workspace = useGetWorkspace(workspaceId);
+/** Reads the organization info from the server, for a decision that must not use a cached onboarding status. */
+export const useFetchOrganizationInfo = () => {
+  const requestOptions = useRequestOptions();
+  const queryClient = useQueryClient();
 
-  return useSuspenseQuery(organizationKeys.info(workspace.organizationId), () =>
-    getOrganizationInfo({ workspaceId: workspace.workspaceId }, requestOptions)
-  );
+  return (organizationId: string) =>
+    queryClient.fetchQuery(
+      organizationKeys.info(organizationId),
+      () => getOrgInfo({ organizationId }, requestOptions),
+      {
+        staleTime: 0,
+      }
+    );
 };
 
 export const useOrganization = (organizationId: string) => {
@@ -89,11 +100,23 @@ export const useOrganization = (organizationId: string) => {
 
 export const useOrgInfo = (organizationId: string, enabled?: boolean): OrganizationInfoRead | undefined => {
   const requestOptions = useRequestOptions();
+  const queryClient = useQueryClient();
+  const canViewOrganizationSettings = useGeneratedIntent(Intent.ViewOrganizationSettings);
   return useSuspenseQuery(
     organizationKeys.orgInfo(organizationId),
-    () => getOrgInfo({ organizationId }, requestOptions),
+    () => {
+      // If the user can access the organization, we can also pre-fetch the full organization. This will avoid a
+      // suspense loading boundary in case the user navigates to the organization settings page. It will load in the
+      // background here so we can show the settings immediately when the user clicks on that navigation item.
+      if (canViewOrganizationSettings) {
+        queryClient.prefetchQuery(organizationKeys.detail(organizationId), () =>
+          getOrganization({ organizationId }, requestOptions)
+        );
+      }
+      return getOrgInfo({ organizationId }, requestOptions);
+    },
     {
-      enabled,
+      enabled: Boolean(organizationId) && enabled,
     }
   );
 };
@@ -106,7 +129,36 @@ export const useUpdateOrganization = () => {
     (organization: OrganizationUpdateRequestBody) => updateOrganization(organization, requestOptions),
     {
       onSuccess: (data) => {
+        queryClient.invalidateQueries(organizationKeys.info(data.organizationId));
         queryClient.setQueryData(organizationKeys.detail(data.organizationId), data);
+      },
+    }
+  );
+};
+
+/**
+ * The organization info response (`getOrgInfo`) is cached under two query keys: `info` (`useCurrentOrganizationInfo`)
+ * and `orgInfo` (`useOrgInfo`). After a status update, both cached copies get the new `onboardingStatus`, so every
+ * component that reads the status sees the change at once, without a refetch. A `getOrgInfo` request that is still
+ * running is cancelled first. Otherwise its response, which has the old status, could arrive later and overwrite the
+ * new one.
+ */
+export const useUpdateOrganizationOnboarding = () => {
+  const requestOptions = useRequestOptions();
+  const queryClient = useQueryClient();
+
+  return useMutation(
+    (request: OrganizationOnboardingStatusUpdateRequestBody) =>
+      updateOrganizationOnboardingStatus(request, requestOptions),
+    {
+      onSuccess: async ({ status }, { organizationId }) => {
+        await Promise.all([
+          queryClient.cancelQueries(organizationKeys.info(organizationId)),
+          queryClient.cancelQueries(organizationKeys.orgInfo(organizationId)),
+        ]);
+        const withStatus = (info?: OrganizationInfoRead) => info && { ...info, onboardingStatus: status };
+        queryClient.setQueryData(organizationKeys.info(organizationId), withStatus);
+        queryClient.setQueryData(organizationKeys.orgInfo(organizationId), withStatus);
       },
     }
   );
@@ -138,22 +190,28 @@ export const useListUsersInOrganization = (organizationId?: string): Organizatio
   );
 };
 
-const TRIAL_STATUS_REFETCH_INTERVAL = 60 * 60 * 1000; // 1 hour in milliseconds
-
 export const useOrganizationTrialStatus = (
   organizationId: string,
-  options?: { refetchInterval?: boolean; enabled?: boolean; onSuccess?: (data: OrganizationTrialStatusRead) => void }
+  options?: {
+    enabled?: boolean;
+    refetchInterval?: number;
+  }
 ): OrganizationTrialStatusRead | undefined => {
   const requestOptions = useRequestOptions();
   return useSuspenseQuery(
     organizationKeys.trialStatus(organizationId),
     () => {
-      return getOrganizationTrialStatus({ organizationId }, requestOptions);
+      return getOrganizationTrialStatus({ organizationId }, requestOptions).catch((error) => {
+        // The API will return 404 if there is no organization_payment_config, so we want to handle that gracefully
+        if (error instanceof HttpError && error.status === 404) {
+          return null;
+        }
+        throw error;
+      });
     },
     {
       enabled: options?.enabled,
-      refetchInterval: options?.refetchInterval ? TRIAL_STATUS_REFETCH_INTERVAL : undefined,
-      onSuccess: options?.onSuccess,
+      refetchInterval: options?.refetchInterval,
     }
   );
 };
@@ -164,6 +222,75 @@ export const useOrganizationUsage = ({ timeWindow }: { timeWindow: ConsumptionTi
 
   return useSuspenseQuery(organizationKeys.usage(organizationId, timeWindow), () =>
     getOrganizationUsage({ organizationId, timeWindow }, requestOptions)
+  );
+};
+
+export const useOrganizationWorkerUsage = (
+  params: Pick<OrganizationDataWorkerUsageRequestBody, "startDate" | "endDate">,
+  refetchInterval = 60_000
+) => {
+  const requestOptions = useRequestOptions();
+  const organizationId = useCurrentOrganizationId();
+
+  return useSuspenseQuery(
+    organizationKeys.workerUsage(organizationId, params.startDate, params.endDate),
+    () => getOrganizationDataWorkerUsage({ organizationId, ...params }, requestOptions),
+    // A refetch on mount can land mid-animation and cancel the chart's mount animation,
+    // so range switches must always render straight from cache. The polling interval is
+    // the sole freshness mechanism; it starts after the configured interval, safely past the animation.
+    { staleTime: Infinity, refetchInterval }
+  );
+};
+
+/**
+ * Deliberately a plain `useQuery` rather than `useSuspenseQuery`. Historical comparison data is
+ * fetched only when the caller enables comparison, and the current-period chart must remain
+ * visible while this query loads or fails. Callers render query failures inline. Unlike the
+ * current-period query above, completed historical periods do not poll.
+ */
+export const useOrganizationHistoricalWorkerUsage = (
+  params: Pick<OrganizationDataWorkerUsageRequestBody, "startDate" | "endDate">,
+  options?: { enabled?: boolean }
+) => {
+  const requestOptions = useRequestOptions();
+  const organizationId = useCurrentOrganizationId();
+
+  return useQuery(
+    organizationKeys.workerUsage(organizationId, params.startDate, params.endDate),
+    () => getOrganizationDataWorkerUsage({ organizationId, ...params }, requestOptions),
+    {
+      enabled: options?.enabled ?? true,
+      staleTime: Infinity,
+    }
+  );
+};
+
+// Sometimes we need to get the first workspace in and organization, for example if the URL only contains an
+// organization id, but we still want to populate the workspace selector with a default workspace.
+export const useDefaultWorkspaceInOrganization = (organizationId: string, enabled: boolean = true) => {
+  const queryClient = useQueryClient();
+  const requestOptions = useRequestOptions();
+
+  return useSuspenseQuery<WorkspaceRead | null | undefined>(
+    organizationKeys.firstWorkspace(organizationId),
+    async () => {
+      const { workspaces } = await listWorkspacesInOrganization(
+        { organizationId, pagination: { pageSize: 1, rowOffset: 0 } },
+        requestOptions
+      );
+      const firstWorkspace = workspaces[0];
+      // We can set the query data for this workspace id at this point. This will mean that the cache is already
+      // populated for calls to useGetWorkspace(firstWorkspace.workspaceId). This is particularly useful in the sidebar,
+      // since we want to show the first workspace by default when the user selects an organization. This effectively
+      // pre-fetches the workspace in that case.
+      if (firstWorkspace) {
+        queryClient.setQueryData(getWorkspaceQueryKey(firstWorkspace.workspaceId), firstWorkspace);
+      }
+      // It is possible that there are no workspaces in an organization. react-query will throw if we return
+      // undefined, so we set null to indicate the lack of a default workspace
+      return firstWorkspace ?? null;
+    },
+    { enabled, staleTime: 30_000 }
   );
 };
 
@@ -196,8 +323,6 @@ export const useListWorkspacesInOrganization = ({
     enabled,
     queryKey,
     queryFn: listWorkspacesQueryFn,
-    staleTime: 1000 * 60 * 5,
-    cacheTime: 1000 * 60 * 30,
     getNextPageParam: (lastPage, allPages) => {
       const pageSize = pagination?.pageSize ?? 10;
       const workspaces = lastPage.workspaces ?? [];
@@ -211,11 +336,41 @@ export const useListWorkspacesInOrganization = ({
   });
 };
 
-export const useListOrganizationsByUser = (requestBody: ListOrganizationsByUserRequestBody) => {
+export const useListOrganizationsByUser = (
+  requestBody: ListOrganizationsByUserRequestBody,
+  options?: {
+    enabled?: boolean;
+  }
+) => {
   const requestOptions = useRequestOptions();
-  return useSuspenseQuery(organizationKeys.listByUser(requestBody), () =>
-    listOrganizationsByUser(requestBody, requestOptions)
+  return useSuspenseQuery(
+    organizationKeys.listByUser(requestBody),
+    () => listOrganizationsByUser(requestBody, requestOptions),
+    {
+      staleTime: 30_0000,
+      enabled: options?.enabled,
+    }
   );
+};
+
+export const useListOrganizationsByUserInfinite = (
+  requestBody: Omit<ListOrganizationSummariesRequestBody, "pagination">,
+  pageSize = 10
+) => {
+  const requestOptions = useRequestOptions();
+  return useInfiniteQuery({
+    queryKey: organizationKeys.listByUser({ ...requestBody, pagination: { pageSize } }),
+    queryFn: async ({ pageParam = 0 }) =>
+      listOrganizationsByUser(
+        { ...requestBody, pagination: { pageSize, rowOffset: pageParam * pageSize } },
+        requestOptions
+      ),
+    staleTime: 1000 * 60 * 5,
+    cacheTime: 1000 * 60 * 30,
+    getPreviousPageParam: (firstPage, allPages) =>
+      firstPage.organizations.length > 0 ? allPages.length - 1 : undefined,
+    getNextPageParam: (lastPage, allPages) => (lastPage.organizations.length < pageSize ? undefined : allPages.length),
+  });
 };
 
 const listOrgSummariesQueryFn =
@@ -295,50 +450,5 @@ export const useOrganizationUserCount = (organizationId: string): number | null 
         select: (data) => data.users.length,
       }
     ).data ?? null
-  );
-};
-
-export const useGetScopedOrganization = () => {
-  const requestOptions = useRequestOptions();
-
-  return useSuspenseQuery(
-    organizationKeys.scopedTokenOrganization(),
-    () => getEmbeddedOrganizationsCurrentScoped(requestOptions),
-    {
-      staleTime: Infinity,
-    }
-  );
-};
-
-export const useListEmbeddedOrganizations = () => {
-  const requestOptions = useRequestOptions();
-  return useSuspenseQuery(organizationKeys.list(["embedded"]), () => listInternalAccountOrganizations(requestOptions));
-};
-
-export const useUpdateEmbeddedOnboardingStatus = () => {
-  const requestOptions = useRequestOptions();
-  const queryClient = useQueryClient();
-
-  return useMutation(
-    ({ organizationId, status }: { organizationId: string; status: OnboardingStatusEnum }) => {
-      return createInternalAccountOrganizationsIdOnboardingProgress(
-        organizationId,
-        { onboarding_status: status },
-        requestOptions
-      );
-    },
-    {
-      onSuccess: (data) => {
-        queryClient.setQueryData<Organization | undefined>(organizationKeys.detail(data.organization_id), (old) => {
-          if (!old) {
-            return undefined;
-          }
-          return {
-            ...old,
-            onboarding_status: data.onboarding_progress ?? old.onboarding_status,
-          };
-        });
-      },
-    }
   );
 };

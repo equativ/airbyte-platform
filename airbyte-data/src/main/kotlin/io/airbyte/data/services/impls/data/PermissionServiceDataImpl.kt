@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
@@ -11,6 +11,10 @@ import io.airbyte.config.Permission
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.repositories.OrgMemberCount
 import io.airbyte.data.repositories.PermissionRepository
+import io.airbyte.data.repositories.ScimConfigurationRepository
+import io.airbyte.data.repositories.ScimResourceMappingRepository
+import io.airbyte.data.services.InactiveUserAccessException
+import io.airbyte.data.services.InvalidGroupPermissionRequestException
 import io.airbyte.data.services.InvalidServiceAccountPermissionRequestException
 import io.airbyte.data.services.PermissionRedundantException
 import io.airbyte.data.services.PermissionService
@@ -27,6 +31,8 @@ import java.util.UUID
 open class PermissionServiceDataImpl(
   private val workspaceService: WorkspaceService,
   private val permissionRepository: PermissionRepository,
+  private val scimConfigurationRepository: ScimConfigurationRepository,
+  private val scimResourceMappingRepository: ScimResourceMappingRepository,
 ) : PermissionService {
   override fun getPermission(permissionId: UUID): Permission =
     permissionRepository
@@ -37,6 +43,9 @@ open class PermissionServiceDataImpl(
   override fun listPermissions(): List<Permission> = permissionRepository.find().map { it.toConfigModel() }
 
   override fun getPermissionsForUser(userId: UUID): List<Permission> = permissionRepository.findByUserId(userId).map { it.toConfigModel() }
+
+  override fun getEffectivePermissionsForUser(userId: UUID): List<Permission> =
+    permissionRepository.findEffectiveByUserId(userId).map { it.toConfigModel() }
 
   override fun getPermissionsByAuthUserId(authUserId: String): List<Permission> =
     permissionRepository.queryByAuthUser(authUserId).map {
@@ -93,6 +102,10 @@ open class PermissionServiceDataImpl(
 
   @Transactional("config")
   override fun createPermission(permission: Permission): Permission {
+    require(permission.workspaceId == null || permission.organizationId == null) {
+      "Permission cannot target both a workspace and an organization"
+    }
+    throwIfGrantingAccessToInactiveScimUser(permission)
     val existingUserPermissions = getPermissionsForUser(permission.userId).toSet()
 
     // throw if new permission would be redundant
@@ -106,6 +119,24 @@ open class PermissionServiceDataImpl(
     deletePermissionsMadeRedundantByPermission(permission, existingUserPermissions)
 
     return permissionRepository.save(permission.toEntity()).toConfigModel()
+  }
+
+  private fun throwIfGrantingAccessToInactiveScimUser(permission: Permission) {
+    val userId = permission.userId ?: return
+    val organizationId =
+      permission.workspaceId?.let { workspaceService.getOrganizationIdFromWorkspaceId(it).orElse(null) }
+        ?: permission.organizationId
+        ?: return
+    val configuration = scimConfigurationRepository.findByOrganizationIdForUpdate(organizationId)
+    if (configuration?.enabled != true) {
+      return
+    }
+    val mapping =
+      scimResourceMappingRepository.findUserByUserIdAndOrganizationIdForUpdate(userId, organizationId)
+        ?: return
+    if (mapping.userActive == false) {
+      throw InactiveUserAccessException("Cannot grant access to an inactive SCIM User")
+    }
   }
 
   @Transactional("config")
@@ -123,6 +154,47 @@ open class PermissionServiceDataImpl(
     }
 
     return permissionRepository.save(permission.toEntity()).toConfigModel()
+  }
+
+  @Transactional("config")
+  override fun createGroupPermission(permission: Permission): Permission {
+    if (permission.userId != null) {
+      throw InvalidGroupPermissionRequestException(
+        "Group permission cannot be created when given a user id. Provide a group id instead.",
+      )
+    }
+
+    if (permission.serviceAccountId != null) {
+      throw InvalidGroupPermissionRequestException(
+        "Group permission cannot be created when given a service account id. Provide a group id instead.",
+      )
+    }
+
+    if (permission.groupId == null) {
+      throw InvalidGroupPermissionRequestException(
+        "Missing group id from request: $permission",
+      )
+    }
+
+    // Group permissions are simpler - just save without redundancy checks
+    // since groups don't have the same hierarchical permission model as users
+    return permissionRepository.save(permission.toEntity()).toConfigModel()
+  }
+
+  @Transactional("config")
+  override fun deleteGroupPermission(permissionId: UUID) {
+    val permission =
+      permissionRepository
+        .findById(permissionId)
+        .orElseThrow { ConfigNotFoundException(ConfigNotFoundType.PERMISSION, "Permission not found: $permissionId") }
+
+    // Verify this is actually a group permission
+    if (permission.groupId == null) {
+      throw IllegalArgumentException("Permission $permissionId is not a group permission")
+    }
+
+    // Simple deletion - no cascade logic needed for group permissions
+    permissionRepository.deleteById(permissionId)
   }
 
   @Transactional("config")
@@ -145,6 +217,25 @@ open class PermissionServiceDataImpl(
   }
 
   override fun getMemberCountsForOrganizationList(orgIds: List<UUID>): List<OrgMemberCount> = permissionRepository.getMemberCountByOrgIdList(orgIds)
+
+  override fun getPermissionsByOrganizationId(organizationId: UUID): List<Permission> =
+    permissionRepository.findByOrganizationId(organizationId).map {
+      it.toConfigModel()
+    }
+
+  override fun getPermissionsByWorkspaceId(workspaceId: UUID): List<Permission> =
+    permissionRepository.findByWorkspaceId(workspaceId).map {
+      it.toConfigModel()
+    }
+
+  override fun getPermissionsByGroupId(groupId: UUID): List<Permission> =
+    permissionRepository.findByGroupId(groupId).map {
+      it.toConfigModel()
+    }
+
+  override fun updatePermissions(permissions: List<Permission>) {
+    permissionRepository.updateAll(permissions.map { it.toEntity() })
+  }
 
   private fun deletePermissionsMadeRedundantByPermission(
     permission: Permission,
@@ -263,7 +354,31 @@ open class PermissionServiceDataImpl(
       Permission.PermissionType.WORKSPACE_OWNER -> WorkspaceAuthRole.WORKSPACE_ADMIN.getAuthority()
       Permission.PermissionType.WORKSPACE_ADMIN -> WorkspaceAuthRole.WORKSPACE_ADMIN.getAuthority()
       Permission.PermissionType.WORKSPACE_EDITOR -> WorkspaceAuthRole.WORKSPACE_EDITOR.getAuthority()
+      Permission.PermissionType.WORKSPACE_SOURCE_EDITOR -> WorkspaceAuthRole.WORKSPACE_SOURCE_EDITOR.getAuthority()
+      Permission.PermissionType.WORKSPACE_DESTINATION_EDITOR -> WorkspaceAuthRole.WORKSPACE_DESTINATION_EDITOR.getAuthority()
       Permission.PermissionType.WORKSPACE_RUNNER -> WorkspaceAuthRole.WORKSPACE_RUNNER.getAuthority()
       Permission.PermissionType.WORKSPACE_READER -> WorkspaceAuthRole.WORKSPACE_READER.getAuthority()
     }
+
+  override fun groupPermissionExistsForWorkspace(
+    groupId: UUID,
+    permissionType: Permission.PermissionType,
+    workspaceId: UUID,
+  ): Boolean =
+    permissionRepository.existsByGroupIdAndPermissionTypeAndWorkspaceId(
+      groupId,
+      permissionType.toEntity(),
+      workspaceId,
+    )
+
+  override fun groupPermissionExistsForOrganization(
+    groupId: UUID,
+    permissionType: Permission.PermissionType,
+    organizationId: UUID,
+  ): Boolean =
+    permissionRepository.existsByGroupIdAndPermissionTypeAndOrganizationId(
+      groupId,
+      permissionType.toEntity(),
+      organizationId,
+    )
 }

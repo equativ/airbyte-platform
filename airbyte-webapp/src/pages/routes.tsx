@@ -1,44 +1,31 @@
 import React, { useMemo } from "react";
-import { createSearchParams, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
+import { createSearchParams, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useEffectOnce } from "react-use";
 
-import { EnterpriseSourcePage } from "components/source/enterpriseStubs/EnterpriseSourcePage";
-
+import { EnterpriseStubConnectorPage } from "area/connector/components/EnterpriseStubConnectorPage/EnterpriseStubConnectorPage";
 import MainLayout from "area/layout/MainLayout";
+import { UserSettingsRoutes } from "area/settings/UserSettingsRoutes";
 import { useCurrentWorkspaceId } from "area/workspace/utils";
-import {
-  useGetInstanceConfiguration,
-  useInvalidateAllWorkspaceScopeOnChange,
-  useListWorkspacesInfinite,
-} from "core/api";
+import { useCurrentWorkspace } from "area/workspace/utils/useWorkspace";
+import { useGetInstanceConfiguration, useInvalidateAllWorkspaceScopeOnChange } from "core/api";
 import { DefaultErrorBoundary } from "core/errors";
 import { useAnalyticsIdentifyUser, useAnalyticsRegisterValues } from "core/services/analytics";
 import { useAuthService } from "core/services/auth";
 import { FeatureItem, useFeature } from "core/services/features";
+import { useApiHealthPoll } from "core/services/Health";
 import { Intent, useGeneratedIntent } from "core/utils/rbac";
-import { useIntent } from "core/utils/rbac/intent";
-import { useEnterpriseLicenseCheck } from "core/utils/useEnterpriseLicenseCheck";
+import { useBuildUpdateCheck } from "core/utils/useBuildUpdateCheck";
+import { useQuery } from "core/utils/useQuery";
 import { storeUtmFromQuery } from "core/utils/utmStorage";
-import { useExperiment } from "hooks/services/Experiment";
-import { useApiHealthPoll } from "hooks/services/Health";
-import { useBuildUpdateCheck } from "hooks/services/useBuildUpdateCheck";
-import { useCurrentWorkspace } from "hooks/services/useWorkspace";
-import { useQuery } from "hooks/useQuery";
-import { ApplicationSettingsView } from "packages/cloud/views/users/ApplicationSettingsView/ApplicationSettingsView";
 import { LoginPage } from "pages/login/LoginPage";
-import MainView from "views/layout/MainView";
 
-import { EmbeddedSourceCreatePage } from "./embedded/EmbeddedSourceCreatePage/EmbeddedSourcePage";
 import { OnboardingPage } from "./OnboardingPage/OnboardingPage";
 import { OrganizationRoutes } from "./organization/OrganizationRoutes";
 import { RoutePaths, DestinationPaths, SourcePaths, SettingsRoutePaths } from "./routePaths";
 import { AccountPage } from "./SettingsPage/pages/AccountPage";
 import { DestinationsPage, SourcesPage } from "./SettingsPage/pages/ConnectorsPage";
-import { LicenseSettingsPage } from "./SettingsPage/pages/LicenseDetailsPage/LicenseSettingsPage";
 import { MetricsPage } from "./SettingsPage/pages/MetricsPage";
 import { NotificationPage } from "./SettingsPage/pages/NotificationPage";
-import { GeneralOrganizationSettingsPage } from "./SettingsPage/pages/Organization/GeneralOrganizationSettingsPage";
-import { OrganizationMembersPage } from "./SettingsPage/pages/Organization/OrganizationMembersPage";
 import { GeneralWorkspaceSettingsPage } from "./SettingsPage/Workspace/GeneralWorkspaceSettingsPage";
 import { WorkspaceMembersPage } from "./SettingsPage/Workspace/WorkspaceMembersPage";
 import { WorkspaceRead } from "../core/api/types/AirbyteClient";
@@ -62,15 +49,14 @@ const SourceSettingsPage = React.lazy(() => import("./source/SourceSettingsPage"
 const SourceConnectionsPage = React.lazy(() => import("./source/SourceConnectionsPage"));
 const AdvancedSettingsPage = React.lazy(() => import("./SettingsPage/pages/AdvancedSettingsPage"));
 
-const WorkspacesPage = React.lazy(() => import("./workspaces"));
-
 const useAddAnalyticsContextForWorkspace = (workspace: WorkspaceRead): void => {
   const analyticsContext = useMemo(
     () => ({
       workspace_id: workspace.workspaceId,
       customer_id: workspace.customerId,
+      organization_id: workspace.organizationId,
     }),
-    [workspace.workspaceId, workspace.customerId]
+    [workspace.workspaceId, workspace.customerId, workspace.organizationId]
   );
   useAnalyticsRegisterValues(analyticsContext);
   const userTraits = useMemo(
@@ -87,14 +73,8 @@ const WorkspacesRoutes: React.FC = () => {
   const workspace = useCurrentWorkspace();
   useAddAnalyticsContextForWorkspace(workspace);
 
-  const { organizationId } = workspace;
-  const multiWorkspaceUI = useFeature(FeatureItem.MultiWorkspaceUI);
-  const { applicationSupport } = useAuthService();
-  const licenseSettings = useFeature(FeatureItem.EnterpriseLicenseChecking);
-  const isAccessManagementEnabled = useFeature(FeatureItem.RBAC);
-  const displayOrganizationUsers = useFeature(FeatureItem.DisplayOrganizationUsers);
+  const { authType } = useAuthService();
   const canViewWorkspaceSettings = useGeneratedIntent(Intent.ViewWorkspaceSettings);
-  const canViewOrganizationSettings = useIntent("ViewOrganizationSettings", { organizationId });
 
   return (
     <DefaultErrorBoundary>
@@ -103,6 +83,10 @@ const WorkspacesRoutes: React.FC = () => {
           <Route index element={<AllDestinationsPage />} />
           <Route path={DestinationPaths.SelectDestinationNew} element={<SelectDestinationPage />} />
           <Route path={DestinationPaths.DestinationNew} element={<CreateDestinationPage />} />
+          <Route
+            path={`${DestinationPaths.EnterpriseDestination}/:id`}
+            element={<EnterpriseStubConnectorPage connectorType="destination" />}
+          />
           <Route path={DestinationPaths.Root} element={<DestinationItemPage />}>
             <Route index element={<DestinationSettingsPage />} />
             <Route path={DestinationPaths.Connections} element={<DestinationConnectionsPage />} />
@@ -112,7 +96,10 @@ const WorkspacesRoutes: React.FC = () => {
           <Route index element={<AllSourcesPage />} />
           <Route path={SourcePaths.SelectSourceNew} element={<SelectSourcePage />} />
           <Route path={SourcePaths.SourceNew} element={<CreateSourcePage />} />
-          <Route path={SourcePaths.EnterpriseSource} element={<EnterpriseSourcePage />} />
+          <Route
+            path={`${SourcePaths.EnterpriseSource}/:id`}
+            element={<EnterpriseStubConnectorPage connectorType="source" />}
+          />
           <Route path={SourcePaths.Root} element={<SourceItemPage />}>
             <Route index element={<SourceSettingsPage />} />
             <Route path={SourcePaths.Connections} element={<SourceConnectionsPage />} />
@@ -121,12 +108,10 @@ const WorkspacesRoutes: React.FC = () => {
         <Route path={`${RoutePaths.Connections}/*`} element={<ConnectionsRoutes />} />
         <Route path="onboarding" element={<OnboardingPage />} />
         <Route path={`${RoutePaths.Settings}/*`} element={<SettingsPage />}>
-          <Route path={SettingsRoutePaths.Account} element={<AccountPage />} />
-          {applicationSupport !== "none" && (
-            <Route path={SettingsRoutePaths.Applications} element={<ApplicationSettingsView />} />
-          )}
+          {/* If auth is disabled, there will be no `/user` routes, but we want the account page to still be accessible within the workspace settings */}
+          {authType === "none" && <Route path={SettingsRoutePaths.Account} element={<AccountPage />} />}
           <Route path={SettingsRoutePaths.Workspace} element={<GeneralWorkspaceSettingsPage />} />
-          {canViewWorkspaceSettings && multiWorkspaceUI ? (
+          {canViewWorkspaceSettings ? (
             <Route path={SettingsRoutePaths.WorkspaceMembers} element={<WorkspaceMembersPage />} />
           ) : null}
           {canViewWorkspaceSettings && (
@@ -137,20 +122,12 @@ const WorkspacesRoutes: React.FC = () => {
           )}
           <Route path={SettingsRoutePaths.Notifications} element={<NotificationPage />} />
           <Route path={SettingsRoutePaths.Metrics} element={<MetricsPage />} />
-          {multiWorkspaceUI && canViewOrganizationSettings && (
-            <>
-              <Route path={SettingsRoutePaths.Organization} element={<GeneralOrganizationSettingsPage />} />
-              {isAccessManagementEnabled && displayOrganizationUsers && (
-                <Route path={SettingsRoutePaths.OrganizationMembers} element={<OrganizationMembersPage />} />
-              )}
-            </>
-          )}
-          {licenseSettings && <Route path={SettingsRoutePaths.License} element={<LicenseSettingsPage />} />}
           <Route path={SettingsRoutePaths.Advanced} element={<AdvancedSettingsPage />} />
-          <Route path="*" element={<Navigate to={SettingsRoutePaths.Account} replace />} />
+          <Route path="*" element={<Navigate to={`../${SettingsRoutePaths.Workspace}`} replace />} />
         </Route>
         <Route path={`${RoutePaths.ConnectorBuilder}/*`} element={<ConnectorBuilderRoutes />} />
-        <Route path="*" element={<Navigate to={RoutePaths.Connections} />} />
+        {authType !== "none" && <Route path={`${SettingsRoutePaths.User}/*`} element={<UserSettingsRoutes />} />}
+        <Route path="*" element={<Navigate to={`../${RoutePaths.Connections}`} />} />
       </Routes>
     </DefaultErrorBoundary>
   );
@@ -159,31 +136,9 @@ const WorkspacesRoutes: React.FC = () => {
 const PreferencesRoutes = () => (
   <Routes>
     <Route path={RoutePaths.Setup} element={<SetupPage />} />
-    <Route path="*" element={<Navigate to={RoutePaths.Setup} />} />
+    <Route path="*" element={<Navigate to={`/${RoutePaths.Setup}`} />} />
   </Routes>
 );
-
-export const AutoSelectFirstWorkspace: React.FC = () => {
-  const location = useLocation();
-  const { data: workspacesData } = useListWorkspacesInfinite(2, "", true);
-  const workspaces = workspacesData?.pages?.[0]?.data.workspaces ?? [];
-
-  const currentWorkspace = workspaces.length ? workspaces[0] : undefined;
-
-  const [searchParams] = useSearchParams();
-
-  return (
-    <Navigate
-      to={{
-        pathname: currentWorkspace
-          ? `/${RoutePaths.Workspaces}/${currentWorkspace.workspaceId}${location.pathname}`
-          : `/${RoutePaths.Workspaces}`,
-        search: `?${searchParams.toString()}`,
-      }}
-      replace
-    />
-  );
-};
 
 export const Routing: React.FC = () => {
   const { pathname: originalPathname, search, hash } = useLocation();
@@ -210,8 +165,8 @@ export const Routing: React.FC = () => {
     })}`;
     const loginRedirectTo =
       loggedOut && originalPathname === "/"
-        ? { pathname: RoutePaths.Login }
-        : { pathname: RoutePaths.Login, search: loginRedirectSearchParam };
+        ? { pathname: `/${RoutePaths.Login}` }
+        : { pathname: `/${RoutePaths.Login}`, search: loginRedirectSearchParam };
 
     return (
       <Routes>
@@ -232,10 +187,8 @@ export const Routing: React.FC = () => {
 
 const AuthenticatedRoutes = () => {
   const { loginRedirect } = useQuery<{ loginRedirect: string }>();
-  const multiWorkspaceUI = useFeature(FeatureItem.MultiWorkspaceUI);
   const { initialSetupComplete } = useGetInstanceConfiguration();
-  useEnterpriseLicenseCheck();
-  const isOrgPickerEnabled = useExperiment("sidebar.showOrgPicker");
+  const showOrganizationUI = useFeature(FeatureItem.OrganizationUI);
 
   if (loginRedirect) {
     return <Navigate to={loginRedirect} replace />;
@@ -243,25 +196,16 @@ const AuthenticatedRoutes = () => {
 
   return (
     <Routes>
-      <Route path={`/${RoutePaths.EmbeddedWidget}`} element={<EmbeddedSourceCreatePage />} />
       {!initialSetupComplete ? (
         <Route path="*" element={<PreferencesRoutes />} />
-      ) : isOrgPickerEnabled ? (
+      ) : (
         <Route element={<MainLayout />}>
-          <Route path="account" element={<div>User Routes</div>} />
-          <Route path={`${RoutePaths.Organization}/:organizationId/*`} element={<OrganizationRoutes />} />
+          {showOrganizationUI && (
+            <Route path={`${RoutePaths.Organization}/:organizationId/*`} element={<OrganizationRoutes />} />
+          )}
           <Route path={`${RoutePaths.Workspaces}/:workspaceId/*`} element={<WorkspacesRoutes />} />
           <Route path="*" element={<DefaultView />} />
         </Route>
-      ) : (
-        <>
-          {multiWorkspaceUI && <Route path={RoutePaths.Workspaces} element={<WorkspacesPage />} />}
-          <Route path="/" element={<DefaultView />} />
-          <Route element={<MainView />}>
-            <Route path={`${RoutePaths.Workspaces}/:workspaceId/*`} element={<WorkspacesRoutes />} />
-          </Route>
-          <Route path="*" element={<AutoSelectFirstWorkspace />} />
-        </>
       )}
     </Routes>
   );

@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
 
-import com.google.common.annotations.VisibleForTesting
 import io.airbyte.commons.enums.toEnum
 import io.airbyte.commons.json.Jsons.serialize
 import io.airbyte.config.ConfiguredAirbyteCatalog
@@ -49,7 +48,6 @@ class RepositoryTestSyncHelper(
    * @param standardSync standard sync (a.k.a. connection)
    * @throws IOException exception when interacting with the db
    */
-  @Throws(IOException::class)
   fun createStandardSync(standardSync: StandardSync) {
     database.transaction<Any?>(
       ContextQueryFunction { ctx: DSLContext? ->
@@ -243,7 +241,6 @@ class RepositoryTestSyncHelper(
     /**
      * Fetch if a notification is enabled in a standard sync based on the notification type.
      */
-    @VisibleForTesting
     fun getNotificationEnabled(
       standardSync: StandardSync,
       notificationType: NotificationType,

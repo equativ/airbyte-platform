@@ -1,13 +1,15 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.services
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.hash.Hashing
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.converters.ConfigReplacer
 import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.security.md5
+import io.airbyte.commons.server.errors.ConflictException
 import io.airbyte.commons.server.handlers.helpers.ContextBuilder
 import io.airbyte.commons.temporal.scheduling.DiscoverCommandInput
 import io.airbyte.commons.version.Version
@@ -65,10 +67,12 @@ import io.airbyte.workers.models.CheckConnectionInput
 import io.airbyte.workers.models.RefreshSchemaActivityOutput
 import io.airbyte.workers.models.ReplicationActivityInput
 import io.airbyte.workers.models.ReplicationFeatureFlags
+import io.airbyte.workers.models.SpecInput
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.http.server.exceptions.NotFoundException
 import jakarta.inject.Singleton
 import java.util.UUID
+import io.airbyte.config.ActorType as ConfigActorType
 
 val log = KotlinLogging.logger { }
 
@@ -90,40 +94,238 @@ class JobInputService(
   private val featureFlagClient: FeatureFlagClient,
   private val attemptService: AttemptService,
 ) {
-  companion object {
-    private val HASH_FUNCTION = Hashing.md5()
-  }
-
-  fun getCheckInput(
-    actorId: UUID,
+  fun getSpecInput(
+    dockerImage: String,
+    dockerImageTag: String,
+    workspaceId: UUID,
     jobId: String?,
     attemptId: Long?,
-  ): CheckConnectionInput {
-    val actor =
-      actorRepository.findByActorId(actorId)
-        ?: throw NotFoundException() // Better exception?
-    return when (actor.actorType) {
-      ActorType.source -> getCheckInputBySourceId(actorId, jobId, attemptId)
-      ActorType.destination -> getCheckInputByDestinationId(actorId, jobId, attemptId)
-      else -> throw IllegalStateException("Actor type ${actor.actorType} not supported")
-    }
+    isCustomConnector: Boolean = true,
+  ): SpecInput {
+    val finalJobId = jobId ?: UUID.randomUUID().toString()
+    val finalAttemptId = attemptId ?: 0L
+    // Because the launcher config input concatenates image and tag
+    val finalDockerImage = "$dockerImage:$dockerImageTag"
+
+    return SpecInput(
+      jobRunConfig =
+        JobRunConfig()
+          .withJobId(finalJobId)
+          .withAttemptId(finalAttemptId),
+      launcherConfig =
+        IntegrationLauncherConfig()
+          .withJobId(finalJobId)
+          .withWorkspaceId(workspaceId)
+          .withDockerImage(finalDockerImage)
+          .withIsCustomConnector(isCustomConnector)
+          .withAttemptId(finalAttemptId),
+    )
   }
 
-  fun getCheckInput(
+  fun getSpecInput(
     actorDefinitionId: UUID,
+    dockerImageTag: String,
     workspaceId: UUID,
-    configuration: JsonNode,
-  ): CheckConnectionInput {
+    jobId: String?,
+    attemptId: Long?,
+  ): SpecInput {
     val actorDefinition =
       actorDefinitionRepository.findByActorDefinitionId(actorDefinitionId)
-        ?: throw NotFoundException() // Better exception?
+        ?: throw NotFoundException()
 
-    return when (actorDefinition.actorType) {
-      ActorType.source -> getCheckInputBySourceDefinitionId(actorDefinitionId, workspaceId, configuration)
-      ActorType.destination -> getCheckInputByDestinationDefinitionId(actorDefinitionId, workspaceId, configuration)
-      else -> throw IllegalStateException("Actor type ${actorDefinition.actorType} not supported")
-    }
+    val (actorDefinitionVersion, isCustomConnector) =
+      when (actorDefinition.actorType) {
+        ActorType.source -> {
+          val sourceDefinition = sourceService.getStandardSourceDefinition(actorDefinitionId)
+          val version = actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, workspaceId, null)
+          Pair(version, sourceDefinition.custom)
+        }
+        ActorType.destination -> {
+          val destinationDefinition = destinationService.getStandardDestinationDefinition(actorDefinitionId)
+          val version = actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, null)
+          Pair(version, destinationDefinition.custom)
+        }
+        else -> throw IllegalStateException("Actor type ${actorDefinition.actorType} not supported")
+      }
+
+    val dockerImage = actorDefinitionVersion.dockerRepository
+
+    return getSpecInput(
+      dockerImage = dockerImage,
+      dockerImageTag = dockerImageTag,
+      workspaceId = workspaceId,
+      jobId = jobId,
+      attemptId = attemptId,
+      isCustomConnector = isCustomConnector,
+    )
   }
+
+  /**
+   * Unified method to create CheckConnectionInput that supports:
+   * 1. Actor ID only (uses stored config)
+   * 2. Definition ID + config (no stored actor)
+   * 3. Actor ID + config override (hybrid: stored credentials + provided config)
+   *
+   * @param actorId Optional actor ID - if provided, will use stored credentials
+   * @param actorDefinitionId Optional definition ID - required if actorId is null
+   * @param workspaceId Optional workspace ID - required if actorId is null
+   * @param configuration Optional config - if null and actorId provided, uses stored config
+   * @param jobId Optional job ID for tracking
+   * @param attemptId Optional attempt ID for tracking
+   * @return CheckConnectionInput ready for execution
+   */
+  fun getCheckInput(
+    actorId: UUID? = null,
+    actorDefinitionId: UUID? = null,
+    workspaceId: UUID? = null,
+    configuration: JsonNode? = null,
+    jobId: String? = null,
+    attemptId: Long? = null,
+  ): CheckConnectionInput {
+    // Validation
+    require(actorId != null || (actorDefinitionId != null && workspaceId != null)) {
+      "Must provide either actorId OR (actorDefinitionId + workspaceId)"
+    }
+
+    // Gather actor information
+    val actorInfo =
+      if (actorId != null) {
+        val actor =
+          actorRepository.findByActorId(actorId)
+            ?: throw NotFoundException()
+
+        ActorInfo(
+          actorType = actor.actorType,
+          actorId = actorId,
+          actorDefinitionId = actor.actorDefinitionId,
+          workspaceId = actor.workspaceId,
+          storedConfiguration =
+            when (actor.actorType) {
+              ActorType.source -> sourceService.getSourceConnection(actorId).configuration
+              ActorType.destination -> destinationService.getDestinationConnection(actorId).configuration
+              else -> throw IllegalStateException("Unsupported actor type: ${actor.actorType}")
+            },
+        )
+      } else {
+        val actorDefinition =
+          actorDefinitionRepository.findByActorDefinitionId(actorDefinitionId!!)
+            ?: throw NotFoundException()
+
+        ActorInfo(
+          actorType = actorDefinition.actorType,
+          actorId = null,
+          actorDefinitionId = actorDefinitionId,
+          workspaceId = workspaceId!!,
+          storedConfiguration = null,
+        )
+      }
+
+    // Determine configuration to use
+    val effectiveConfiguration =
+      when {
+        configuration != null && actorInfo.storedConfiguration != null -> {
+          // Hybrid mode: merge provided config with stored config
+          mergeConfigurations(actorInfo.storedConfiguration, configuration)
+        }
+        configuration != null -> configuration
+        actorInfo.storedConfiguration != null -> actorInfo.storedConfiguration
+        else -> throw IllegalArgumentException("No configuration provided and no stored configuration available")
+      }
+
+    // Get definition metadata
+    val (definition, definitionVersion, resourceRequirements) =
+      when (actorInfo.actorType) {
+        ActorType.source -> {
+          val info = getSourceInformationByDefinitionId(actorInfo.actorDefinitionId, actorInfo.workspaceId, actorInfo.actorId)
+          Triple(info.sourceDefinition as Any, info.sourceDefinitionVersion, info.resourceRequirements)
+        }
+        ActorType.destination -> {
+          val info = getDestinationInformationByDefinitionId(actorInfo.actorDefinitionId, actorInfo.workspaceId, actorInfo.actorId)
+          Triple(info.destinationDefinition as Any, info.destinationDefinitionVersion, info.resourceRequirements)
+        }
+        else -> throw IllegalStateException("Unsupported actor type: ${actorInfo.actorType}")
+      }
+
+    // Inject OAuth parameters
+    val configWithOAuth =
+      when (actorInfo.actorType) {
+        ActorType.source ->
+          oAuthConfigSupplier.injectSourceOAuthParameters(
+            actorInfo.actorDefinitionId,
+            actorInfo.actorId,
+            actorInfo.workspaceId,
+            effectiveConfiguration,
+          )
+        ActorType.destination ->
+          oAuthConfigSupplier.injectDestinationOAuthParameters(
+            actorInfo.actorDefinitionId,
+            actorInfo.actorId,
+            actorInfo.workspaceId,
+            effectiveConfiguration,
+          )
+        else -> effectiveConfiguration
+      }
+
+    // Build actor context
+    val actorContext =
+      when {
+        actorInfo.actorId != null && actorInfo.actorType == ActorType.source -> {
+          contextBuilder.fromSource(sourceService.getSourceConnection(actorInfo.actorId))
+        }
+        actorInfo.actorId != null && actorInfo.actorType == ActorType.destination -> {
+          contextBuilder.fromDestination(destinationService.getDestinationConnection(actorInfo.actorId))
+        }
+        else -> {
+          contextBuilder.fromActorDefinitionId(
+            actorInfo.actorDefinitionId,
+            when (actorInfo.actorType) {
+              ActorType.source -> ConfigActorType.SOURCE
+              ActorType.destination -> ConfigActorType.DESTINATION
+              else -> throw IllegalStateException("Unsupported actor type")
+            },
+            actorInfo.workspaceId,
+          )
+        }
+      }
+
+    // Build final CheckConnectionInput
+    return buildJobCheckConnectionConfig(
+      actorType =
+        when (actorInfo.actorType) {
+          ActorType.source -> ConfigActorType.SOURCE
+          ActorType.destination -> ConfigActorType.DESTINATION
+          else -> throw IllegalStateException("Unsupported actor type")
+        },
+      definitionId = actorInfo.actorDefinitionId,
+      actorId = actorInfo.actorId,
+      workspaceId = actorInfo.workspaceId,
+      configuration = configWithOAuth,
+      dockerImage = ActorDefinitionVersionHelper.getDockerImageName(definitionVersion),
+      protocolVersion = Version(definitionVersion.protocolVersion),
+      isCustomConnector =
+        when (actorInfo.actorType) {
+          ActorType.source -> (definition as StandardSourceDefinition).custom
+          ActorType.destination -> (definition as StandardDestinationDefinition).custom
+          else -> false
+        },
+      resourceRequirements = resourceRequirements,
+      allowedHosts = definitionVersion.allowedHosts,
+      actorContext = actorContext,
+      jobId = jobId,
+      attemptId = attemptId,
+    )
+  }
+
+  /**
+   * Internal data class to hold actor information during check input creation
+   */
+  private data class ActorInfo(
+    val actorType: ActorType,
+    val actorId: UUID?,
+    val actorDefinitionId: UUID,
+    val workspaceId: UUID,
+    val storedConfiguration: JsonNode?,
+  )
 
   fun getReplicationInput(
     connectionId: UUID,
@@ -154,6 +356,7 @@ class JobInputService(
         attemptId = attemptNumber,
         allowedHosts = sourceDefinitionVersion.allowedHosts,
         connectionId = connectionId,
+        connectorDefinitionName = sourceDefinition.name,
       )
 
     val destinationIntegrationLauncherConfig =
@@ -166,6 +369,7 @@ class JobInputService(
         attemptId = attemptNumber,
         allowedHosts = destinationDefinitionVersion.allowedHosts,
         connectionId = connectionId,
+        connectorDefinitionName = destinationDefinition.name,
       )
 
     val jobConfigData = getJobConfig(currentJob, currentAttempt)
@@ -295,19 +499,7 @@ class JobInputService(
     destinationId: UUID,
     sourceType: StandardSourceDefinition.SourceType?,
   ): Context {
-    val contexts: MutableList<Context> = mutableListOf()
-    if (workspaceId != null) {
-      contexts.add(Workspace(workspaceId))
-    }
-    if (connectionId != null) {
-      contexts.add(Connection(connectionId))
-    }
-    if (sourceId != null) {
-      contexts.add(Source(sourceId))
-    }
-    if (destinationId != null) {
-      contexts.add(Destination(destinationId))
-    }
+    val contexts: MutableList<Context> = mutableListOf(Workspace(workspaceId), Connection(connectionId), Source(sourceId), Destination(destinationId))
     if (sourceType != null) {
       contexts.add(SourceType(sourceType.value()))
     }
@@ -346,7 +538,9 @@ class JobInputService(
         ?: throw NotFoundException()
 
     if (TERMINAL_STATUSES.contains(job.status)) {
-      throw IllegalStateException("Cannot create replication input for a non-terminal job. Job status: ${job.status}")
+      throw ConflictException(
+        "Cannot create replication command for job $jobId in terminal state ${job.status}. Commands can only be created for active jobs.",
+      )
     }
 
     val attempt = attemptService.getAttempt(jobId, attemptNumber)
@@ -365,16 +559,14 @@ class JobInputService(
   )
 
   private fun getConnectionAndActors(connectionId: UUID): ConnectionAndActors {
-    val connection = connectionService.getStandardSync(connectionId) ?: throw NotFoundException()
-    val source = sourceService.getSourceConnection(connection.sourceId) ?: throw NotFoundException()
-    val sourceDefinition = sourceService.getStandardSourceDefinition(source.sourceDefinitionId) ?: throw NotFoundException()
-    val sourceDefinitionVersion =
-      actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, source.workspaceId, source.sourceId) ?: throw NotFoundException()
-    val destination = destinationService.getDestinationConnection(connection.destinationId) ?: throw NotFoundException()
-    val destinationDefinition = destinationService.getStandardDestinationDefinition(destination.destinationDefinitionId) ?: throw NotFoundException()
+    val connection = connectionService.getStandardSync(connectionId)
+    val source = sourceService.getSourceConnection(connection.sourceId)
+    val sourceDefinition = sourceService.getStandardSourceDefinition(source.sourceDefinitionId)
+    val sourceDefinitionVersion = actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, source.workspaceId, source.sourceId)
+    val destination = destinationService.getDestinationConnection(connection.destinationId)
+    val destinationDefinition = destinationService.getStandardDestinationDefinition(destination.destinationDefinitionId)
     val destinationDefinitionVersion =
       actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, destination.workspaceId, destination.destinationId)
-        ?: throw NotFoundException()
     return ConnectionAndActors(
       connection,
       source,
@@ -405,156 +597,42 @@ class JobInputService(
         } else {
           getDiscoverInputBySourceId(actorId, jobId!!, attemptId!!, false)
         }
-      ActorType.destination -> throw IllegalArgumentException("Discovery is not supported for destination, actorId: $actorId")
+      ActorType.destination ->
+        if (jobId == null && attemptId == null) {
+          getDiscoverInputByDestinationId(destinationId = actorId, jobId = UUID.randomUUID().toString(), attemptId = 0L, true)
+        } else {
+          getDiscoverInputByDestinationId(actorId, jobId!!, attemptId!!, false)
+        }
       else -> throw IllegalStateException("Actor type ${actor.actorType} not supported")
     }
   }
 
-  private fun getCheckInputBySourceId(
-    sourceId: UUID,
-    jobId: String?,
-    attemptId: Long?,
-  ): CheckConnectionInput {
-    val (source, sourceDefinition, sourceDefinitionVersion, resourceRequirements) = getSourceInformation(sourceId)
+  /**
+   * Merges a provided configuration with stored configuration.
+   * Strategy: Prioritize user-provided fields (including sanitized secrets),
+   * but preserve secrets from stored config for fields NOT provided by user.
+   *
+   * This allows callers to test new configuration values (including updated secrets)
+   * while using existing credentials for fields they don't specify.
+   */
+  @InternalForTesting
+  internal fun mergeConfigurations(
+    storedConfig: JsonNode,
+    providedConfig: JsonNode,
+  ): JsonNode {
+    // Start with stored config (has full secrets)
+    val merged = storedConfig.deepCopy() as com.fasterxml.jackson.databind.node.ObjectNode
 
-    val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(sourceDefinitionVersion)
-    val configWithOauthParams: JsonNode =
-      oAuthConfigSupplier.injectSourceOAuthParameters(
-        sourceDefinition.sourceDefinitionId,
-        source.sourceId,
-        source.workspaceId,
-        source.configuration,
-      )
+    // Overlay all provided config fields (secrets are already sanitized by this point)
+    providedConfig.fields().forEach { (key, value) ->
+      merged.set<JsonNode>(key, value)
+    }
 
-    return buildJobCheckConnectionConfig(
-      actorType = io.airbyte.config.ActorType.SOURCE,
-      definitionId = source.sourceDefinitionId,
-      actorId = source.sourceId,
-      workspaceId = source.workspaceId,
-      configuration = configWithOauthParams,
-      dockerImage = dockerImage,
-      protocolVersion = Version(sourceDefinitionVersion.protocolVersion),
-      isCustomConnector = sourceDefinition.custom,
-      resourceRequirements = resourceRequirements,
-      allowedHosts = sourceDefinitionVersion.allowedHosts,
-      actorContext = contextBuilder.fromSource(source),
-      jobId = jobId,
-      attemptId = attemptId,
-    )
-  }
-
-  private fun getCheckInputBySourceDefinitionId(
-    sourceDefinitionId: UUID,
-    workspaceId: UUID,
-    configuration: JsonNode,
-  ): CheckConnectionInput {
-    val (sourceDefinition, sourceDefinitionVersion, resourceRequirements) = getSourceInformationByDefinitionId(sourceDefinitionId, workspaceId)
-
-    val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(sourceDefinitionVersion)
-    val configWithOauthParams: JsonNode =
-      oAuthConfigSupplier.maskSourceOAuthParameters(
-        sourceDefinition.sourceDefinitionId,
-        workspaceId,
-        configuration,
-        sourceDefinitionVersion.spec,
-      )
-
-    val jobId = UUID.randomUUID().toString()
-    val attemptId = 0L
-    val actorType = io.airbyte.config.ActorType.SOURCE
-
-    return buildJobCheckConnectionConfig(
-      actorType = actorType,
-      definitionId = sourceDefinition.sourceDefinitionId,
-      actorId = null,
-      workspaceId = workspaceId,
-      configuration = configWithOauthParams,
-      dockerImage = dockerImage,
-      protocolVersion = Version(sourceDefinitionVersion.protocolVersion),
-      isCustomConnector = sourceDefinition.custom,
-      resourceRequirements = resourceRequirements,
-      allowedHosts = sourceDefinitionVersion.allowedHosts,
-      actorContext = contextBuilder.fromActorDefinitionId(sourceDefinition.sourceDefinitionId, actorType, workspaceId),
-      jobId = jobId,
-      attemptId = attemptId,
-    )
-  }
-
-  private fun getCheckInputByDestinationDefinitionId(
-    destinationDefinitionId: UUID,
-    workspaceId: UUID,
-    configuration: JsonNode,
-  ): CheckConnectionInput {
-    val destinationInformation = getDestinationInformationByDefinitionId(destinationDefinitionId, workspaceId)
-    val destinationDefinition = destinationInformation.destinationDefinition
-
-    val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(destinationInformation.destinationDefinitionVersion)
-    val configWithOauthParams: JsonNode =
-      oAuthConfigSupplier.maskDestinationOAuthParameters(
-        destinationDefinition.destinationDefinitionId,
-        workspaceId,
-        configuration,
-        destinationInformation.destinationDefinitionVersion.spec,
-      )
-
-    val jobId = UUID.randomUUID().toString()
-    val attemptId = 0L
-    val actorType = io.airbyte.config.ActorType.DESTINATION
-
-    return buildJobCheckConnectionConfig(
-      actorType = actorType,
-      definitionId = destinationDefinition.destinationDefinitionId,
-      actorId = null,
-      workspaceId = workspaceId,
-      configuration = configWithOauthParams,
-      dockerImage = dockerImage,
-      protocolVersion = Version(destinationInformation.destinationDefinitionVersion.protocolVersion),
-      isCustomConnector = destinationInformation.destinationDefinition.custom,
-      resourceRequirements = destinationInformation.resourceRequirements,
-      allowedHosts = destinationInformation.destinationDefinitionVersion.allowedHosts,
-      actorContext = contextBuilder.fromActorDefinitionId(destinationDefinition.destinationDefinitionId, actorType, workspaceId),
-      jobId = jobId,
-      attemptId = attemptId,
-    )
-  }
-
-  private fun getCheckInputByDestinationId(
-    destinationId: UUID,
-    jobId: String?,
-    attemptId: Long?,
-  ): CheckConnectionInput {
-    val destinationInformation = getDestinationInformation(destinationId)
-    val destination = destinationInformation.destination
-    val destinationDefinition = destinationInformation.destinationDefinition
-
-    val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(destinationInformation.destinationDefinitionVersion)
-    val configWithOauthParams: JsonNode =
-      oAuthConfigSupplier.injectDestinationOAuthParameters(
-        destinationDefinition.destinationDefinitionId,
-        destination!!.destinationId,
-        destination.workspaceId,
-        destination.configuration,
-      )
-
-    return buildJobCheckConnectionConfig(
-      actorType = io.airbyte.config.ActorType.DESTINATION,
-      definitionId = destination.destinationDefinitionId,
-      actorId = destination.destinationId,
-      workspaceId = destination.workspaceId,
-      configuration = configWithOauthParams,
-      dockerImage = dockerImage,
-      protocolVersion = Version(destinationInformation.destinationDefinitionVersion.protocolVersion),
-      isCustomConnector = destinationInformation.destinationDefinition.custom,
-      resourceRequirements = destinationInformation.resourceRequirements,
-      allowedHosts = destinationInformation.destinationDefinitionVersion.allowedHosts,
-      actorContext = contextBuilder.fromDestination(destination),
-      jobId = jobId,
-      attemptId = attemptId,
-    )
+    return merged
   }
 
   private fun buildJobCheckConnectionConfig(
-    actorType: io.airbyte.config.ActorType,
+    actorType: ConfigActorType,
     definitionId: UUID,
     actorId: UUID?,
     workspaceId: UUID,
@@ -600,6 +678,7 @@ class JobInputService(
           attemptId = attemptId,
           allowedHosts = allowedHosts,
           connectionId = null,
+          connectorDefinitionName = null,
         ),
       checkConnectionInput =
         StandardCheckConnectionInput()
@@ -621,6 +700,7 @@ class JobInputService(
     attemptId: Long,
     allowedHosts: AllowedHosts?,
     connectionId: UUID?,
+    connectorDefinitionName: String?,
   ): IntegrationLauncherConfig =
     IntegrationLauncherConfig()
       .withJobId(jobId)
@@ -631,9 +711,10 @@ class JobInputService(
       .withAttemptId(attemptId)
       .withAllowedHosts(allowedHosts)
       .withConnectionId(connectionId)
+      .withConnectorDefinitionName(connectorDefinitionName)
 
   private fun buildJobDiscoverConfig(
-    actorType: io.airbyte.config.ActorType,
+    actorType: ConfigActorType,
     definitionId: UUID,
     actorId: UUID?,
     workspaceId: UUID,
@@ -709,10 +790,10 @@ class JobInputService(
         source.workspaceId,
         source.configuration,
       )
-    val hashedConfiguration = HASH_FUNCTION.hashBytes(Jsons.serialize(source.configuration).toByteArray(Charsets.UTF_8)).toString()
+    val hashedConfiguration = Jsons.serialize(source.configuration).toByteArray(Charsets.UTF_8).md5()
 
     return buildJobDiscoverConfig(
-      actorType = io.airbyte.config.ActorType.SOURCE,
+      actorType = ConfigActorType.SOURCE,
       definitionId = source.sourceDefinitionId,
       actorId = source.sourceId,
       workspaceId = source.workspaceId,
@@ -725,6 +806,47 @@ class JobInputService(
       resourceRequirements = resourceRequirements,
       allowedHosts = sourceDefinitionVersion.allowedHosts,
       actorContext = contextBuilder.fromSource(source),
+      jobId = jobId,
+      attemptId = attemptId,
+      isManual = isManual,
+    )
+  }
+
+  private fun getDiscoverInputByDestinationId(
+    destinationId: UUID,
+    jobId: String,
+    attemptId: Long,
+    isManual: Boolean,
+  ): DiscoverCommandInput.DiscoverCatalogInput {
+    val destination = destinationService.getDestinationConnection(destinationId)
+    val destinationInformation = getDestinationInformation(destinationId)
+    val destinationDefinition = destinationInformation.destinationDefinition
+    val destinationDefinitionVersion = destinationInformation.destinationDefinitionVersion
+
+    val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(destinationDefinitionVersion)
+    val configWithOauthParams: JsonNode =
+      oAuthConfigSupplier.injectDestinationOAuthParameters(
+        destinationDefinition.destinationDefinitionId,
+        destination.destinationId,
+        destination.workspaceId,
+        destination.configuration,
+      )
+    val hashedConfiguration = Jsons.serialize(destination.configuration).toByteArray(Charsets.UTF_8).md5()
+
+    return buildJobDiscoverConfig(
+      actorType = ConfigActorType.DESTINATION,
+      definitionId = destination.destinationDefinitionId,
+      actorId = destination.destinationId,
+      workspaceId = destination.workspaceId,
+      configuration = configWithOauthParams,
+      hashedConfiguration = hashedConfiguration,
+      dockerImage = dockerImage,
+      dockerTag = destinationDefinitionVersion.dockerImageTag,
+      protocolVersion = Version(destinationDefinitionVersion.protocolVersion),
+      isCustomConnector = destinationDefinition.custom,
+      resourceRequirements = destinationInformation.resourceRequirements,
+      allowedHosts = destinationDefinitionVersion.allowedHosts,
+      actorContext = contextBuilder.fromDestination(destination),
       jobId = jobId,
       attemptId = attemptId,
       isManual = isManual,
@@ -776,9 +898,10 @@ class JobInputService(
   private fun getSourceInformationByDefinitionId(
     sourceDefinitionId: UUID,
     workspaceId: UUID,
+    actorId: UUID?,
   ): SourceDefinitionInformation {
     val sourceDefinition = sourceService.getStandardSourceDefinition(sourceDefinitionId)
-    val sourceDefinitionVersion = actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, workspaceId, null)
+    val sourceDefinitionVersion = actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, workspaceId, actorId)
     val resourceRequirements =
       ResourceRequirementsUtils.getResourceRequirementsForJobType(
         sourceDefinition.resourceRequirements,
@@ -793,7 +916,6 @@ class JobInputService(
   }
 
   private data class DestinationInformation(
-    val destination: DestinationConnection?,
     val destinationDefinition: StandardDestinationDefinition,
     val destinationDefinitionVersion: ActorDefinitionVersion,
     val resourceRequirements: ResourceRequirements?,
@@ -815,7 +937,6 @@ class JobInputService(
       )
 
     return DestinationInformation(
-      destination,
       destinationDefinition,
       destinationDefinitionVersion,
       resourceRequirements,
@@ -825,9 +946,10 @@ class JobInputService(
   private fun getDestinationInformationByDefinitionId(
     destinationDefinitionId: UUID,
     workspaceId: UUID,
+    actorId: UUID?,
   ): DestinationInformation {
     val destinationDefinition = destinationService.getStandardDestinationDefinition(destinationDefinitionId)
-    val destinationDefinitionVersion = actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, null)
+    val destinationDefinitionVersion = actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, actorId)
     val resourceRequirements =
       ResourceRequirementsUtils.getResourceRequirementsForJobType(
         destinationDefinition.resourceRequirements,
@@ -835,7 +957,6 @@ class JobInputService(
       )
 
     return DestinationInformation(
-      null,
       destinationDefinition,
       destinationDefinitionVersion,
       resourceRequirements,

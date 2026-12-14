@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.sync
 
-import com.google.common.annotations.VisibleForTesting
 import io.airbyte.api.client.model.generated.ConnectionStatus
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.temporal.TemporalJobType
 import io.airbyte.commons.temporal.TemporalTaskQueueUtils.getTaskQueue
 import io.airbyte.commons.temporal.annotations.TemporalActivityStub
@@ -43,7 +43,7 @@ open class SyncWorkflowV2Impl : SyncWorkflowV2 {
 
   constructor() {}
 
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     configFetchActivity: ConfigFetchActivity,
     discoverCatalogHelperActivity: DiscoverCatalogHelperActivity,
@@ -67,8 +67,8 @@ open class SyncWorkflowV2Impl : SyncWorkflowV2 {
         .postprocess(PostprocessCatalogInput(discoverOutput.discoverCatalogId, input.connectionId))
 
     val status = configFetchActivity.getStatus(input.connectionId)
-    if (status.isPresent && ConnectionStatus.INACTIVE == status.get()) {
-      log.info { "Connection ${input.connectionId} is disabled. Cancelling run." }
+    if (status.isPresent && (ConnectionStatus.INACTIVE == status.get() || ConnectionStatus.LOCKED == status.get())) {
+      log.info { "Connection ${input.connectionId} is disabled or locked. Cancelling run." }
       return StandardSyncOutput()
         .withStandardSyncSummary(StandardSyncSummary().withStatus(StandardSyncSummary.ReplicationStatus.CANCELLED).withTotalStats(SyncStats()))
     }
@@ -98,7 +98,7 @@ open class SyncWorkflowV2Impl : SyncWorkflowV2 {
     return output.replicate
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   internal fun runDiscoverCommand(
     actorId: UUID,
     jobId: String,
@@ -128,7 +128,7 @@ open class SyncWorkflowV2Impl : SyncWorkflowV2 {
     )
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   internal fun runReplicationCommand(
     connectionId: UUID,
     jobId: String,

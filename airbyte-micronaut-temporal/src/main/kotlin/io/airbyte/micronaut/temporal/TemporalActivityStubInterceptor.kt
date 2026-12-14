@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.micronaut.temporal
 
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.temporal.annotations.TemporalActivityStub
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.BeanRegistration
@@ -62,7 +62,6 @@ class TemporalActivityStubInterceptor<T : Any>(
    * be initialized.
    */
   @RuntimeType
-  @Throws(Exception::class)
   fun execute(
     @This workflowImplInstance: T,
     @SuperCall call: Callable<Any?>,
@@ -175,7 +174,7 @@ class TemporalActivityStubInterceptor<T : Any>(
     activityOptions: ActivityOptions,
   ): Any = activityStubGenerator.apply(activityStubField.type, activityOptions)
 
-  @VisibleForTesting
+  @InternalForTesting
   fun setActivityStubGenerator(activityStubGenerator: TemporalActivityStubGeneratorFunction<Class<*>, ActivityOptions, Any>) {
     this.activityStubGenerator = activityStubGenerator
   }

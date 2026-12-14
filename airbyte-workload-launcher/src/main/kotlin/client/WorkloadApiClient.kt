@@ -1,11 +1,12 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.client
 
-import com.amazonaws.internal.ExceptionUtils
+import io.airbyte.config.WorkloadConstants.Companion.LAUNCH_ERROR_SOURCE
 import io.airbyte.config.WorkloadPriority
+import io.airbyte.workers.exception.ImagePullException
 import io.airbyte.workload.api.client.WorkloadApiClient
 import io.airbyte.workload.api.domain.ClaimResponse
 import io.airbyte.workload.api.domain.Workload
@@ -15,7 +16,7 @@ import io.airbyte.workload.api.domain.WorkloadLaunchedRequest
 import io.airbyte.workload.api.domain.WorkloadQueuePollRequest
 import io.airbyte.workload.launcher.authn.DataplaneIdentityService
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.micronaut.context.annotation.Value
+import io.micronaut.runtime.ApplicationConfiguration
 import jakarta.inject.Singleton
 
 private val logger = KotlinLogging.logger {}
@@ -24,14 +25,29 @@ private val logger = KotlinLogging.logger {}
 class WorkloadApiClient(
   private val workloadApiClient: WorkloadApiClient,
   private val identityService: DataplaneIdentityService,
-  @Value("\${micronaut.application.name}") private val applicationName: String,
+  private val applicationConfig: ApplicationConfiguration,
 ) {
-  fun reportFailure(
+  /**
+   * Report launch failures specifically by using the [LAUNCH_ERROR_SOURCE] source.
+   *
+   * Other failures such as load-shedding shouldn't be reported as launch failures.
+   */
+  fun reportLaunchFailure(
     workloadId: String,
     error: Throwable,
   ) {
     try {
-      updateStatusToFailed(workloadId, ExceptionUtils.exceptionStackTrace(error))
+      // Use concise error messages instead of full stack traces for better user experience
+      val reason =
+        if (error is ImagePullException || error.cause is ImagePullException) {
+          val imagePullException = if (error is ImagePullException) error else error.cause as ImagePullException
+          imagePullException.message
+        } else {
+          // Extract the exception message; fallback to exception type if message is null
+          error.message ?: "Failed to launch workload: ${error.javaClass.simpleName}"
+        }
+
+      updateStatusToFailed(workloadId = workloadId, source = LAUNCH_ERROR_SOURCE, reason = reason)
     } catch (e: Exception) {
       logger.warn(e) {
         "Could not set the status for workload $workloadId to failed.\n" +
@@ -46,10 +62,18 @@ class WorkloadApiClient(
     workloadId: String,
     reason: String? = null,
   ) {
+    updateStatusToFailed(workloadId = workloadId, source = applicationConfig.name.get().removePrefix("airbyte-"), reason = reason)
+  }
+
+  private fun updateStatusToFailed(
+    workloadId: String,
+    source: String,
+    reason: String? = null,
+  ) {
     val request =
       WorkloadFailureRequest(
         workloadId,
-        applicationName.removePrefix("airbyte-"),
+        source,
         reason,
       )
     logger.info { "Attempting to update workload: $workloadId to FAILED." }

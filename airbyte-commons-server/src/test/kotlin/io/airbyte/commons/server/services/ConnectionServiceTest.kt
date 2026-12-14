@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.services
 
-import io.airbyte.api.model.generated.ConnectionStatus
+import io.airbyte.api.server.generated.models.ConnectionStatus
 import io.airbyte.commons.server.handlers.helpers.ConnectionTimelineEventHelper
+import io.airbyte.commons.server.runtime.AirbyteServerConfiguration
+import io.airbyte.commons.server.runtime.AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration.AirbyteServerConnectionLimitsConfiguration
 import io.airbyte.commons.server.scheduler.EventRunner
 import io.airbyte.config.Job
 import io.airbyte.config.JobConfig
@@ -16,13 +18,13 @@ import io.airbyte.data.services.shared.ConnectionAutoDisabledReason
 import io.airbyte.domain.models.ConnectionId
 import io.airbyte.persistence.job.JobNotifier
 import io.airbyte.persistence.job.JobPersistence
-import io.kotest.matchers.booleans.shouldBeFalse
-import io.kotest.matchers.booleans.shouldBeTrue
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import java.time.Duration
@@ -156,10 +158,18 @@ class ConnectionServiceTest {
         jobService,
         jobPersistence,
         jobNotifier,
-        maxDaysBeforeDisable,
-        maxJobsBeforeDisable,
-        maxDaysBeforeWarning,
-        maxJobsBeforeWarning,
+        AirbyteServerConfiguration(
+          connectionLimits =
+            AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+              limits =
+                AirbyteServerConnectionLimitsConfiguration(
+                  maxJobsWarning = maxJobsBeforeWarning.toLong(),
+                  maxDays = maxDaysBeforeDisable.toLong(),
+                  maxJobs = maxJobsBeforeDisable.toLong(),
+                  maxDaysWarning = maxDaysBeforeWarning.toLong(),
+                ),
+            ),
+        ),
       )
 
     private fun mockJob(
@@ -187,7 +197,7 @@ class ConnectionServiceTest {
         every { jobPersistence.getFirstReplicationJob(connectionId) } returns Optional.empty()
         every { jobPersistence.getLastReplicationJob(connectionId) } returns Optional.empty()
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify(exactly = 0) { connectionRepository.getStandardSync(any()) }
         verify(exactly = 0) { connectionRepository.writeStandardSync(any()) }
@@ -203,7 +213,7 @@ class ConnectionServiceTest {
         every { jobPersistence.getFirstReplicationJob(connectionId) } returns Optional.of(firstJob)
         every { jobPersistence.getLastReplicationJob(connectionId) } returns Optional.of(lastJob)
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify(exactly = 0) { connectionRepository.getStandardSync(any()) }
         verify(exactly = 0) { connectionRepository.writeStandardSync(any()) }
@@ -236,7 +246,7 @@ class ConnectionServiceTest {
         every { jobPersistence.getAttemptStats(any(), any()) } returns mockk()
         every { connectionService.disableConnections(any(), any()) } returns mockk()
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeTrue()
+        assertTrue(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify {
           connectionService.disableConnections(
@@ -275,18 +285,17 @@ class ConnectionServiceTest {
         every { jobNotifier.autoDisableConnectionWarning(any(), any()) } just Runs
         every { jobPersistence.getAttemptStats(any(), any()) } returns mockk()
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify { jobNotifier.autoDisableConnectionWarning(failedJob, any()) }
       }
 
       @Test
-      fun `should not send a warning if days threshold is not met`() {
+      fun `should send warning if only job count threshold is met`() {
         val priorFailedJob =
           mockJob(
             id = jobId1,
             status = JobStatus.FAILED,
-            // not long enough ago
             createdAt = timestamp.minus(Duration.ofDays(14)).epochSecond,
           )
         val failedJob =
@@ -311,9 +320,117 @@ class ConnectionServiceTest {
         every { jobNotifier.autoDisableConnectionWarning(any(), any()) } just Runs
         every { jobPersistence.getAttemptStats(any(), any()) } returns mockk()
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
+
+        verify { jobNotifier.autoDisableConnectionWarning(failedJob, any()) }
+      }
+
+      @Test
+      fun `should send warning if only days threshold is met`() {
+        val priorFailedJob =
+          mockJob(
+            id = jobId1,
+            status = JobStatus.FAILED,
+            createdAt = timestamp.minus(Duration.ofDays(20)).epochSecond,
+          )
+        val failedJob =
+          mockJob(
+            id = jobId2,
+            status = JobStatus.FAILED,
+            createdAt = timestamp.epochSecond,
+          )
+        val sync =
+          mockk<StandardSync>(relaxed = true).also {
+            every { it.status } returns StandardSync.Status.ACTIVE
+          }
+
+        every { jobService.countFailedJobsSinceLastSuccessForScope(connectionId.toString()) } returns maxJobsBeforeWarning - 1
+
+        every { jobService.getPriorJobWithStatusForScopeAndJobId(connectionId.toString(), jobId2, JobStatus.FAILED) } returns priorFailedJob
+        every { jobService.lastSuccessfulJobForScope(connectionId.toString()) } returns null
+        every { jobPersistence.getFirstReplicationJob(connectionId) } returns Optional.of(priorFailedJob)
+        every { jobPersistence.getLastReplicationJob(connectionId) } returns Optional.of(failedJob)
+        every { connectionRepository.getStandardSync(connectionId) } returns sync
+        every { jobNotifier.autoDisableConnectionWarning(any(), any()) } just Runs
+        every { jobPersistence.getAttemptStats(any(), any()) } returns mockk()
+
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
+
+        verify(exactly = 1) { jobNotifier.autoDisableConnectionWarning(failedJob, any()) }
+      }
+
+      @Test
+      fun `should not send warning if neither threshold is met`() {
+        val priorFailedJob =
+          mockJob(
+            id = jobId1,
+            status = JobStatus.FAILED,
+            createdAt = timestamp.minus(Duration.ofDays(14)).epochSecond,
+          )
+        val failedJob =
+          mockJob(
+            id = jobId2,
+            status = JobStatus.FAILED,
+            createdAt = timestamp.epochSecond,
+          )
+        val sync =
+          mockk<StandardSync>(relaxed = true).also {
+            every { it.status } returns StandardSync.Status.ACTIVE
+          }
+
+        every { jobService.countFailedJobsSinceLastSuccessForScope(connectionId.toString()) } returns maxJobsBeforeWarning - 1
+
+        every { jobService.getPriorJobWithStatusForScopeAndJobId(connectionId.toString(), jobId2, JobStatus.FAILED) } returns priorFailedJob
+        every { jobService.lastSuccessfulJobForScope(connectionId.toString()) } returns null
+        every { jobPersistence.getFirstReplicationJob(connectionId) } returns Optional.of(priorFailedJob)
+        every { jobPersistence.getLastReplicationJob(connectionId) } returns Optional.of(failedJob)
+        every { connectionRepository.getStandardSync(connectionId) } returns sync
+        every { jobNotifier.autoDisableConnectionWarning(any(), any()) } just Runs
+        every { jobPersistence.getAttemptStats(any(), any()) } returns mockk()
+
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify(exactly = 0) { jobNotifier.autoDisableConnectionWarning(failedJob, any()) }
+      }
+
+      @Test
+      fun `should not resend warning when job threshold was already met by prior job`() {
+        val firstJob =
+          mockJob(
+            id = jobId1,
+            status = JobStatus.FAILED,
+            createdAt = timestamp.minus(Duration.ofDays(2)).epochSecond,
+          )
+        val priorJob =
+          mockJob(
+            id = jobId2,
+            status = JobStatus.FAILED,
+            createdAt = timestamp.minus(Duration.ofDays(1)).epochSecond,
+          )
+        val mostRecentJob =
+          mockJob(
+            id = jobId3,
+            status = JobStatus.FAILED,
+            createdAt = timestamp.epochSecond,
+          )
+        val sync =
+          mockk<StandardSync>(relaxed = true).also {
+            every { it.status } returns StandardSync.Status.ACTIVE
+          }
+
+        every { jobService.countFailedJobsSinceLastSuccessForScope(connectionId.toString()) } returns maxJobsBeforeWarning + 1
+
+        every { jobService.getPriorJobWithStatusForScopeAndJobId(connectionId.toString(), jobId3, JobStatus.FAILED) } returns priorJob
+        every { jobService.lastSuccessfulJobForScope(connectionId.toString()) } returns null
+        every { jobPersistence.getFirstReplicationJob(connectionId) } returns Optional.of(firstJob)
+        every { jobPersistence.getLastReplicationJob(connectionId) } returns Optional.of(mostRecentJob)
+        every { connectionRepository.getStandardSync(connectionId) } returns sync
+        every { jobNotifier.autoDisableConnectionWarning(any(), any()) } just Runs
+        every { jobPersistence.getAttemptStats(any(), any()) } returns mockk()
+
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
+
+        verify(exactly = 0) { jobNotifier.autoDisableConnectionWarning(mostRecentJob, any()) }
       }
 
       @Test
@@ -340,7 +457,7 @@ class ConnectionServiceTest {
         every { jobService.lastSuccessfulJobForScope(connectionId.toString()) } returns null
         every { connectionRepository.getStandardSync(connectionId) } returns sync
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify(exactly = 0) { connectionRepository.writeStandardSync(any()) }
         verify(exactly = 0) { jobNotifier.autoDisableConnection(any(), any()) }
@@ -370,7 +487,7 @@ class ConnectionServiceTest {
         every { jobService.lastSuccessfulJobForScope(connectionId.toString()) } returns null
         every { connectionRepository.getStandardSync(connectionId) } returns sync
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify(exactly = 0) { connectionRepository.writeStandardSync(any()) }
         verify(exactly = 0) { jobNotifier.autoDisableConnection(any(), any()) }
@@ -415,7 +532,7 @@ class ConnectionServiceTest {
         every { jobPersistence.getLastReplicationJob(connectionId) } returns Optional.of(mostRecentJob)
         every { connectionRepository.getStandardSync(connectionId) } returns sync
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify(exactly = 0) { jobNotifier.autoDisableConnectionWarning(any(), any()) }
       }
@@ -434,7 +551,7 @@ class ConnectionServiceTest {
         every { jobService.getPriorJobWithStatusForScopeAndJobId(connectionId.toString(), 1L, JobStatus.FAILED) } returns null
         every { jobService.lastSuccessfulJobForScope(connectionId.toString()) } returns null
 
-        helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp).shouldBeFalse()
+        assertFalse(helper.warnOrDisable(connectionService, connectionIdWrapped, timestamp))
 
         verify(exactly = 0) { connectionRepository.writeStandardSync(any()) }
       }

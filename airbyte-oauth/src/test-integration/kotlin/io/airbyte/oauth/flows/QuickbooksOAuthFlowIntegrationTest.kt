@@ -1,27 +1,25 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.flows
 
-import com.google.common.collect.ImmutableMap
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.SourceOAuthParameter
-import io.airbyte.config.persistence.ConfigNotFoundException
 import io.airbyte.data.services.OAuthService
+import io.airbyte.oauth.AUTH_CODE_KEY
+import io.airbyte.oauth.CLIENT_ID_KEY
+import io.airbyte.oauth.CLIENT_SECRET_KEY
 import io.airbyte.oauth.OAuthFlowImplementation
-import io.airbyte.validation.json.JsonValidationException
+import io.airbyte.oauth.REFRESH_TOKEN_KEY
 import io.github.oshai.kotlinlogging.KotlinLogging
-import org.junit.jupiter.api.Assertions
+import io.mockk.every
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.mockito.ArgumentMatchers
-import org.mockito.Mockito
-import java.io.IOException
 import java.net.http.HttpClient
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Collections
 import java.util.Optional
 import java.util.UUID
 
@@ -39,12 +37,6 @@ class QuickbooksOAuthFlowIntegrationTest : OAuthFlowIntegrationTest() {
   ): OAuthFlowImplementation = QuickbooksOAuthFlow(httpClient)
 
   @Test
-  @Throws(
-    InterruptedException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-  )
   fun testFullOAuthFlow() {
     var limit = 20
     val workspaceId = UUID.randomUUID()
@@ -58,19 +50,16 @@ class QuickbooksOAuthFlowIntegrationTest : OAuthFlowIntegrationTest() {
         .withWorkspaceId(workspaceId)
         .withConfiguration(
           Jsons.jsonNode(
-            java.util.Map.of(
-              "credentials",
-              ImmutableMap
-                .builder<Any, Any>()
-                .put("client_id", credentialsJson["client_id"].asText())
-                .put("client_secret", credentialsJson["client_secret"].asText())
-                .build(),
+            mapOf(
+              "credentials" to
+                mapOf(
+                  CLIENT_ID_KEY to credentialsJson[CLIENT_ID_KEY].asText(),
+                  CLIENT_SECRET_KEY to credentialsJson[CLIENT_SECRET_KEY].asText(),
+                ),
             ),
           ),
         )
-    Mockito
-      .`when`(oauthService.getSourceOAuthParameterOptional(ArgumentMatchers.any(), ArgumentMatchers.any()))
-      .thenReturn(Optional.of(sourceOAuthParameter))
+    every { oauthService.getSourceOAuthParameterOptional(any(), any()) } returns Optional.of(sourceOAuthParameter)
     val url =
       getFlowImplementation(oauthService, httpClient).getSourceConsentUrl(
         workspaceId,
@@ -80,35 +69,34 @@ class QuickbooksOAuthFlowIntegrationTest : OAuthFlowIntegrationTest() {
         null,
         sourceOAuthParameter.configuration,
       )
-    log.info("Waiting for user consent at: {}", url)
+    log.info { "Waiting for user consent at: $url" }
     // TODO: To automate, start a selenium job to navigate to the Consent URL and click on allowing
     // access...
     while (!serverHandler.isSucceeded && limit > 0) {
       Thread.sleep(1000)
       limit -= 1
     }
-    Assertions.assertTrue(serverHandler.isSucceeded, "Failed to get User consent on time")
+    assertTrue(serverHandler.isSucceeded, "Failed to get User consent on time")
     val params =
       flow.completeSourceOAuth(
         workspaceId,
         definitionId,
-        mapOf("code" to serverHandler.paramValue),
+        mapOf(AUTH_CODE_KEY to serverHandler.paramValue),
         REDIRECT_URL,
         sourceOAuthParameter.configuration,
       )
 
-    log.info("Response from completing OAuth Flow is: {}", params.toString())
-    Assertions.assertTrue(params.containsKey("credentials"))
-    val credentials =
-      Collections.unmodifiableMap(params["credentials"] as Map<String, Any>?)
-    Assertions.assertTrue(credentials.containsKey("refresh_token"))
-    Assertions.assertTrue(credentials["refresh_token"].toString().length > 0)
-    Assertions.assertTrue(credentials.containsKey("access_token"))
-    Assertions.assertTrue(credentials["access_token"].toString().length > 0)
-    Assertions.assertTrue(credentials.containsKey("token_expiry_date"))
-    Assertions.assertTrue(credentials["token_expiry_date"].toString().length > 0)
-    Assertions.assertTrue(credentials.containsKey("realm_id"))
-    Assertions.assertTrue(credentials["realm_id"].toString().length > 0)
+    log.info { "Response from completing OAuth Flow is: $params" }
+    assertTrue(params.containsKey("credentials"))
+    val credentials = params["credentials"] as Map<String, Any>?
+    assertTrue(credentials?.containsKey(REFRESH_TOKEN_KEY) ?: false)
+    assertTrue(credentials?.get(REFRESH_TOKEN_KEY)?.toString()?.isNotEmpty() ?: false)
+    assertTrue(credentials?.containsKey("access_token") ?: false)
+    assertTrue(credentials?.get("access_token")?.toString()?.isNotEmpty() ?: false)
+    assertTrue(credentials?.containsKey("token_expiry_date") ?: false)
+    assertTrue(credentials?.get("token_expiry_date").toString().isNotEmpty())
+    assertTrue(credentials?.containsKey("realm_id") ?: false)
+    assertTrue(credentials?.get("realm_id").toString().isNotEmpty())
   }
 
   companion object {

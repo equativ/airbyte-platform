@@ -1,14 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.entitlements
 
 import io.airbyte.api.problems.model.generated.ProblemLicenseEntitlementData
 import io.airbyte.api.problems.throwable.generated.LicenseEntitlementProblem
+import io.airbyte.commons.entitlements.models.ConfigTemplateEntitlement
 import io.airbyte.config.ActorType
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.SourceService
+import io.airbyte.domain.models.OrganizationId
 import io.micronaut.cache.annotation.Cacheable
 import jakarta.inject.Singleton
 import java.util.UUID
@@ -105,7 +107,8 @@ open class LicenseEntitlementChecker(
       ActorType.DESTINATION -> destinationService.getStandardDestinationDefinition(actorDefinitionId).enterprise
     }
 
-  private fun checkConfigTemplateEntitlement(organizationId: UUID): Boolean = entitlementService.hasConfigTemplateEntitlements(organizationId)
+  private fun checkConfigTemplateEntitlement(organizationId: UUID): Boolean =
+    entitlementService.checkEntitlement(OrganizationId(organizationId), ConfigTemplateEntitlement).isEntitled
 
   private fun checkConnectorEntitlements(
     organizationId: UUID,
@@ -113,7 +116,12 @@ open class LicenseEntitlementChecker(
     actorDefinitionIds: List<UUID>,
   ): Map<UUID, Boolean> {
     val enterpriseConnectorIds = actorDefinitionIds.filter { isEnterpriseConnector(actorType, it) }
-    val grantedEnterpriseConnectorMap = entitlementService.hasEnterpriseConnectorEntitlements(organizationId, actorType, enterpriseConnectorIds)
+    val grantedEnterpriseConnectorMap =
+      entitlementService.hasEnterpriseConnectorEntitlements(
+        OrganizationId(organizationId),
+        actorType,
+        enterpriseConnectorIds,
+      )
 
     // non-enterprise connectors are always granted
     return actorDefinitionIds.associateWith { grantedEnterpriseConnectorMap.getOrDefault(it, true) }

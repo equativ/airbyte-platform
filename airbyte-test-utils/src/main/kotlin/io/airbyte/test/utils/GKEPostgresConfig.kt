@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.test.utils
@@ -10,11 +10,9 @@ import io.airbyte.db.factory.DatabaseDriver
 import io.airbyte.db.jdbc.JdbcUtils
 import org.jooq.DSLContext
 import org.postgresql.PGProperty
-import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.sql.SQLException
 import javax.sql.DataSource
 
 /**
@@ -60,11 +58,10 @@ internal object GKEPostgresConfig {
       password,
       DatabaseDriver.POSTGRESQL.driverClassName,
       "jdbc:postgresql://$cloudSqlInstanceIp:5432/$databaseName",
-      java.util.Map.of(PGProperty.CONNECT_TIMEOUT.getName(), "60"),
+      mapOf(PGProperty.CONNECT_TIMEOUT.getName() to "60"),
     )
 
   @JvmStatic
-  @Throws(SQLException::class, IOException::class)
   fun runSqlScript(
     scriptFilePath: Path,
     db: Database,

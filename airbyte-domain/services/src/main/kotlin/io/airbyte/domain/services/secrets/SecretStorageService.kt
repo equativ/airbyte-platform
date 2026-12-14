@@ -1,17 +1,25 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.domain.services.secrets
 
 import com.fasterxml.jackson.databind.JsonNode
+import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.model.generated.ProblemResourceData
+import io.airbyte.api.problems.throwable.generated.BadRequestProblem
 import io.airbyte.api.problems.throwable.generated.ResourceNotFoundProblem
-import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
 import io.airbyte.config.secrets.SecretCoordinate
-import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate.Companion.DEFAULT_VERSION
 import io.airbyte.config.secrets.SecretsRepositoryReader
-import io.airbyte.config.secrets.SecretsRepositoryWriter
+import io.airbyte.config.secrets.persistence.AwsSecretsManagerRuntimeConfiguration
+import io.airbyte.config.secrets.persistence.GoogleSecretsManagerRuntimeConfig
+import io.airbyte.config.secrets.persistence.RuntimeConfigError
+import io.airbyte.config.secrets.persistence.VaultSecretsManagerRuntimeConfiguration
+import io.airbyte.data.repositories.DataplaneGroupRepository
+import io.airbyte.data.repositories.DataplaneRepository
+import io.airbyte.data.repositories.WorkspaceRepository
+import io.airbyte.domain.models.OrganizationId
 import io.airbyte.domain.models.PatchField.Companion.toPatch
 import io.airbyte.domain.models.SecretReference
 import io.airbyte.domain.models.SecretReferenceScopeType
@@ -20,6 +28,7 @@ import io.airbyte.domain.models.SecretStorage.Companion.DEFAULT_SECRET_STORAGE_I
 import io.airbyte.domain.models.SecretStorageCreate
 import io.airbyte.domain.models.SecretStorageId
 import io.airbyte.domain.models.SecretStorageScopeType
+import io.airbyte.domain.models.SecretStorageType
 import io.airbyte.domain.models.SecretStorageWithConfig
 import io.airbyte.domain.models.UserId
 import io.airbyte.domain.models.WorkspaceId
@@ -31,6 +40,7 @@ import io.airbyte.featureflag.UseRuntimeSecretPersistence
 import io.airbyte.featureflag.Workspace
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Singleton
+import secrets.persistence.AzureKeyVaultRuntimeConfiguration
 import java.util.UUID
 import io.airbyte.data.services.OrganizationService as OrganizationRepository
 import io.airbyte.data.services.SecretReferenceService as SecretReferenceRepository
@@ -47,10 +57,11 @@ open class SecretStorageService(
   private val organizationRepository: OrganizationRepository,
   private val secretReferenceRepository: SecretReferenceRepository,
   private val secretsRepositoryReader: SecretsRepositoryReader,
-  private val secretsRepositoryWriter: SecretsRepositoryWriter,
   private val secretConfigService: SecretConfigService,
-  private val secretReferenceService: SecretReferenceService,
   private val featureFlagClient: FeatureFlagClient,
+  private val workspaceRepository: WorkspaceRepository,
+  private val dataplaneRepository: DataplaneRepository,
+  private val dataplaneGroupRepository: DataplaneGroupRepository,
 ) {
   /**
    * Get the secret storage for a given ID.
@@ -63,43 +74,9 @@ open class SecretStorageService(
       ?: throw ResourceNotFoundProblem(ProblemResourceData().resourceType(SecretStorage::class.simpleName).resourceId(id.value.toString()))
 
   /**
-   * Writes the credentials for the new secret storage to the default secret persistence.
-   * All credentials for custom secret storages are stored in the default secret persistence.
-   */
-  private fun writeStorageCredentials(
-    secretStorageCreate: SecretStorageCreate,
-    storageConfig: JsonNode?,
-    secretStorageId: SecretStorageId,
-    currentUserId: UserId?,
-  ) {
-    if (storageConfig == null) {
-      // No config to store
-      return
-    }
-
-    val secretCoordinate =
-      secretsRepositoryWriter.storeInDefaultPersistence(
-        SecretCoordinate.AirbyteManagedSecretCoordinate(
-          "storage_${secretStorageCreate.scopeType.name.lowercase()}",
-          secretStorageCreate.scopeId,
-          DEFAULT_VERSION,
-        ),
-        Jsons.serialize(storageConfig),
-      )
-
-    secretReferenceService.createSecretConfigAndReference(
-      DEFAULT_SECRET_STORAGE_ID,
-      externalCoordinate = secretCoordinate.fullCoordinate,
-      airbyteManaged = true,
-      currentUserId = currentUserId,
-      scopeType = SecretReferenceScopeType.SECRET_STORAGE,
-      scopeId = secretStorageId.value,
-      hydrationPath = null,
-    )
-  }
-
-  /**
    * Create a new secret storage.
+   * Note: This method only creates the secret storage metadata. The caller is responsible for
+   * storing the credentials using SecretStorageCredentialsService.writeStorageCredentials().
    */
   fun createSecretStorage(
     secretStorageCreate: SecretStorageCreate,
@@ -108,10 +85,65 @@ open class SecretStorageService(
     if (!secretStorageCreate.configuredFromEnvironment && storageConfig == null) {
       throw IllegalArgumentException("Storage config must be provided when `configuredFromEnvironment` is false")
     }
+    storageConfig?.let { validateStorageConfig(secretStorageCreate.storageType, it) }
 
-    val secretStorage = secretStorageRepository.create(secretStorageCreate)
-    writeStorageCredentials(secretStorageCreate, storageConfig, secretStorage.id, secretStorageCreate.createdBy)
-    return secretStorage
+    return secretStorageRepository.create(secretStorageCreate)
+  }
+
+  /**
+   * The config is persisted verbatim and only parsed when the storage is first used, where every
+   * storage type hydrates it via [io.airbyte.commons.json.Jsons.deserializeToStringMap] into a flat
+   * string map. Rejecting malformed configs here surfaces the error to the caller at creation time
+   * instead of failing every later secret operation scoped to this storage.
+   */
+  private fun validateStorageConfig(
+    storageType: SecretStorageType,
+    storageConfig: JsonNode,
+  ) {
+    if (!storageConfig.isObject) {
+      throw BadRequestProblem(ProblemMessageData().message("Secret storage config must be a JSON object."))
+    }
+
+    val nonStringKeys =
+      storageConfig
+        .fields()
+        .asSequence()
+        .filter { !it.value.isTextual }
+        .map { it.key }
+        .sorted()
+        .toList()
+    if (nonStringKeys.isNotEmpty()) {
+      throw BadRequestProblem(
+        ProblemMessageData().message(
+          "Secret storage config must be a flat map of string values. Keys with non-string values: $nonStringKeys",
+        ),
+      )
+    }
+
+    val validator =
+      when (storageType) {
+        SecretStorageType.AZURE_KEY_VAULT -> AzureKeyVaultRuntimeConfiguration
+        SecretStorageType.GOOGLE_SECRET_MANAGER -> GoogleSecretsManagerRuntimeConfig
+        SecretStorageType.VAULT -> VaultSecretsManagerRuntimeConfiguration
+        SecretStorageType.AWS_SECRETS_MANAGER -> AwsSecretsManagerRuntimeConfiguration
+        SecretStorageType.LOCAL_TESTING -> null
+      }
+    val configMap = storageConfig.fields().asSequence().associate { it.key to it.value.asText() }
+    when (val error = validator?.validate(configMap)) {
+      is RuntimeConfigError.MissingKeys ->
+        throw BadRequestProblem(
+          ProblemMessageData().message(
+            "Secret storage config for $storageType is missing required keys: ${error.keys}",
+          ),
+        )
+      is RuntimeConfigError.InvalidValue ->
+        throw BadRequestProblem(
+          ProblemMessageData().message(
+            "Secret storage config has invalid ${error.key} '${error.value}'. Valid values: ${error.validValues}",
+          ),
+        )
+      null -> {}
+    }
   }
 
   /**
@@ -173,26 +205,9 @@ open class SecretStorageService(
       return null
     }
 
-    val orgStorage =
-      secretStorageRepository
-        .listByScopeTypeAndScopeId(SecretStorageScopeType.ORGANIZATION, orgId)
-        .filterNot { it.tombstone }
-        .firstOrNull()
-    if (orgStorage != null) {
-      return orgStorage
-    }
-
-    if (featureFlagClient.boolVariation(UseRuntimeSecretPersistence, Organization(orgId))) {
-      logger.info { "Runtime secret persistence flag is enabled for organization $orgId. Skipping default secret storage lookup." }
-      return null
-    }
-
-    return secretStorageRepository.findById(SecretStorage.DEFAULT_SECRET_STORAGE_ID)
-      ?: throw ResourceNotFoundProblem(
-        ProblemResourceData()
-          .resourceType(SecretStorage::class.simpleName)
-          .resourceId(SecretStorage.DEFAULT_SECRET_STORAGE_ID.toString()),
-      )
+    // If there's no workspace-specific secret storage, look for an organization-specific one.
+    // This also handles falling back to the default secret storage if no organization-specific storage exists.
+    return getByOrganizationId(OrganizationId(orgId))
   }
 
   /**
@@ -233,5 +248,105 @@ open class SecretStorageService(
       secretStorage,
       config,
     )
+  }
+
+  /**
+   * Get the secret storage that an org is configured to use for storing secrets.
+   *
+   * If the organization has the runtime secret persistence feature flag enabled and there is no scoped secret storage,
+   * return null so that the default secret storage is not used.
+   *
+   * @param organizationId the org to get the secret storage for
+   * @return the secret storage for the organization, or null if none exists
+   */
+  @JvmName("getByOrganizationId")
+  fun getByOrganizationId(organizationId: OrganizationId): SecretStorage {
+    val orgStorage =
+      secretStorageRepository
+        .listByScopeTypeAndScopeId(SecretStorageScopeType.ORGANIZATION, organizationId.value)
+        .filterNot { it.tombstone }
+        .firstOrNull()
+    if (orgStorage != null) {
+      return orgStorage
+    }
+
+    return secretStorageRepository.findById(DEFAULT_SECRET_STORAGE_ID)
+      ?: throw ResourceNotFoundProblem(
+        ProblemResourceData()
+          .resourceType(SecretStorage::class.simpleName)
+          .resourceId(DEFAULT_SECRET_STORAGE_ID.toString()),
+      )
+  }
+
+  /**
+   * Returns the secret storages used by the workspaces in the data plane's region, without duplicates.
+   * If the region has no workspaces, returns the organization's storage.
+   * Leaves out the deployment default unless the region is Airbyte-managed.
+   */
+  fun listForDataplane(serviceAccountId: UUID): List<SecretStorage> {
+    val dataplane =
+      dataplaneRepository.findByServiceAccountId(serviceAccountId)
+        ?: throw ResourceNotFoundProblem(ProblemResourceData().resourceType("Dataplane").resourceId(serviceAccountId.toString()))
+    val dataplaneGroup =
+      dataplaneGroupRepository.findById(dataplane.dataplaneGroupId).orElseThrow {
+        ResourceNotFoundProblem(ProblemResourceData().resourceType("DataplaneGroup").resourceId(dataplane.dataplaneGroupId.toString()))
+      }
+
+    val secretStorages = listForDataplaneGroup(OrganizationId(dataplaneGroup.organizationId), dataplane.dataplaneGroupId)
+
+    // A customer's own data plane has only the customer's credentials, so it can't open the deployment default.
+    if (dataplaneGroup.organizationId == DEFAULT_ORGANIZATION_ID) {
+      return secretStorages
+    }
+    return secretStorages.filterNot { it.id == DEFAULT_SECRET_STORAGE_ID }
+  }
+
+  /**
+   * Returns the names of the given secret storages that belong to the organization or are the deployment default.
+   */
+  fun getNamesForOrganization(
+    organizationId: OrganizationId,
+    ids: Set<SecretStorageId>,
+  ): Map<SecretStorageId, String> =
+    ids
+      .mapNotNull { secretStorageRepository.findById(it) }
+      .filter { !it.tombstone && belongsTo(it, organizationId) }
+      .associate { it.id to it.descriptor }
+
+  private fun belongsTo(
+    secretStorage: SecretStorage,
+    organizationId: OrganizationId,
+  ): Boolean =
+    when {
+      secretStorage.isDefault() -> true
+      secretStorage.scopeType == SecretStorageScopeType.ORGANIZATION -> secretStorage.scopeId == organizationId.value
+      else ->
+        organizationRepository
+          .getOrganizationForWorkspaceId(secretStorage.scopeId)
+          .map { it.organizationId == organizationId.value }
+          .orElse(false)
+    }
+
+  private fun listForDataplaneGroup(
+    organizationId: OrganizationId,
+    dataplaneGroupId: UUID,
+  ): List<SecretStorage> {
+    val workspaces = workspaceRepository.findByOrganizationIdAndDataplaneGroupIdAndTombstoneFalse(organizationId.value, dataplaneGroupId)
+    if (workspaces.isEmpty()) {
+      return listOf(getByOrganizationId(organizationId))
+    }
+
+    // No storage means the deployment default, except on the legacy runtime persistence, which has no storage ID.
+    val fallback by lazy {
+      if (featureFlagClient.boolVariation(UseRuntimeSecretPersistence, Organization(organizationId.value))) {
+        null
+      } else {
+        secretStorageRepository.findById(DEFAULT_SECRET_STORAGE_ID)
+      }
+    }
+
+    return workspaces
+      .mapNotNull { getByWorkspaceId(WorkspaceId(checkNotNull(it.id))) ?: fallback }
+      .distinctBy { it.id }
   }
 }

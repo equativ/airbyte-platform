@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
@@ -20,6 +20,7 @@ import io.airbyte.container.orchestrator.tracker.StreamStatusCompletionTracker
 import io.airbyte.container.orchestrator.tracker.ThreadedTimeTracker
 import io.airbyte.container.orchestrator.worker.filter.FieldSelector
 import io.airbyte.container.orchestrator.worker.model.adapter.AirbyteJsonRecordAdapter
+import io.airbyte.container.orchestrator.worker.state.StateEnricher
 import io.airbyte.mappers.application.RecordMapper
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator
 import io.airbyte.metrics.MetricClient
@@ -44,6 +45,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.spyk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -87,6 +89,9 @@ class ReplicationWorkerHelperTest {
   lateinit var context: ReplicationContextProvider.Context
 
   @MockK(relaxed = true)
+  lateinit var stateEnricher: StateEnricher
+
+  @MockK(relaxed = true)
   lateinit var destinationCatalogGenerator: DestinationCatalogGenerator
 
   @MockK(relaxed = true)
@@ -110,6 +115,7 @@ class ReplicationWorkerHelperTest {
     every { destinationCatalogGenerator.generateDestinationCatalog(configuredCatalog) } answers {
       DestinationCatalogGenerator.CatalogGenerationResult(configuredCatalog, emptyMap())
     }
+    every { stateEnricher.enrich(any()) } answers { firstArg<AirbyteMessage>() }
   }
 
   @Test
@@ -196,6 +202,17 @@ class ReplicationWorkerHelperTest {
   }
 
   @Test
+  fun `unexpected fields are tracked before filtering and schema validation`() {
+    val msg = mockk<AirbyteMessage>(relaxed = true)
+    helper.internalProcessMessageFromSource(msg)
+    verifyOrder {
+      fieldSelector.trackUnexpectedFields(msg)
+      fieldSelector.filterSelectedFields(msg)
+      fieldSelector.validateSchema(msg)
+    }
+  }
+
+  @Test
   fun `stream status tracker is called on source messages`() {
     val msg = mockk<AirbyteMessage>(relaxed = true)
     helper.internalProcessMessageFromSource(msg)
@@ -260,6 +277,7 @@ class ReplicationWorkerHelperTest {
           recordMapper,
           replicationWorkerState,
           context,
+          stateEnricher,
           destinationCatalogGenerator,
           metricClient,
         ),

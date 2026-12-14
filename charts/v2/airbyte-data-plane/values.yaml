@@ -19,6 +19,8 @@ imagePullSecrets: []
 # This is to override the chart name.
 nameOverride: ""
 fullnameOverride: ""
+# -- Namespace to use for namespaced resources and service discovery.
+namespaceOverride: ""
 
 # This section builds out the service account more information can be found here: https://kubernetes.io/docs/concepts/security/service-accounts/
 serviceAccount:
@@ -42,7 +44,8 @@ edition: "community"
 
 dataPlane:
   secretName: ""
-  id: "local"
+  # -- The data plane's UUID. Used only to show authentication failures on that data plane's health; leave empty to send nothing.
+  id: ""
   controlPlaneAuthEndpoint: ""
   serviceAccountEmail: ""
   serviceAccountCredentialsPath: ""
@@ -54,15 +57,9 @@ dataPlane:
   clientSecretSecretName: ""
   clientSecretSecretKey: ""
 
-enterprise:
-  # -- Secret name where an Airbyte license key is stored
-  secretName: ""
-  # -- The key within `licenseKeySecretName` where the Airbyte license key is stored
-  licenseKey: ""
-  licenseKeySecretKey: ""
-
 logging:
   level: info
+  platformLogFormat: "json"
   httpAccessLogsEnabled: false
   log4jConfigFile: ""
 
@@ -83,6 +80,7 @@ secretsManager:
 
   #googleSecretManager:
   #  projectId: <project-id>
+  #  region: "" ## e.g. us-central1
   #  credentialsSecretKey: gcp.json
 
   #azureKeyVault:
@@ -106,11 +104,12 @@ storage:
     accessKeyId: minio 
     secretAccessKey: "minio123"
 
-  bucket: 
+  bucket:
     log: airbyte-bucket
     state: airbyte-bucket
     workloadOutput: airbyte-bucket
     activityPayload: airbyte-bucket
+    auditLogging: airbyte-bucket
 
   # S3
   #s3:
@@ -242,6 +241,8 @@ tracking:
 micronaut:
   environments: ["k8s"]
 
+worker: {}
+
 workloadApiServer:
   secretName: ""
   bearerToken: token
@@ -254,7 +255,9 @@ workloadLauncher:
 
   debug:
     enabled: false
-    remoteDebugPort: 5005
+
+  management:
+    port: 8085
 
   image:
     repository: airbyte/workload-launcher
@@ -344,7 +347,7 @@ workloadLauncher:
   livenessProbe:
     httpGet:
       path: /health/liveness
-      port: heartbeat
+      port: management
     initialDelaySeconds: 30
     periodSeconds: 10
     timeoutSeconds: 1
@@ -354,7 +357,7 @@ workloadLauncher:
   readinessProbe:
     httpGet:
       path: /health/readiness
-      port: heartbeat
+      port: management
     initialDelaySeconds: 10
     periodSeconds: 10
     timeoutSeconds: 1
@@ -381,3 +384,55 @@ workloadLauncher:
   affinity: {}
 
     
+# AWS assume-role credentials for the infra-worker (Pulumi S3 state access).
+# Defaults match the control-plane chart: both keys come from `airbyte-secrets`
+# under the plain `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` names already
+# present in the data-plane clusters' synced secret.
+aws:
+  secretName: ""
+  assumeRole:
+    accessKeyIdSecretKey: ""
+    secretAccessKeySecretKey: ""
+    secretName: ""
+
+# Dataplane infra-worker. Off by default. only enabled on privatelink dataplane
+# clusters that need to create per-customer Kubernetes NetworkPolicies via Pulumi.
+# When enabled, runs in DATAPLANE mode and polls the per-dataplane Temporal task
+# queue for NetworkPolicy create/delete activities dispatched from the control plane.
+infraWorker:
+  enabled: false
+
+  # KSA the infra-worker pod runs under. Matches the control-plane convention
+  # (`infra-worker-sa`). Pre-create the KSA in the release namespace before
+  # deploy — the chart does not create it.
+  serviceAccountName: infra-worker-sa
+
+  replicaCount: 1
+
+  image:
+    registry: ""
+    repository: airbyte/infra-worker
+    pullPolicy: IfNotPresent
+    tag: ""
+
+  management:
+    port: 8085
+
+  # Namespace whose NetworkPolicies the worker may CRUD via Pulumi.
+  networkPolicyNamespace: jobs
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1
+      memory: 3Gi
+
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+
+  # Additional env vars merged into the container env. Used in prod to wire
+  # Pulumi state bucket + AWS assume-role creds + PULUMI_CONFIG_PASSPHRASE.
+  extraEnv: []

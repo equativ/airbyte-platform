@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pipeline.stages
 
-import datadog.trace.api.Trace
+import io.airbyte.config.ConnectInput
 import io.airbyte.config.WorkloadType
 import io.airbyte.featureflag.Context
 import io.airbyte.metrics.MetricClient
@@ -20,12 +20,15 @@ import io.airbyte.workers.models.SpecInput
 import io.airbyte.workers.serde.PayloadDeserializer
 import io.airbyte.workload.launcher.metrics.MeterFilterFactory
 import io.airbyte.workload.launcher.pipeline.stages.model.CheckPayload
+import io.airbyte.workload.launcher.pipeline.stages.model.ConnectPayload
 import io.airbyte.workload.launcher.pipeline.stages.model.DiscoverCatalogPayload
 import io.airbyte.workload.launcher.pipeline.stages.model.LaunchStage
 import io.airbyte.workload.launcher.pipeline.stages.model.LaunchStageIO
 import io.airbyte.workload.launcher.pipeline.stages.model.SpecPayload
 import io.airbyte.workload.launcher.pipeline.stages.model.SyncPayload
 import io.airbyte.workload.launcher.pipeline.stages.model.WorkloadPayload
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import reactor.core.publisher.Mono
@@ -42,13 +45,16 @@ open class BuildInputStage(
   metricClient: MetricClient,
   private val ffCtxMapper: InputFeatureFlagContextMapper,
 ) : LaunchStage(metricClient) {
-  @Trace(operationName = MeterFilterFactory.LAUNCH_PIPELINE_STAGE_OPERATION_NAME, resourceName = "BuildInputStage")
+  @WithSpan(MeterFilterFactory.LAUNCH_PIPELINE_STAGE_OPERATION_NAME)
   @Instrument(
     start = "WORKLOAD_STAGE_START",
     end = "WORKLOAD_STAGE_DONE",
     tags = [Tag(key = MetricTags.STAGE_NAME_TAG, value = "build")],
   )
-  override fun apply(input: LaunchStageIO): Mono<LaunchStageIO> = super.apply(input)
+  override fun apply(input: LaunchStageIO): Mono<LaunchStageIO> {
+    Span.current().setAttribute("resource.name", "BuildInputStage")
+    return super.apply(input)
+  }
 
   override fun applyStage(input: LaunchStageIO): LaunchStageIO {
     val built = buildPayload(input.msg.workloadInput, input.msg.workloadType)
@@ -87,8 +93,9 @@ open class BuildInputStage(
         SpecPayload(parsed)
       }
 
-      else -> {
-        throw NotImplementedError("Unimplemented workload type: $type")
+      WorkloadType.CONNECT -> {
+        val parsed: ConnectInput = deserializer.toConnectInput(rawPayload)
+        ConnectPayload(parsed)
       }
     }
 
@@ -98,5 +105,6 @@ open class BuildInputStage(
       is DiscoverCatalogPayload -> ffCtxMapper.map(payload.input)
       is SpecPayload -> ffCtxMapper.map(payload.input)
       is SyncPayload -> ffCtxMapper.map(payload.input)
+      is ConnectPayload -> ffCtxMapper.map(payload.input)
     }
 }

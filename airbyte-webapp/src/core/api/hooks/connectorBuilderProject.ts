@@ -1,48 +1,64 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import isArray from "lodash/isArray";
+import { useCallback } from "react";
 
+import { DEFAULT_JSON_MANIFEST_VALUES_WITH_STREAM } from "area/connectorBuilder/components/constants";
+import { useCurrentOrganizationId } from "area/organization/utils";
 import { useCurrentWorkspaceId } from "area/workspace/utils";
-import { sourceDefinitionKeys } from "core/api";
+import { HttpError, sourceDefinitionKeys, useDefaultWorkspaceInOrganization } from "core/api";
+import { useFormatError } from "core/errors";
+import { Action, Namespace, useAnalyticsService } from "core/services/analytics";
+import { useExperiment } from "core/services/Experiment";
+import { useNotificationService } from "core/services/Notification";
 
-import { useBuilderResolveManifestQuery } from "./connectorBuilderApi";
 import {
+  checkContribution,
   createConnectorBuilderProject,
   createDeclarativeSourceDefinitionManifest,
   deleteConnectorBuilderProject,
+  fullResolveManifestBuilderProject,
+  generateContribution,
+  getConnectorBuilderCapabilities,
   getConnectorBuilderProject,
+  getConnectorBuilderProjectIdForDefinitionId,
+  getDeclarativeManifestBaseImage,
   listConnectorBuilderProjects,
   listDeclarativeManifests,
   publishConnectorBuilderProject,
   readConnectorBuilderProjectStream,
+  resolveManifestBuilderProject,
   updateConnectorBuilderProject,
   updateConnectorBuilderProjectTestingValues,
   updateDeclarativeManifestVersion,
-  getDeclarativeManifestBaseImage,
   createForkedConnectorBuilderProject,
-  getConnectorBuilderProjectIdForDefinitionId,
-  fullResolveManifestBuilderProject,
 } from "../generated/AirbyteClient";
 import { SCOPE_WORKSPACE } from "../scopes";
 import {
-  ConnectorBuilderProjectIdWithWorkspaceId,
-  DeclarativeManifestVersionRead,
-  ConnectorBuilderProjectRead,
-  SourceDefinitionIdBody,
+  BaseActorDefinitionVersionInfo,
+  BuilderProjectForDefinitionResponse,
+  CheckContributionRead,
+  CheckContributionRequestBody,
+  ConnectorBuilderProjectDetailsRead,
   ConnectorBuilderProjectFullResolveRequestBody,
-  ConnectorBuilderProjectStreamReadRequestBody,
+  ConnectorBuilderProjectIdWithWorkspaceId,
+  ConnectorBuilderProjectRead,
   ConnectorBuilderProjectStreamRead,
-  ConnectorBuilderProjectTestingValuesUpdate,
-  ConnectorBuilderProjectTestingValues,
+  DeclarativeManifest,
+  ConnectorBuilderProjectStreamReadRequestBody,
   ConnectorBuilderProjectStreamReadSlicesItem,
   ConnectorBuilderProjectStreamReadSlicesItemPagesItem,
   ConnectorBuilderProjectStreamReadSlicesItemStateItem,
-  DeclarativeManifestRequestBody,
-  DeclarativeManifestBaseImageRead,
-  BaseActorDefinitionVersionInfo,
+  ConnectorBuilderProjectTestingValues,
+  ConnectorBuilderProjectTestingValuesUpdate,
   ContributionInfo,
-  ConnectorBuilderProjectDetailsRead,
+  DeclarativeManifestBaseImageRead,
+  DeclarativeManifestRequestBody,
+  DeclarativeManifestVersionRead,
+  GenerateContributionRequestBody,
   SourceDefinitionId,
-  BuilderProjectForDefinitionResponse,
+  SourceDefinitionIdBody,
+  KnownExceptionInfo,
+  ConnectorBuilderCapabilities,
 } from "../types/AirbyteClient";
 import {
   ConditionalStreamsType,
@@ -66,7 +82,11 @@ const connectorBuilderProjectsKeys = {
   getBaseImage: (version: string) => [...connectorBuilderProjectsKeys.all, "getBaseImage", version] as const,
   getProjectForDefinition: (sourceDefinitionId: string | undefined) =>
     [...connectorBuilderProjectsKeys.all, "getProjectByDefinition", sourceDefinitionId] as const,
+  resolveSuspense: (manifest?: DeclarativeManifest) =>
+    [...connectorBuilderProjectsKeys.all, "resolveSuspense", { manifest }] as const,
   fullResolve: (projectId?: string) => ["builder_project_full_resolve", projectId] as const,
+  checkContribution: (imageName?: string) =>
+    [...connectorBuilderProjectsKeys.all, "checkContribution", { imageName }] as const,
 };
 
 export interface BuilderProject {
@@ -74,7 +94,8 @@ export interface BuilderProject {
   version: "draft" | number;
   sourceDefinitionId?: string;
   id: string;
-  updatedAt: number;
+  // absent when the project was read at a specific manifest version
+  updatedAt?: number;
   hasDraft?: boolean;
   baseActorDefinitionVersionInfo?: BaseActorDefinitionVersionInfo;
   contributionInfo?: ContributionInfo;
@@ -91,14 +112,19 @@ export interface BuilderProjectWithManifest {
 
 export const useListBuilderProjects = () => {
   const requestOptions = useRequestOptions();
-  const workspaceId = useCurrentWorkspaceId();
+  const currentWorkspaceId = useCurrentWorkspaceId();
+  const defaultWorkspaceId = useDefaultWorkspaceInOrganization(useCurrentOrganizationId());
+  const workspaceId = currentWorkspaceId || defaultWorkspaceId?.workspaceId;
 
   return useSuspenseQuery(
-    connectorBuilderProjectsKeys.list(workspaceId),
+    connectorBuilderProjectsKeys.list(workspaceId || ""),
     async () =>
-      (await listConnectorBuilderProjects({ workspaceId }, requestOptions)).projects.map(
-        convertProjectDetailsReadToBuilderProject
-      ),
+      (
+        await listConnectorBuilderProjects(
+          { workspaceId: workspaceId || defaultWorkspaceId?.workspaceId || "" },
+          requestOptions
+        )
+      ).projects.map(convertProjectDetailsReadToBuilderProject),
     {
       refetchOnMount: "always",
     }
@@ -251,7 +277,7 @@ export const useBuilderProject = (builderProjectId: string) => {
 
 export const useResolvedBuilderProjectVersion = (projectId: string, version?: number) => {
   const requestOptions = useRequestOptions();
-  const resolveManifestQuery = useBuilderResolveManifestQuery();
+  const resolveManifestQuery = useBuilderProjectResolveManifestQuery();
   const workspaceId = useCurrentWorkspaceId();
 
   return useQuery(
@@ -522,6 +548,58 @@ export const useBuilderProjectReadStream = (
   );
 };
 
+export const useBuilderProjectResolveManifestQuery = () => {
+  const requestOptions = useRequestOptions();
+  const workspaceId = useCurrentWorkspaceId();
+  return (manifest: DeclarativeManifest, projectId?: string) =>
+    resolveManifestBuilderProject({ workspaceId, builderProjectId: projectId, manifest }, requestOptions);
+};
+
+export const useBuilderProjectResolvedManifestSuspense = (manifest?: DeclarativeManifest, projectId?: string) => {
+  const resolveManifestQuery = useBuilderProjectResolveManifestQuery();
+
+  return useSuspenseQuery(connectorBuilderProjectsKeys.resolveSuspense(manifest), async () => {
+    if (!manifest) {
+      return DEFAULT_JSON_MANIFEST_VALUES_WITH_STREAM;
+    }
+    try {
+      return (await resolveManifestQuery(manifest, projectId)).manifest as DeclarativeComponentSchema;
+    } catch {
+      return null;
+    }
+  });
+};
+
+export const useResolveManifest = () => {
+  const workspaceId = useCurrentWorkspaceId();
+  const requestOptions = useRequestOptions();
+
+  const mutation = useMutation(
+    ({ manifestToResolve, projectId }: { manifestToResolve: DeclarativeComponentSchema; projectId?: string }) => {
+      return resolveManifestBuilderProject(
+        {
+          workspaceId,
+          builderProjectId: projectId,
+          manifest: {
+            ...manifestToResolve,
+            // normalize the manifest in the CDK to produce properly linked fields and parent stream references
+            __should_normalize: true,
+            __should_migrate: true,
+          },
+        },
+        requestOptions
+      );
+    }
+  );
+
+  return {
+    resolveManifest: mutation.mutateAsync, // Returns a promise that resolves with the result or rejects with error
+    isResolving: mutation.isLoading,
+    resolveError: mutation.error as HttpError<KnownExceptionInfo> | null,
+    resetResolveState: mutation.reset,
+  };
+};
+
 export const useBuilderProjectFullResolveManifest = (params: ConnectorBuilderProjectFullResolveRequestBody) => {
   const requestOptions = useRequestOptions();
 
@@ -661,4 +739,96 @@ export const useGetBuilderProjectIdByDefinitionId = (sourceDefinitionId: string 
       };
     }
   );
+};
+
+export const GENERATE_CONTRIBUTION_NOTIFICATION_ID = "generate-contribution-notification";
+
+export const useBuilderGenerateContribution = () => {
+  const requestOptions = useRequestOptions();
+  const formatError = useFormatError();
+  const { registerNotification } = useNotificationService();
+  const analyticsService = useAnalyticsService();
+
+  return useMutation((params: GenerateContributionRequestBody) => generateContribution(params, requestOptions), {
+    onSuccess: (_date, params) => {
+      analyticsService.track(Namespace.CONNECTOR_BUILDER, Action.CONTRIBUTE_SUCCESS, {
+        actionDescription: "Connector contribution successfully submitted to airbyte repo",
+        connector_name: params.name,
+        connector_image_name: params.connector_image_name,
+      });
+    },
+    onError: (error: Error, params) => {
+      const errorMessage = formatError(error);
+      registerNotification({
+        id: GENERATE_CONTRIBUTION_NOTIFICATION_ID,
+        type: "error",
+        text: errorMessage,
+      });
+      analyticsService.track(Namespace.CONNECTOR_BUILDER, Action.CONTRIBUTE_FAILURE, {
+        actionDescription: "Connector contribution failed to be submitted to airbyte repo",
+        status_code: error instanceof HttpError ? error.status : undefined,
+        error_message: errorMessage,
+        connector_name: params.name,
+        connector_image_name: params.connector_image_name,
+      });
+    },
+  });
+};
+
+export const useBuilderCheckContribution = () => {
+  const requestOptions = useRequestOptions();
+  const queryClient = useQueryClient();
+
+  const getCachedCheck = useCallback(
+    (params: CheckContributionRequestBody) => {
+      const queryKey = connectorBuilderProjectsKeys.checkContribution(params.connector_image_name);
+      return queryClient.getQueryData<CheckContributionRead>(queryKey);
+    },
+    [queryClient]
+  );
+
+  const fetchContributionCheck = useCallback(
+    async (params: CheckContributionRequestBody) => {
+      try {
+        return await queryClient.fetchQuery<CheckContributionRead>(
+          connectorBuilderProjectsKeys.checkContribution(params.connector_image_name),
+          () => checkContribution(params, requestOptions)
+        );
+      } catch (error) {
+        return error as Error;
+      }
+    },
+    [queryClient, requestOptions]
+  );
+
+  return {
+    getCachedCheck,
+    fetchContributionCheck,
+  };
+};
+
+export const useBuilderCapabilities = () => {
+  const workspaceId = useCurrentWorkspaceId();
+  const requestOptions = useRequestOptions();
+  return useQuery<ConnectorBuilderCapabilities, HttpError<KnownExceptionInfo>>(["builderCapabilities"], () =>
+    getConnectorBuilderCapabilities({ workspaceId }, requestOptions)
+  );
+};
+
+/**
+ * Hook to check if custom components are enabled.
+ * Returns true if either the feature flag is enabled or the global override is set.
+ *
+ * PROBLEM TO WORKAROUND: We do not have the ability to set feature flags for OSS/Enterprise customers.
+ *
+ * HACK: We in stead use a global override from the server in the form of an environment variable AIRBYTE_ENABLE_UNSAFE_CODE.
+ *       Any customer can set this environment variable to enable unsafe code execution.
+ *
+ * TODO: Remove this when we have the ability to set feature flags for OSS/Enterprise customers.
+ * @returns boolean indicating if custom components are enabled
+ */
+export const useCustomComponentsEnabled = () => {
+  const areCustomComponentsEnabled = useExperiment("connectorBuilder.customComponents");
+  const { data } = useBuilderCapabilities();
+  return areCustomComponentsEnabled || data?.customCodeExecution;
 };

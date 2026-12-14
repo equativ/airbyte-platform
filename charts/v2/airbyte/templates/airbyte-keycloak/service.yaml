@@ -1,9 +1,10 @@
-# If Cloud or Pro/Enterprise, render the keycloak service template.
-{{- if and .Values.keycloak.enabled (or (eq .Values.global.edition "cloud") (eq .Values.global.edition "enterprise")) }}
+# If Cloud, render the keycloak service template.
+{{- if and .Values.keycloak.enabled (eq .Values.global.edition "cloud") }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{.Release.Name }}-airbyte-keycloak-svc
   {{- with .Values.keycloak.service.annotations }}
   annotations:
@@ -34,6 +35,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{.Release.Name }}-airbyte-keycloak-headless-svc
   {{- with .Values.keycloak.headlessService.annotations }}
   annotations:

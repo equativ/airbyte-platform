@@ -1,17 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
-import com.google.common.annotations.VisibleForTesting
-import io.airbyte.api.model.generated.AirbyteCatalogDiff
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.ConnectionRead
-import io.airbyte.api.model.generated.ConnectionStatus
-import io.airbyte.api.model.generated.ConnectionUpdate
-import io.airbyte.api.model.generated.JobInfoRead
-import io.airbyte.api.model.generated.UserReadInConnectionEvent
+import io.airbyte.api.server.generated.models.AirbyteCatalogDiff
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.ConnectionRead
+import io.airbyte.api.server.generated.models.ConnectionStatus
+import io.airbyte.api.server.generated.models.ConnectionUpdate
+import io.airbyte.api.server.generated.models.UserReadInConnectionEvent
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.server.JobStatus
 import io.airbyte.commons.server.converters.JobConverter.Companion.getStreamsAssociatedWithJob
 import io.airbyte.commons.server.handlers.PermissionHandler
@@ -23,9 +22,9 @@ import io.airbyte.config.JobConfigProxy
 import io.airbyte.config.StreamDescriptor
 import io.airbyte.config.StreamSyncStats
 import io.airbyte.config.User
-import io.airbyte.config.persistence.OrganizationPersistence
 import io.airbyte.config.persistence.UserPersistence
 import io.airbyte.data.services.ConnectionTimelineEventService
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.shared.ConnectionDisabledEvent
 import io.airbyte.data.services.shared.ConnectionEnabledEvent
 import io.airbyte.data.services.shared.ConnectionSettingsChangedEvent
@@ -43,7 +42,7 @@ import jakarta.annotation.Nullable
 import jakarta.inject.Inject
 import jakarta.inject.Named
 import jakarta.inject.Singleton
-import java.io.IOException
+import java.util.Optional
 import java.util.UUID
 import java.util.stream.Collectors
 
@@ -56,7 +55,7 @@ class ConnectionTimelineEventHelper
   constructor(
     @param:Named("airbyteSupportEmailDomains") private val airbyteSupportEmailDomains: Set<String>,
     private val currentUserService: CurrentUserService,
-    private val organizationPersistence: OrganizationPersistence,
+    private val organizationService: OrganizationService,
     private val permissionHandler: PermissionHandler,
     private val userPersistence: UserPersistence,
     private val connectorObjectStorageService: ConnectorObjectStorageService,
@@ -77,7 +76,6 @@ class ConnectionTimelineEventHelper
       return airbyteSupportEmailDomains.contains(emailDomain)
     }
 
-    @Throws(IOException::class)
     private fun isAirbyteUser(user: User): Boolean {
       // User is an Airbyte user if:
       // 1. the user is an instance admin
@@ -90,44 +88,50 @@ class ConnectionTimelineEventHelper
       connectionId: UUID?,
     ): UserReadInConnectionEvent? {
       try {
-        val res = userPersistence.getUser(userId)
-        if (res.isEmpty) {
-          // Deleted user
-          return UserReadInConnectionEvent()
-            .isDeleted(true)
+        val userOpt = userPersistence.getUser(userId)
+        if (userOpt.isEmpty) {
+          return UserReadInConnectionEvent(isDeleted = true)
         }
-        val user = res.get()
-        // Check if this event was triggered by an Airbyter Support.
-        if (isAirbyteUser(user)) {
-          // Check if this connection is in external customers workspaces.
-          // 1. get the associated organization
-          val organization = organizationPersistence.getOrganizationByConnectionId(connectionId).orElseThrow()
-          // 2. check the email of the organization owner
-          if (!isUserEmailFromAirbyteSupport(organization.email)) {
-            // Airbyters took an action in customer's workspaces. Obfuscate Airbyter's real name.
-            return UserReadInConnectionEvent()
-              .id(user.userId)
-              .name(AIRBYTE_SUPPORT_USER_NAME)
-          }
+
+        val user = userOpt.get()
+        val shouldObfuscate = shouldObfuscateAirbyteUser(user, connectionId)
+
+        return if (shouldObfuscate) {
+          UserReadInConnectionEvent(id = user.userId, name = AIRBYTE_SUPPORT_USER_NAME)
+        } else {
+          UserReadInConnectionEvent(id = user.userId, name = user.name, email = user.email)
         }
-        return UserReadInConnectionEvent()
-          .id(user.userId)
-          .name(user.name)
-          .email(user.email)
       } catch (e: Exception) {
         log.error(e) { "Error while retrieving user information." }
         return null
       }
     }
 
-    @JvmRecord
+    private fun shouldObfuscateAirbyteUser(
+      user: User,
+      connectionId: UUID?,
+    ): Boolean {
+      if (!isAirbyteUser(user) || connectionId == null) {
+        return false
+      }
+
+      val organization = organizationService.getOrganizationForConnectionId(connectionId)
+      if (organization.isEmpty) {
+        return false
+      }
+
+      val orgEmail = organization.get().email
+      // If org email is null or not from Airbyte domain, this is an external customer workspace
+      return orgEmail == null || !isUserEmailFromAirbyteSupport(orgEmail)
+    }
+
     data class TimelineJobStats(
       @JvmField val loadedBytes: Long,
       @JvmField val loadedRecords: Long,
       @JvmField val rejectedRecords: Long,
     )
 
-    @VisibleForTesting
+    @InternalForTesting
     fun buildTimelineJobStats(
       job: Job,
       attemptStats: List<JobPersistence.AttemptStats>,
@@ -185,7 +189,7 @@ class ConnectionTimelineEventHelper
             getStreamsAssociatedWithJob(job),
             connectorObjectStorageService.getRejectedRecordsForJob(ConnectionId(connectionId), job, stats.rejectedRecords),
           )
-        connectionTimelineEventService.writeEvent(connectionId, event, null)
+        connectionTimelineEventService.writeEvent(connectionId, event, null, job.id)
       } catch (e: Exception) {
         log.error(e) { "Failed to persist timeline event for job: $job.id" }
       }
@@ -199,7 +203,7 @@ class ConnectionTimelineEventHelper
       try {
         val stats = buildTimelineJobStats(job, attemptStats)
 
-        val lastAttemptFailureSummary = job.getLastAttempt().flatMap { obj: Attempt -> obj.getFailureSummary() }
+        val lastAttemptFailureSummary = job.getLastAttempt().flatMap { obj: Attempt -> Optional.ofNullable(obj.failureSummary) }
         val firstFailureReasonOfLastAttempt =
           lastAttemptFailureSummary.flatMap { summary: AttemptFailureSummary ->
             summary.failures.stream().findFirst()
@@ -220,7 +224,7 @@ class ConnectionTimelineEventHelper
             connectorObjectStorageService.getRejectedRecordsForJob(ConnectionId(connectionId), job, stats.rejectedRecords),
             firstFailureReasonOfLastAttempt,
           )
-        connectionTimelineEventService.writeEvent(connectionId, event, null)
+        connectionTimelineEventService.writeEvent(connectionId, event, null, job.id)
       } catch (e: Exception) {
         log.error(e) { "Failed to persist timeline event for job: $job.id" }
       }
@@ -247,7 +251,7 @@ class ConnectionTimelineEventHelper
             getStreamsAssociatedWithJob(job),
             connectorObjectStorageService.getRejectedRecordsForJob(ConnectionId(connectionId), job, stats.rejectedRecords),
           )
-        connectionTimelineEventService.writeEvent(connectionId, event, currentUserIdIfExist)
+        connectionTimelineEventService.writeEvent(connectionId, event, currentUserIdIfExist, job.id)
       } catch (e: Exception) {
         log.error(e) { "Failed to persist job cancelled event for job: $job.id" }
       }
@@ -255,11 +259,11 @@ class ConnectionTimelineEventHelper
 
     fun logManuallyStartedEventInConnectionTimeline(
       connectionId: UUID,
-      jobInfo: JobInfoRead?,
+      jobInfo: io.airbyte.api.server.generated.models.JobInfoRead?,
       streams: List<StreamDescriptor>?,
     ) {
       try {
-        if (jobInfo != null && jobInfo.job != null && jobInfo.job.configType != null) {
+        if (jobInfo != null) {
           val event =
             ManuallyStartedEvent(
               jobInfo.job.id,
@@ -267,7 +271,7 @@ class ConnectionTimelineEventHelper
               jobInfo.job.configType.name,
               streams,
             )
-          connectionTimelineEventService.writeEvent(connectionId, event, currentUserIdIfExist)
+          connectionTimelineEventService.writeEvent(connectionId, event, currentUserIdIfExist, jobInfo.job.id)
         }
       } catch (e: Exception) {
         log.error(e) { "Failed to persist job started event for job: $jobInfo!!.job.id" }
@@ -283,7 +287,7 @@ class ConnectionTimelineEventHelper
       diff: CatalogDiff,
     ) {
       try {
-        if (diff.transforms == null || diff.transforms.isEmpty()) {
+        if (diff.transforms.isEmpty()) {
           log.info { "Diff is empty. Bypassing logging an event." }
           return
         }

@@ -1,18 +1,15 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods
 
 import io.airbyte.commons.random.randomAlpha
 import io.airbyte.workload.launcher.constants.PodConstants.KUBE_NAME_LEN_LIMIT
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Singleton
 
 @Singleton
-class PodNameGenerator(
-  @Value("\${airbyte.worker.job.kube.namespace}") val namespace: String,
-) {
+class PodNameGenerator {
   fun getReplicationPodName(
     jobId: String,
     attemptId: Long,

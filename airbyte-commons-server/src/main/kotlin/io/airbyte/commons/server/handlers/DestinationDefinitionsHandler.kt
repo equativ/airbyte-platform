@@ -1,26 +1,29 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import io.airbyte.api.model.generated.ActorDefinitionIdWithScope
-import io.airbyte.api.model.generated.CustomDestinationDefinitionCreate
-import io.airbyte.api.model.generated.DestinationDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.DestinationDefinitionRead
-import io.airbyte.api.model.generated.DestinationDefinitionReadList
-import io.airbyte.api.model.generated.DestinationDefinitionUpdate
-import io.airbyte.api.model.generated.PrivateDestinationDefinitionRead
-import io.airbyte.api.model.generated.PrivateDestinationDefinitionReadList
-import io.airbyte.api.model.generated.WorkspaceIdActorDefinitionRequestBody
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
 import io.airbyte.api.problems.model.generated.ProblemMessageData
-import io.airbyte.api.problems.throwable.generated.BadRequestProblem
 import io.airbyte.api.problems.throwable.generated.UnprocessableEntityProblem
+import io.airbyte.api.server.generated.models.ActorDefinitionIdWithScope
+import io.airbyte.api.server.generated.models.CustomDestinationDefinitionCreate
+import io.airbyte.api.server.generated.models.DestinationDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.DestinationDefinitionRead
+import io.airbyte.api.server.generated.models.DestinationDefinitionReadList
+import io.airbyte.api.server.generated.models.DestinationDefinitionUpdate
+import io.airbyte.api.server.generated.models.PrivateDestinationDefinitionRead
+import io.airbyte.api.server.generated.models.PrivateDestinationDefinitionReadList
+import io.airbyte.api.server.generated.models.ReleaseStage
+import io.airbyte.api.server.generated.models.ScopedResourceRequirements
+import io.airbyte.api.server.generated.models.SupportLevel
+import io.airbyte.api.server.generated.models.WorkspaceIdActorDefinitionRequestBody
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.entitlements.Entitlement
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
-import io.airbyte.commons.lang.Exceptions
+import io.airbyte.commons.enums.convertTo
+import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.errors.IdNotFoundKnownException
 import io.airbyte.commons.server.errors.InternalServerKnownException
@@ -36,7 +39,6 @@ import io.airbyte.config.init.AirbyteCompatibleConnectorsValidator
 import io.airbyte.config.init.SupportStateUpdater
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.specs.RemoteDefinitionsProvider
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.WorkspaceService
@@ -45,10 +47,9 @@ import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.HideActorDefinitionFromList
 import io.airbyte.featureflag.Multi
 import io.airbyte.featureflag.Workspace
-import io.airbyte.validation.json.JsonValidationException
+import io.airbyte.protocol.models.v0.ConnectorSpecification
 import jakarta.inject.Named
 import jakarta.inject.Singleton
-import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
 import java.util.UUID
@@ -63,7 +64,7 @@ import java.util.stream.Stream
  */
 @Singleton
 open class DestinationDefinitionsHandler
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     private val actorDefinitionService: ActorDefinitionService,
     @param:Named("uuidGenerator") private val uuidSupplier: Supplier<UUID>,
@@ -79,7 +80,6 @@ open class DestinationDefinitionsHandler
     private val licenseEntitlementChecker: LicenseEntitlementChecker,
     private val apiPojoConverters: ApiPojoConverters,
   ) {
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun buildDestinationDefinitionRead(
       destinationDefinitionId: UUID,
       includeTombstone: Boolean,
@@ -90,31 +90,36 @@ open class DestinationDefinitionsHandler
       return buildDestinationDefinitionRead(destinationDefinition, destinationVersion)
     }
 
-    @VisibleForTesting
+    @InternalForTesting
     fun buildDestinationDefinitionRead(
       standardDestinationDefinition: StandardDestinationDefinition,
       destinationVersion: ActorDefinitionVersion,
     ): DestinationDefinitionRead {
       try {
-        return DestinationDefinitionRead()
-          .destinationDefinitionId(standardDestinationDefinition.destinationDefinitionId)
-          .name(standardDestinationDefinition.name)
-          .dockerRepository(destinationVersion.dockerRepository)
-          .dockerImageTag(destinationVersion.dockerImageTag)
-          .documentationUrl(URI(destinationVersion.documentationUrl))
-          .icon(standardDestinationDefinition.iconUrl)
-          .protocolVersion(destinationVersion.protocolVersion)
-          .supportLevel(apiPojoConverters.toApiSupportLevel(destinationVersion.supportLevel))
-          .releaseStage(apiPojoConverters.toApiReleaseStage(destinationVersion.releaseStage))
-          .releaseDate(apiPojoConverters.toLocalDate(destinationVersion.releaseDate))
-          .lastPublished(apiPojoConverters.toOffsetDateTime(destinationVersion.lastPublished))
-          .cdkVersion(destinationVersion.cdkVersion)
-          .metrics(standardDestinationDefinition.metrics)
-          .custom(standardDestinationDefinition.custom)
-          .enterprise(standardDestinationDefinition.enterprise)
-          .resourceRequirements(apiPojoConverters.scopedResourceReqsToApi(standardDestinationDefinition.resourceRequirements))
-          .language(destinationVersion.language)
-          .supportsDataActivation(destinationVersion.supportsDataActivation)
+        return DestinationDefinitionRead(
+          destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+          name = standardDestinationDefinition.name,
+          dockerRepository = destinationVersion.dockerRepository,
+          dockerImageTag = destinationVersion.dockerImageTag,
+          documentationUrl = URI(destinationVersion.documentationUrl),
+          icon = standardDestinationDefinition.iconUrl,
+          protocolVersion = destinationVersion.protocolVersion,
+          supportLevel = apiPojoConverters.toApiSupportLevel(destinationVersion.supportLevel).convertTo<SupportLevel>(),
+          releaseStage = apiPojoConverters.toApiReleaseStage(destinationVersion.releaseStage)?.convertTo<ReleaseStage>(),
+          releaseDate = apiPojoConverters.toLocalDate(destinationVersion.releaseDate),
+          lastPublished = apiPojoConverters.toOffsetDateTime(destinationVersion.lastPublished),
+          cdkVersion = destinationVersion.cdkVersion,
+          metrics = standardDestinationDefinition.metrics,
+          custom = standardDestinationDefinition.custom,
+          enterprise = standardDestinationDefinition.enterprise,
+          resourceRequirements =
+            Jsons.convertValue(
+              apiPojoConverters.scopedResourceReqsToApi(standardDestinationDefinition.resourceRequirements),
+              ScopedResourceRequirements::class.java,
+            ),
+          language = destinationVersion.language,
+          supportsDataActivation = destinationVersion.supportsDataActivation,
+        )
       } catch (e: URISyntaxException) {
         throw InternalServerKnownException("Unable to process retrieved latest destination definitions list", e)
       } catch (e: NullPointerException) {
@@ -122,7 +127,6 @@ open class DestinationDefinitionsHandler
       }
     }
 
-    @Throws(IOException::class)
     fun listDestinationDefinitions(): DestinationDefinitionReadList {
       val standardDestinationDefinitions = destinationService.listStandardDestinationDefinitions(false)
       val destinationDefinitionVersionMap = getVersionsForDestinationDefinitions(standardDestinationDefinitions)
@@ -142,10 +146,9 @@ open class DestinationDefinitionsHandler
               defIdToVersionMap[d.destinationDefinitionId]!!,
             )
           }.collect(Collectors.toList())
-      return DestinationDefinitionReadList().destinationDefinitions(reads)
+      return DestinationDefinitionReadList(destinationDefinitions = reads)
     }
 
-    @Throws(IOException::class)
     private fun getVersionsForDestinationDefinitions(
       destinationDefinitions: List<StandardDestinationDefinition>,
     ): Map<UUID, ActorDefinitionVersion?> =
@@ -166,7 +169,11 @@ open class DestinationDefinitionsHandler
     fun listLatestDestinationDefinitions(): DestinationDefinitionReadList {
       // Swallow exceptions when fetching registry, so we don't hard-fail for airgapped deployments.
       val latestDestinations =
-        Exceptions.swallowWithDefault({ remoteDefinitionsProvider.getDestinationDefinitions() }, emptyList())
+        try {
+          remoteDefinitionsProvider.getDestinationDefinitions()
+        } catch (e: Exception) {
+          emptyList()
+        }
       val destinationDefs =
         latestDestinations
           .stream()
@@ -178,14 +185,11 @@ open class DestinationDefinitionsHandler
           Collectors.toMap(
             Function { obj: ConnectorRegistryDestinationDefinition -> obj.destinationDefinitionId },
             Function { destination: ConnectorRegistryDestinationDefinition? ->
-              Exceptions.swallowWithDefault(
-                {
-                  toActorDefinitionVersion(
-                    destination!!,
-                  )
-                },
-                null,
-              )
+              try {
+                toActorDefinitionVersion(destination!!)
+              } catch (e: Exception) {
+                null
+              }
             },
           ),
         )
@@ -200,17 +204,15 @@ open class DestinationDefinitionsHandler
       return toDestinationDefinitionReadList(validDestinationDefs, destinationDefVersions)
     }
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     fun listDestinationDefinitionsForWorkspace(
       workspaceIdActorDefinitionRequestBody: WorkspaceIdActorDefinitionRequestBody,
     ): DestinationDefinitionReadList =
-      if (workspaceIdActorDefinitionRequestBody.filterByUsed != null && workspaceIdActorDefinitionRequestBody.filterByUsed) {
+      if (workspaceIdActorDefinitionRequestBody.filterByUsed == true) {
         listDestinationDefinitionsUsedByWorkspace(workspaceIdActorDefinitionRequestBody.workspaceId)
       } else {
         listAllowedDestinationDefinitions(workspaceIdActorDefinitionRequestBody.workspaceId)
       }
 
-    @Throws(IOException::class)
     fun listDestinationDefinitionsUsedByWorkspace(workspaceId: UUID): DestinationDefinitionReadList {
       val destinationDefs = destinationService.listDestinationDefinitionsForWorkspace(workspaceId, false)
 
@@ -220,7 +222,6 @@ open class DestinationDefinitionsHandler
       return toDestinationDefinitionReadList(destinationDefs, destinationDefVersionMap)
     }
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     fun listAllowedDestinationDefinitions(workspaceId: UUID): DestinationDefinitionReadList {
       val publicDestinationDefs = destinationService.listPublicDestinationDefinitions(false)
 
@@ -252,7 +253,7 @@ open class DestinationDefinitionsHandler
             !featureFlagClient.boolVariation(
               HideActorDefinitionFromList,
               Multi(
-                java.util.List.of(
+                listOf(
                   DestinationDefinition(destinationDefinition.destinationDefinitionId),
                   Workspace(workspaceId),
                 ),
@@ -265,7 +266,6 @@ open class DestinationDefinitionsHandler
       return toDestinationDefinitionReadList(shownDestinationDefs, sourceDefVersionMap)
     }
 
-    @Throws(IOException::class)
     fun listPrivateDestinationDefinitions(workspaceIdRequestBody: WorkspaceIdRequestBody): PrivateDestinationDefinitionReadList {
       val standardDestinationDefinitionBooleanMap =
         destinationService.listGrantableDestinationDefinitions(workspaceIdRequestBody.workspaceId, false)
@@ -276,7 +276,6 @@ open class DestinationDefinitionsHandler
       return toPrivateDestinationDefinitionReadList(standardDestinationDefinitionBooleanMap, destinationDefinitionVersionMap)
     }
 
-    @Throws(IOException::class)
     fun listPublicDestinationDefinitions(): DestinationDefinitionReadList {
       val standardDestinationDefinitions = destinationService.listPublicDestinationDefinitions(false)
       val destinationDefinitionVersionMap = getVersionsForDestinationDefinitions(standardDestinationDefinitions)
@@ -291,20 +290,19 @@ open class DestinationDefinitionsHandler
         defs
           .stream()
           .map { entry: Map.Entry<StandardDestinationDefinition, Boolean> ->
-            PrivateDestinationDefinitionRead()
-              .destinationDefinition(buildDestinationDefinitionRead(entry.key, defIdToVersionMap[entry.key.destinationDefinitionId]!!))
-              .granted(entry.value)
+            PrivateDestinationDefinitionRead(
+              destinationDefinition = buildDestinationDefinitionRead(entry.key, defIdToVersionMap[entry.key.destinationDefinitionId]!!),
+              granted = entry.value,
+            )
           }.collect(Collectors.toList())
-      return PrivateDestinationDefinitionReadList().destinationDefinitions(reads)
+      return PrivateDestinationDefinitionReadList(destinationDefinitions = reads)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun getDestinationDefinition(
       destinationDefinitionId: UUID,
       includeTombstone: Boolean,
     ): DestinationDefinitionRead = buildDestinationDefinitionRead(destinationDefinitionId, includeTombstone)
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun getDestinationDefinitionForWorkspace(
       destinationDefinitionIdWithWorkspaceId: DestinationDefinitionIdWithWorkspaceId,
     ): DestinationDefinitionRead {
@@ -316,7 +314,6 @@ open class DestinationDefinitionsHandler
       return getDestinationDefinition(definitionId, true)
     }
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     fun getDestinationDefinitionForScope(actorDefinitionIdWithScope: ActorDefinitionIdWithScope): DestinationDefinitionRead {
       val definitionId = actorDefinitionIdWithScope.actorDefinitionId
       val scopeId = actorDefinitionIdWithScope.scopeId
@@ -328,56 +325,91 @@ open class DestinationDefinitionsHandler
       return getDestinationDefinition(definitionId, true)
     }
 
-    @Throws(IOException::class)
     fun createCustomDestinationDefinition(customDestinationDefinitionCreate: CustomDestinationDefinitionCreate): DestinationDefinitionRead {
       val id = uuidSupplier.get()
       val destinationDefCreate = customDestinationDefinitionCreate.destinationDefinition
       val workspaceId = resolveWorkspaceId(customDestinationDefinitionCreate)
       val actorDefinitionVersion =
-        actorDefinitionHandlerHelper
-          .defaultDefinitionVersionFromCreate(
-            destinationDefCreate.dockerRepository,
-            destinationDefCreate.dockerImageTag,
-            destinationDefCreate.documentationUrl,
-            workspaceId,
-          ).withActorDefinitionId(id)
+        if (destinationDefCreate.connectorSpecification != null) {
+          // Use pre-fetched spec (no SPEC call needed)
+          val spec = Jsons.deserialize(destinationDefCreate.connectorSpecification.toString(), ConnectorSpecification::class.java)
+          actorDefinitionHandlerHelper
+            .defaultDefinitionVersionFromCreate(
+              spec,
+              destinationDefCreate.dockerRepository,
+              destinationDefCreate.dockerImageTag,
+              destinationDefCreate.documentationUrl.toString(),
+            ).withActorDefinitionId(id)
+        } else {
+          // Fall back to fetching spec from connector
+          actorDefinitionHandlerHelper
+            .defaultDefinitionVersionFromCreate(
+              destinationDefCreate.dockerRepository,
+              destinationDefCreate.dockerImageTag,
+              destinationDefCreate.documentationUrl,
+              workspaceId,
+            ).withActorDefinitionId(id)
+        }
+
+      val scopeId = customDestinationDefinitionCreate.workspaceId ?: customDestinationDefinitionCreate.scopeId
+      val scopeType =
+        if (customDestinationDefinitionCreate.workspaceId !=
+          null
+        ) {
+          ScopeType.WORKSPACE
+        } else {
+          ScopeType.fromValue(customDestinationDefinitionCreate.scopeType.toString())
+        }
 
       val destinationDefinition =
-        StandardDestinationDefinition()
-          .withDestinationDefinitionId(id)
-          .withName(destinationDefCreate.name)
-          .withIcon(destinationDefCreate.icon)
-          .withTombstone(false)
-          .withPublic(false)
-          .withCustom(true)
-          .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(destinationDefCreate.resourceRequirements))
-
-      // legacy call; todo: remove once we drop workspace_id column
-      if (customDestinationDefinitionCreate.workspaceId != null) {
-        destinationService.writeCustomConnectorMetadata(
-          destinationDefinition,
-          actorDefinitionVersion,
-          customDestinationDefinitionCreate.workspaceId,
-          ScopeType.WORKSPACE,
+        saveCustomDestinationDefinition(
+          name = destinationDefCreate.name,
+          icon = destinationDefCreate.icon,
+          actorDefinitionVersion = actorDefinitionVersion,
+          resourceRequirements = destinationDefCreate.resourceRequirements,
+          scopeId = scopeId!!,
+          scopeType = scopeType,
         )
-      } else {
-        destinationService.writeCustomConnectorMetadata(
-          destinationDefinition,
-          actorDefinitionVersion,
-          customDestinationDefinitionCreate.scopeId,
-          ScopeType.fromValue(customDestinationDefinitionCreate.scopeType.toString()),
-        )
-      }
 
       return buildDestinationDefinitionRead(destinationDefinition, actorDefinitionVersion)
     }
 
+    fun saveCustomDestinationDefinition(
+      name: String,
+      icon: String?,
+      actorDefinitionVersion: ActorDefinitionVersion,
+      resourceRequirements: ScopedResourceRequirements?,
+      scopeId: UUID,
+      scopeType: ScopeType,
+    ): StandardDestinationDefinition {
+      val destinationDefinition =
+        StandardDestinationDefinition()
+          .withDestinationDefinitionId(actorDefinitionVersion.actorDefinitionId)
+          .withName(name)
+          .withIcon(icon)
+          .withTombstone(false)
+          .withPublic(false)
+          .withCustom(true)
+          .withResourceRequirements(
+            apiPojoConverters.scopedResourceReqsToInternal(
+              resourceRequirements,
+            ),
+          )
+
+      destinationService.writeCustomConnectorMetadata(
+        destinationDefinition = destinationDefinition,
+        defaultVersion = actorDefinitionVersion,
+        scopeId = scopeId,
+        scopeType = scopeType,
+      )
+
+      return destinationDefinition
+    }
+
     private fun resolveWorkspaceId(customDestinationDefinitionCreate: CustomDestinationDefinitionCreate): UUID {
-      if (customDestinationDefinitionCreate.workspaceId != null) {
-        return customDestinationDefinitionCreate.workspaceId
-      }
+      customDestinationDefinitionCreate.workspaceId?.let { return it }
       if (ScopeType.fromValue(customDestinationDefinitionCreate.scopeType.toString()) == ScopeType.WORKSPACE) {
-        return customDestinationDefinitionCreate.scopeId
+        return customDestinationDefinitionCreate.scopeId!!
       }
       throw UnprocessableEntityProblem(
         ProblemMessageData()
@@ -390,34 +422,17 @@ open class DestinationDefinitionsHandler
       )
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     fun updateDestinationDefinition(destinationDefinitionUpdate: DestinationDefinitionUpdate): DestinationDefinitionRead {
-      val isNewConnectorVersionSupported =
-        airbyteCompatibleConnectorsValidator.validate(
-          destinationDefinitionUpdate.destinationDefinitionId.toString(),
-          destinationDefinitionUpdate.dockerImageTag,
-        )
-      if (!isNewConnectorVersionSupported.isValid) {
-        val message =
-          if (isNewConnectorVersionSupported.message != null) {
-            isNewConnectorVersionSupported.message
-          } else {
-            String.format(
-              "Destination %s can't be updated to version %s cause the version " +
-                "is not supported by current platform version",
-              destinationDefinitionUpdate.destinationDefinitionId.toString(),
-              destinationDefinitionUpdate.dockerImageTag,
-            )
-          }
-        throw BadRequestProblem(message, ProblemMessageData().message(message))
-      }
+      actorDefinitionHandlerHelper.validateVersionSupport(
+        actorDefinitionId = destinationDefinitionUpdate.destinationDefinitionId,
+        connectorVersion = destinationDefinitionUpdate.dockerImageTag,
+        actorType = ActorType.DESTINATION,
+      )
 
       val currentDestination =
         destinationService
           .getStandardDestinationDefinition(destinationDefinitionUpdate.destinationDefinitionId)
       val currentVersion = actorDefinitionService.getActorDefinitionVersion(currentDestination.defaultVersionId)
-
-      val newDestination = buildDestinationDefinitionUpdate(currentDestination, destinationDefinitionUpdate)
 
       val newVersion =
         actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
@@ -427,26 +442,43 @@ open class DestinationDefinitionsHandler
           currentDestination.custom,
           destinationDefinitionUpdate.workspaceId,
         )
+      val newDestination =
+        updateDestinationDefinition(
+          newVersion = newVersion,
+          name = destinationDefinitionUpdate.name,
+          resourceRequirements = destinationDefinitionUpdate.resourceRequirements,
+        )
 
-      val breakingChangesForDef =
-        actorDefinitionHandlerHelper.getBreakingChanges(newVersion, ActorType.DESTINATION)
-      destinationService.writeConnectorMetadata(newDestination, newVersion, breakingChangesForDef)
-
-      val updatedDestinationDefinition =
-        destinationService
-          .getStandardDestinationDefinition(destinationDefinitionUpdate.destinationDefinitionId)
-      supportStateUpdater.updateSupportStatesForDestinationDefinition(updatedDestinationDefinition)
       return buildDestinationDefinitionRead(newDestination, newVersion)
     }
 
-    @VisibleForTesting
+    fun updateDestinationDefinition(
+      newVersion: ActorDefinitionVersion,
+      name: String?,
+      resourceRequirements: ScopedResourceRequirements?,
+    ): StandardDestinationDefinition {
+      val currentDestination = destinationService.getStandardDestinationDefinition(newVersion.actorDefinitionId)
+      val newDestination = buildDestinationDefinitionUpdate(currentDestination, name, resourceRequirements)
+      val breakingChangesForDef = actorDefinitionHandlerHelper.getBreakingChanges(newVersion, ActorType.DESTINATION)
+      destinationService.writeConnectorMetadata(newDestination, newVersion, breakingChangesForDef)
+
+      val updatedDestinationDefinition = destinationService.getStandardDestinationDefinition(newVersion.actorDefinitionId)
+      supportStateUpdater.updateSupportStatesForDestinationDefinition(updatedDestinationDefinition)
+
+      return updatedDestinationDefinition
+    }
+
+    @InternalForTesting
     fun buildDestinationDefinitionUpdate(
       currentDestination: StandardDestinationDefinition,
-      destinationDefinitionUpdate: DestinationDefinitionUpdate,
+      name: String?,
+      resourceRequirements: ScopedResourceRequirements?,
     ): StandardDestinationDefinition {
       val updatedResourceReqs =
-        if (destinationDefinitionUpdate.resourceRequirements != null) {
-          apiPojoConverters.scopedResourceReqsToInternal(destinationDefinitionUpdate.resourceRequirements)
+        if (resourceRequirements != null) {
+          apiPojoConverters.scopedResourceReqsToInternal(
+            resourceRequirements,
+          )
         } else {
           currentDestination.resourceRequirements
         }
@@ -463,19 +495,13 @@ open class DestinationDefinitionsHandler
           .withMetrics(currentDestination.metrics)
           .withResourceRequirements(updatedResourceReqs)
 
-      if (destinationDefinitionUpdate.name != null && currentDestination.custom) {
-        newDestination.withName(destinationDefinitionUpdate.name)
+      if (name != null && currentDestination.custom) {
+        newDestination.withName(name)
       }
 
       return newDestination
     }
 
-    @Throws(
-      JsonValidationException::class,
-      ConfigNotFoundException::class,
-      IOException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun deleteDestinationDefinition(destinationDefinitionId: UUID) {
       // "delete" all destinations associated with the destination definition as well. This will cascade
       // to connections that depend on any deleted
@@ -494,7 +520,6 @@ open class DestinationDefinitionsHandler
       destinationService.updateStandardDestinationDefinition(persistedDestinationDefinition)
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     fun grantDestinationDefinitionToWorkspaceOrOrganization(
       actorDefinitionIdWithScope: ActorDefinitionIdWithScope,
     ): PrivateDestinationDefinitionRead {
@@ -507,12 +532,12 @@ open class DestinationDefinitionsHandler
         actorDefinitionIdWithScope.scopeId,
         ScopeType.fromValue(actorDefinitionIdWithScope.scopeType.toString()),
       )
-      return PrivateDestinationDefinitionRead()
-        .destinationDefinition(buildDestinationDefinitionRead(standardDestinationDefinition, actorDefinitionVersion))
-        .granted(true)
+      return PrivateDestinationDefinitionRead(
+        destinationDefinition = buildDestinationDefinitionRead(standardDestinationDefinition, actorDefinitionVersion),
+        granted = true,
+      )
     }
 
-    @Throws(IOException::class)
     fun revokeDestinationDefinition(actorDefinitionIdWithScope: ActorDefinitionIdWithScope) {
       actorDefinitionService.deleteActorDefinitionWorkspaceGrant(
         actorDefinitionIdWithScope.actorDefinitionId,

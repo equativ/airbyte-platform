@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
@@ -18,7 +18,6 @@ import io.airbyte.workers.testutils.TestConfigHelpers.createReplicationConfig
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
 import java.util.concurrent.Executors
@@ -46,7 +45,6 @@ internal class RecordSchemaValidatorTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testValidateValidSchema() {
     RecordSchemaValidator(
       jsonSchemaValidator = JsonSchemaValidator(),
@@ -63,7 +61,6 @@ internal class RecordSchemaValidatorTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testValidateValidSchemaWithoutCounting() {
     RecordSchemaValidator(
       jsonSchemaValidator = JsonSchemaValidator(),
@@ -80,7 +77,6 @@ internal class RecordSchemaValidatorTest {
   }
 
   @Test
-  @Throws(InterruptedException::class)
   fun testValidateInvalidSchema() {
     val executorService = Executors.newSingleThreadExecutor()
     val recordSchemaValidator =
@@ -107,7 +103,6 @@ internal class RecordSchemaValidatorTest {
   }
 
   @Test
-  @Throws(InterruptedException::class)
   fun testValidateInvalidSchemaWithoutCounting() {
     val executorService = Executors.newSingleThreadExecutor()
     val recordSchemaValidator =
@@ -135,7 +130,6 @@ internal class RecordSchemaValidatorTest {
   }
 
   @Test
-  @Throws(InterruptedException::class, IOException::class)
   fun testMigrationOfIdPropertyToEscapedVersion() {
     val jsonSchema = Resources.read("catalog-json-schema-with-id.json")
     val airbyteStream = AirbyteStream().withJsonSchema(Jsons.deserialize(jsonSchema))

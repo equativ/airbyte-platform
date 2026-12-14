@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.errorreporter
@@ -14,7 +14,7 @@ import io.airbyte.config.State
  * @param destinationConfig destination configuration used for the attempt
  * @param state state during the attempt
  */
-@JvmRecord
+
 data class AttemptConfigReportingContext(
   val sourceConfig: JsonNode?,
   val destinationConfig: JsonNode?,

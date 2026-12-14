@@ -1,16 +1,20 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.validation
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.airbyte.api.model.generated.AirbyteCatalog
-import io.airbyte.api.model.generated.AirbyteStream
-import io.airbyte.api.model.generated.AirbyteStreamAndConfiguration
-import io.airbyte.api.model.generated.AirbyteStreamConfiguration
-import io.airbyte.api.model.generated.SelectedFieldInfo
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.AirbyteStream
+import io.airbyte.api.server.generated.models.AirbyteStreamAndConfiguration
+import io.airbyte.api.server.generated.models.AirbyteStreamConfiguration
+import io.airbyte.api.server.generated.models.DestinationSyncMode
+import io.airbyte.api.server.generated.models.SelectedFieldInfo
+import io.airbyte.api.server.generated.models.SyncMode
 import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.server.runtime.AirbyteServerConfiguration
+import io.airbyte.commons.server.runtime.AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration.AirbyteServerConnectionLimitsConfiguration
 import io.airbyte.commons.server.validation.CatalogValidator.Constants.PROPERTIES_KEY
 import io.airbyte.commons.server.validation.CatalogValidatorTest.Fixtures.CTX
 import io.airbyte.commons.server.validation.CatalogValidatorTest.Fixtures.MAX_FIELD_LIMIT
@@ -36,7 +40,6 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
-import java.util.stream.Stream
 
 @ExtendWith(MockKExtension::class)
 internal class CatalogValidatorTest {
@@ -47,13 +50,25 @@ internal class CatalogValidatorTest {
   private lateinit var featureFlagClient: TestClient
 
   private lateinit var validator: CatalogValidator
+  private lateinit var airbyteServerConfiguration: AirbyteServerConfiguration
 
   @BeforeEach
   internal fun setup() {
     every { featureFlagClient.intVariation(ConnectionFieldLimitOverride, any()) } returns -1
     every { metricClient.distribution(metric = any(), any(), *anyVararg()) } returns mockk<DistributionSummary>()
 
-    validator = CatalogValidator(MAX_FIELD_LIMIT, metricClient, featureFlagClient)
+    airbyteServerConfiguration =
+      AirbyteServerConfiguration(
+        connectionLimits =
+          AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+            limits =
+              AirbyteServerConnectionLimitsConfiguration(
+                maxFieldsPerConnection = MAX_FIELD_LIMIT.toLong(),
+              ),
+          ),
+      )
+
+    validator = CatalogValidator(airbyteServerConfiguration, metricClient, featureFlagClient)
   }
 
   @ParameterizedTest
@@ -98,16 +113,128 @@ internal class CatalogValidatorTest {
 
       streams.add(stream)
     }
-    val catalog = AirbyteCatalog().streams(streams)
+    val catalog = AirbyteCatalog(streams = streams)
 
-    val validator1 = CatalogValidator(10, metricClient, featureFlagClient)
-    val validator2 = CatalogValidator(11, metricClient, featureFlagClient)
-    val validator3 = CatalogValidator(100, metricClient, featureFlagClient)
-    val validator4 = CatalogValidator(20000, metricClient, featureFlagClient)
-    val validator5 = CatalogValidator(0, metricClient, featureFlagClient)
-    val validator6 = CatalogValidator(1, metricClient, featureFlagClient)
-    val validator7 = CatalogValidator(9, metricClient, featureFlagClient)
-    val validator8 = CatalogValidator(4, metricClient, featureFlagClient)
+    val validator1 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 10L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
+    val validator2 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 11L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
+    val validator3 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 100L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
+    val validator4 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 200L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
+    val validator5 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 0L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
+    val validator6 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 1L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
+    val validator7 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 9L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
+    val validator8 =
+      CatalogValidator(
+        airbyteServerConfiguration =
+          AirbyteServerConfiguration(
+            connectionLimits =
+              AirbyteServerConfiguration.AirbyteServerConnectionLimitConfiguration(
+                limits =
+                  AirbyteServerConnectionLimitsConfiguration(
+                    maxFieldsPerConnection = 4L,
+                  ),
+              ),
+          ),
+        metricClient,
+        featureFlagClient,
+      )
 
     assertNull(validator1.fieldCount(catalog, CTX))
     assertNull(validator2.fieldCount(catalog, CTX))
@@ -122,19 +249,20 @@ internal class CatalogValidatorTest {
   @Test
   internal fun `test getting the field count when no fields are present`() {
     val streamAndConfig =
-      AirbyteStreamAndConfiguration()
-        .stream(AirbyteStream().jsonSchema(Jsons.jsonNode(emptyMap<String, String>())))
-        .config(AirbyteStreamConfiguration().selected(true))
+      AirbyteStreamAndConfiguration(
+        stream = AirbyteStream(name = "stream", jsonSchema = Jsons.jsonNode(emptyMap<String, String>())),
+        config = AirbyteStreamConfiguration(syncMode = SyncMode.FULL_REFRESH, destinationSyncMode = DestinationSyncMode.APPEND, selected = true),
+      )
     val streams = mutableListOf<AirbyteStreamAndConfiguration>(streamAndConfig)
-    val catalog = AirbyteCatalog().streams(streams)
+    val catalog = AirbyteCatalog(streams = streams)
     val fieldCount = validator.fieldCount(catalog = catalog, ctx = mockk<Connection>())
     assertNull(fieldCount)
   }
 
   companion object {
     @JvmStatic
-    fun validSizeCatalogMatrix(): Stream<Arguments> =
-      Stream.of(
+    fun validSizeCatalogMatrix() =
+      listOf(
         Arguments.of(buildCatalog(1, MAX_FIELD_LIMIT)),
         Arguments.of(buildCatalog(MAX_FIELD_LIMIT, 1)),
         Arguments.of(buildCatalog(10, 1000)),
@@ -148,8 +276,8 @@ internal class CatalogValidatorTest {
       )
 
     @JvmStatic
-    fun tooLargeCatalogMatrix(): Stream<Arguments> =
-      Stream.of(
+    fun tooLargeCatalogMatrix() =
+      listOf(
         Arguments.of(buildCatalog(1, MAX_FIELD_LIMIT + 1)),
         Arguments.of(buildCatalog(MAX_FIELD_LIMIT + 1, 1)),
         Arguments.of(buildCatalog(10, 1001)),
@@ -182,44 +310,44 @@ internal class CatalogValidatorTest {
 
         streams.add(stream)
       }
-      return AirbyteCatalog().streams(streams)
+      return AirbyteCatalog(streams = streams)
     }
 
     fun buildStreamFieldSelection(
       cols: Int,
       selected: Boolean = true,
     ): AirbyteStreamAndConfiguration {
-      val stream = AirbyteStream()
+      val stream = AirbyteStream(name = "stream")
       val config =
-        AirbyteStreamConfiguration()
-          .fieldSelectionEnabled(true)
-          .selected(selected)
+        AirbyteStreamConfiguration(
+          syncMode = SyncMode.FULL_REFRESH,
+          destinationSyncMode = DestinationSyncMode.APPEND,
+          fieldSelectionEnabled = true,
+          selected = selected,
+          selectedFields = List(cols) { SelectedFieldInfo() },
+        )
 
-      repeat(cols) {
-        config.addSelectedFieldsItem(SelectedFieldInfo())
-      }
-
-      return AirbyteStreamAndConfiguration()
-        .stream(stream)
-        .config(config)
+      return AirbyteStreamAndConfiguration(stream = stream, config = config)
     }
 
     fun buildStreamNoFieldSelection(
       cols: Int,
       selected: Boolean = true,
     ): AirbyteStreamAndConfiguration {
-      val stream = AirbyteStream()
       val config =
-        AirbyteStreamConfiguration()
-          .fieldSelectionEnabled(false)
-          .selected(selected)
+        AirbyteStreamConfiguration(
+          syncMode = SyncMode.FULL_REFRESH,
+          destinationSyncMode = DestinationSyncMode.APPEND,
+          fieldSelectionEnabled = false,
+          selected = selected,
+        )
 
       // Unfortunately, we define our data model as a JsonNode in json schema format
       val jsonSchemaNode = MAPPER.createObjectNode()
       // The properties node contains the columns keyed by name
       val propertiesNode = MAPPER.createObjectNode()
       jsonSchemaNode.replace(PROPERTIES_KEY, propertiesNode)
-      stream.jsonSchema = jsonSchemaNode
+      val stream = AirbyteStream(name = "stream", jsonSchema = jsonSchemaNode)
 
       repeat(cols) {
         val colName = "col-$it"
@@ -227,9 +355,7 @@ internal class CatalogValidatorTest {
         propertiesNode.put(colName, it)
       }
 
-      return AirbyteStreamAndConfiguration()
-        .stream(stream)
-        .config(config)
+      return AirbyteStreamAndConfiguration(stream = stream, config = config)
     }
   }
 }

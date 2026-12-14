@@ -1,72 +1,65 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
 import com.fasterxml.jackson.databind.node.ObjectNode
-import io.airbyte.api.model.generated.ActorDefinitionVersionRead
-import io.airbyte.api.model.generated.ActorStatus
-import io.airbyte.api.model.generated.AirbyteCatalog
-import io.airbyte.api.model.generated.AirbyteStream
-import io.airbyte.api.model.generated.AirbyteStreamAndConfiguration
-import io.airbyte.api.model.generated.AttemptRead
-import io.airbyte.api.model.generated.AttemptStatus
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.ConnectionCreate
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ConnectionRead
-import io.airbyte.api.model.generated.ConnectionSchedule
-import io.airbyte.api.model.generated.ConnectionState
-import io.airbyte.api.model.generated.ConnectionStateType
-import io.airbyte.api.model.generated.ConnectionStatus
-import io.airbyte.api.model.generated.ConnectionUpdate
-import io.airbyte.api.model.generated.DestinationRead
-import io.airbyte.api.model.generated.DestinationSyncMode
-import io.airbyte.api.model.generated.FieldAdd
-import io.airbyte.api.model.generated.FieldRemove
-import io.airbyte.api.model.generated.FieldTransform
-import io.airbyte.api.model.generated.JobConfigType
-import io.airbyte.api.model.generated.JobInfoRead
-import io.airbyte.api.model.generated.JobRead
-import io.airbyte.api.model.generated.JobWithAttemptsRead
-import io.airbyte.api.model.generated.NamespaceDefinitionType
-import io.airbyte.api.model.generated.NonBreakingChangesPreference
-import io.airbyte.api.model.generated.OperationRead
-import io.airbyte.api.model.generated.OperationReadList
-import io.airbyte.api.model.generated.ResourceRequirements
-import io.airbyte.api.model.generated.SchemaChange
-import io.airbyte.api.model.generated.SelectedFieldInfo
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRead
-import io.airbyte.api.model.generated.SourceDiscoverSchemaRequestBody
-import io.airbyte.api.model.generated.SourceRead
-import io.airbyte.api.model.generated.StreamTransform
-import io.airbyte.api.model.generated.StreamTransformUpdateStream
-import io.airbyte.api.model.generated.SyncMode
-import io.airbyte.api.model.generated.Tag
-import io.airbyte.api.model.generated.WebBackendConnectionCreate
-import io.airbyte.api.model.generated.WebBackendConnectionListFilters
-import io.airbyte.api.model.generated.WebBackendConnectionListFilters.StatusesEnum
-import io.airbyte.api.model.generated.WebBackendConnectionListItem
-import io.airbyte.api.model.generated.WebBackendConnectionListRequestBody
-import io.airbyte.api.model.generated.WebBackendConnectionListSortKey
-import io.airbyte.api.model.generated.WebBackendConnectionRead
-import io.airbyte.api.model.generated.WebBackendConnectionRequestBody
-import io.airbyte.api.model.generated.WebBackendConnectionUpdate
-import io.airbyte.api.model.generated.WebBackendOperationCreateOrUpdate
-import io.airbyte.api.model.generated.WebBackendWorkspaceState
+import io.airbyte.api.server.generated.models.ActorStatus
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.AirbyteStreamConfiguration
+import io.airbyte.api.server.generated.models.AttemptRead
+import io.airbyte.api.server.generated.models.AttemptStatus
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.ConnectionCreate
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionRead
+import io.airbyte.api.server.generated.models.ConnectionSchedule
+import io.airbyte.api.server.generated.models.ConnectionState
+import io.airbyte.api.server.generated.models.ConnectionStateType
+import io.airbyte.api.server.generated.models.ConnectionStatus
+import io.airbyte.api.server.generated.models.ConnectionUpdate
+import io.airbyte.api.server.generated.models.DestinationRead
+import io.airbyte.api.server.generated.models.FieldAdd
+import io.airbyte.api.server.generated.models.FieldRemove
+import io.airbyte.api.server.generated.models.FieldTransform
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.JobInfoRead
+import io.airbyte.api.server.generated.models.JobRead
+import io.airbyte.api.server.generated.models.JobWithAttemptsRead
+import io.airbyte.api.server.generated.models.NamespaceDefinitionType
+import io.airbyte.api.server.generated.models.NonBreakingChangesPreference
+import io.airbyte.api.server.generated.models.OperationRead
+import io.airbyte.api.server.generated.models.OperationReadList
+import io.airbyte.api.server.generated.models.OperatorConfiguration
+import io.airbyte.api.server.generated.models.OperatorType
+import io.airbyte.api.server.generated.models.ResourceRequirements
+import io.airbyte.api.server.generated.models.SchemaChange
+import io.airbyte.api.server.generated.models.SelectedFieldInfo
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRead
+import io.airbyte.api.server.generated.models.SourceDiscoverSchemaRequestBody
+import io.airbyte.api.server.generated.models.SourceRead
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamTransform
+import io.airbyte.api.server.generated.models.StreamTransformUpdateStream
+import io.airbyte.api.server.generated.models.SupportState
+import io.airbyte.api.server.generated.models.Tag
+import io.airbyte.api.server.generated.models.WebBackendConnectionCreate
+import io.airbyte.api.server.generated.models.WebBackendConnectionListFilters
+import io.airbyte.api.server.generated.models.WebBackendConnectionListItem
+import io.airbyte.api.server.generated.models.WebBackendConnectionListRequestBody
+import io.airbyte.api.server.generated.models.WebBackendConnectionListSortKey
+import io.airbyte.api.server.generated.models.WebBackendConnectionRead
+import io.airbyte.api.server.generated.models.WebBackendConnectionRequestBody
+import io.airbyte.api.server.generated.models.WebBackendConnectionUpdate
+import io.airbyte.api.server.generated.models.WebBackendOperationCreateOrUpdate
+import io.airbyte.api.server.generated.models.WebBackendWorkspaceState
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.json.Jsons.clone
 import io.airbyte.commons.json.Jsons.deserialize
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.converters.ConfigurationUpdate
-import io.airbyte.commons.server.handlers.ActorDefinitionVersionHandler
-import io.airbyte.commons.server.handlers.ConnectionsHandler
-import io.airbyte.commons.server.handlers.OperationsHandler
-import io.airbyte.commons.server.handlers.SchedulerHandler
-import io.airbyte.commons.server.handlers.WebBackendConnectionsHandler
 import io.airbyte.commons.server.handlers.WebBackendConnectionsHandler.Companion.getSchemaChange
 import io.airbyte.commons.server.handlers.WebBackendConnectionsHandler.Companion.getStreamsToReset
 import io.airbyte.commons.server.handlers.WebBackendConnectionsHandler.Companion.toConnectionCreate
@@ -78,15 +71,12 @@ import io.airbyte.commons.server.handlers.helpers.CatalogConverter
 import io.airbyte.commons.server.handlers.helpers.ConnectionTimelineEventHelper
 import io.airbyte.commons.server.helpers.CatalogConfigDiffHelper
 import io.airbyte.commons.server.helpers.ConnectionHelpers
-import io.airbyte.commons.server.helpers.ConnectionHelpers.SECOND_FIELD_NAME
 import io.airbyte.commons.server.helpers.ConnectionHelpers.generateApiCatalogWithTwoFields
 import io.airbyte.commons.server.helpers.ConnectionHelpers.generateBasicApiCatalog
 import io.airbyte.commons.server.helpers.ConnectionHelpers.generateBasicConfiguredAirbyteCatalog
 import io.airbyte.commons.server.helpers.ConnectionHelpers.generateMultipleStreamsApiCatalog
-import io.airbyte.commons.server.helpers.ConnectionHelpers.generateSyncWithSourceAndDestinationId
 import io.airbyte.commons.server.helpers.ConnectionHelpers.generateSyncWithSourceId
 import io.airbyte.commons.server.helpers.DestinationHelpers
-import io.airbyte.commons.server.helpers.DestinationHelpers.generateDestination
 import io.airbyte.commons.server.helpers.SourceHelpers
 import io.airbyte.commons.server.helpers.SourceHelpers.generateSource
 import io.airbyte.commons.server.scheduler.EventRunner
@@ -97,11 +87,9 @@ import io.airbyte.config.ActorCatalogFetchEvent
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.Configs
 import io.airbyte.config.JobStatusSummary
-import io.airbyte.config.RefreshStream
 import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.StandardSync
-import io.airbyte.config.StreamDescriptor
 import io.airbyte.config.helpers.FieldGenerator
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper.ActorDefinitionVersionWithOverrideStatus
@@ -109,15 +97,13 @@ import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.JsonSecretsProcessor
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.CatalogService
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
-import io.airbyte.data.services.PartialUserConfigService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
-import io.airbyte.data.services.shared.ConnectionWithJobInfo
 import io.airbyte.data.services.shared.DestinationAndDefinition
 import io.airbyte.data.services.shared.SortKey
 import io.airbyte.data.services.shared.SortKeyInfo
@@ -125,44 +111,33 @@ import io.airbyte.data.services.shared.SourceAndDefinition
 import io.airbyte.data.services.shared.WorkspaceResourceCursorPagination
 import io.airbyte.data.services.shared.buildFilters
 import io.airbyte.data.services.shared.parseSortKey
-import io.airbyte.db.instance.jobs.jooq.generated.enums.JobStatus
 import io.airbyte.domain.services.entitlements.ConnectorConfigEntitlementService
 import io.airbyte.domain.services.secrets.SecretPersistenceService
 import io.airbyte.domain.services.secrets.SecretReferenceService
 import io.airbyte.domain.services.secrets.SecretStorageService
+import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator.CatalogGenerationResult
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.persistence.job.factory.OAuthConfigSupplier
-import io.airbyte.protocol.models.JsonSchemaType
-import io.airbyte.protocol.models.v0.CatalogHelpers
 import io.airbyte.protocol.models.v0.ConnectorSpecification
-import io.airbyte.protocol.models.v0.Field
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.spyk
 import io.mockk.verify
-import io.mockk.verifyOrder
-import jakarta.validation.Valid
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
-import java.io.IOException
-import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
-import java.util.Arrays
 import java.util.Optional
 import java.util.UUID
 import java.util.function.Supplier
-import java.util.stream.Collectors
+import io.airbyte.api.server.generated.models.ActorDefinitionVersionRead as KotlinActorDefinitionVersionRead
 
 internal class WebBackendConnectionsHandlerTest {
   private lateinit var actorDefinitionVersionHandler: ActorDefinitionVersionHandler
@@ -189,6 +164,7 @@ internal class WebBackendConnectionsHandlerTest {
   private lateinit var connectionService: ConnectionService
   private lateinit var workspaceService: WorkspaceService
   private lateinit var workspaceHelper: WorkspaceHelper
+  private lateinit var featureFlagClient: FeatureFlagClient
   private lateinit var actorDefinitionVersionHelper: ActorDefinitionVersionHelper
   private lateinit var actorDefinitionHandlerHelper: ActorDefinitionHandlerHelper
   private lateinit var destinationCatalogGenerator: DestinationCatalogGenerator
@@ -196,19 +172,15 @@ internal class WebBackendConnectionsHandlerTest {
   private lateinit var connectorConfigEntitlementService: ConnectorConfigEntitlementService
   private val fieldGenerator = FieldGenerator()
   private val catalogConverter = CatalogConverter(FieldGenerator(), mutableListOf())
+  private val catalogMergeHelper =
+    io.airbyte.commons.server.handlers.helpers
+      .CatalogMergeHelper(fieldGenerator)
   private val applySchemaChangeHelper = ApplySchemaChangeHelper(catalogConverter)
   private val apiPojoConverters = ApiPojoConverters(catalogConverter)
   private lateinit var connectionTimelineEventHelper: ConnectionTimelineEventHelper
   private lateinit var catalogConfigDiffHelper: CatalogConfigDiffHelper
-  private lateinit var partialUserConfigService: PartialUserConfigService
 
   @BeforeEach
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun setup() {
     actorDefinitionVersionHandler = mockk()
     connectionsHandler = mockk(relaxed = true)
@@ -219,6 +191,7 @@ internal class WebBackendConnectionsHandlerTest {
     connectionService = mockk(relaxed = true)
     workspaceService = mockk(relaxed = true)
     workspaceHelper = mockk(relaxed = true)
+    featureFlagClient = mockk(relaxed = true)
     schedulerHandler = mockk(relaxed = true)
     eventRunner = mockk(relaxed = true)
     actorDefinitionVersionHelper = mockk(relaxed = true)
@@ -228,7 +201,6 @@ internal class WebBackendConnectionsHandlerTest {
     catalogConfigDiffHelper = mockk(relaxed = true)
     licenseEntitlementChecker = mockk(relaxed = true)
     connectorConfigEntitlementService = mockk(relaxed = true)
-    partialUserConfigService = mockk(relaxed = true)
 
     val validator: JsonSchemaValidator = mockk(relaxed = true)
     val secretsProcessor: JsonSecretsProcessor = mockk(relaxed = true)
@@ -287,6 +259,7 @@ internal class WebBackendConnectionsHandlerTest {
         oAuthConfigSupplier,
         actorDefinitionVersionHelper,
         sourceService,
+        workspaceService,
         workspaceHelper,
         secretPersistenceService,
         actorDefinitionHandlerHelper,
@@ -300,7 +273,6 @@ internal class WebBackendConnectionsHandlerTest {
         secretStorageService,
         secretReferenceService,
         currentUserService,
-        partialUserConfigService,
       )
 
     wbHandler =
@@ -323,11 +295,14 @@ internal class WebBackendConnectionsHandlerTest {
           sourceService,
           workspaceService,
           catalogConverter,
+          catalogMergeHelper,
           applySchemaChangeHelper,
           apiPojoConverters,
           destinationCatalogGenerator,
           connectionTimelineEventHelper,
           catalogConfigDiffHelper,
+          featureFlagClient,
+          workspaceHelper,
         ),
       )
 
@@ -336,8 +311,9 @@ internal class WebBackendConnectionsHandlerTest {
         .withSourceDefinitionId(UUID.randomUUID())
         .withName("marketo")
         .withIconUrl(ICON_URL)
-    val source = SourceHelpers.generateSource(sourceDefinition.sourceDefinitionId)
-    sourceRead = SourceHelpers.getSourceRead(source, sourceDefinition)
+    val source = generateSource(sourceDefinition.sourceDefinitionId)
+    // the web backend still returns the Java models
+    sourceRead = Jsons.convertValue(SourceHelpers.getSourceRead(source, sourceDefinition), SourceRead::class.java)
 
     val destinationDefinition =
       StandardDestinationDefinition()
@@ -345,7 +321,7 @@ internal class WebBackendConnectionsHandlerTest {
         .withName("db2")
         .withIconUrl(ICON_URL)
     val destination = DestinationHelpers.generateDestination(destinationDefinition.destinationDefinitionId)
-    val destinationRead = DestinationHelpers.getDestinationRead(destination, destinationDefinition)
+    val destinationRead = Jsons.convertValue(DestinationHelpers.getDestinationRead(destination, destinationDefinition), DestinationRead::class.java)
 
     val standardSync =
       ConnectionHelpers.generateSyncWithSourceAndDestinationId(
@@ -391,19 +367,31 @@ internal class WebBackendConnectionsHandlerTest {
     every { actorDefinitionVersionHelper.getDestinationVersionWithOverrideStatus(any(), any(), any()) } returns mockADVWithOverrideStatus
     every { actorDefinitionVersionHelper.getSourceVersion(any(), any(), any()) } returns mockADV
     every { actorDefinitionVersionHelper.getDestinationVersion(any(), any(), any()) } returns mockADV
-    every { actorDefinitionVersionHandler.getActorDefinitionVersionForSourceId(any()) } returns ActorDefinitionVersionRead()
-    every { actorDefinitionVersionHandler.getActorDefinitionVersionForDestinationId(any()) } returns ActorDefinitionVersionRead()
+    every { actorDefinitionVersionHandler.getActorDefinitionVersionForSourceId(any()) } returns actorDefinitionVersionRead()
+    every { actorDefinitionVersionHandler.getActorDefinitionVersionForDestinationId(any()) } returns actorDefinitionVersionRead()
 
     every { destinationCatalogGenerator.generateDestinationCatalog(any()) } answers {
       CatalogGenerationResult(firstArg(), mapOf())
     }
 
-    connectionRead = ConnectionHelpers.generateExpectedConnectionRead(standardSync)
-    brokenConnectionRead = ConnectionHelpers.generateExpectedConnectionRead(brokenStandardSync)
+    // the web backend read requires the preference, which is a non-null connection column
+    connectionRead =
+      ConnectionHelpers
+        .generateExpectedConnectionRead(standardSync)
+        .copy(nonBreakingChangesPreference = NonBreakingChangesPreference.IGNORE)
+    brokenConnectionRead =
+      ConnectionHelpers
+        .generateExpectedConnectionRead(brokenStandardSync)
+        .copy(nonBreakingChangesPreference = NonBreakingChangesPreference.IGNORE)
 
-    operationReadList = OperationReadList().operations(listOf(OperationRead().operationId(connectionRead.operationIds[0]).name("Test Operation")))
+    operationReadList =
+      OperationReadList(
+        operations = listOf(testOperationRead(connectionRead.operationIds!![0])),
+      )
     brokenOperationReadList =
-      OperationReadList().operations(listOf(OperationRead().operationId(brokenConnectionRead.operationIds[0]).name("Test Operation")))
+      OperationReadList(
+        operations = listOf(testOperationRead(brokenConnectionRead.operationIds!![0])),
+      )
 
     val now = Instant.now()
 
@@ -420,37 +408,40 @@ internal class WebBackendConnectionsHandlerTest {
       )
 
     val jobRead =
-      JobWithAttemptsRead()
-        .job(
-          JobRead()
-            .configId(connectionRead.connectionId.toString())
-            .configType(JobConfigType.SYNC)
-            .id(10L)
-            .status(io.airbyte.api.model.generated.JobStatus.SUCCEEDED)
-            .createdAt(now.epochSecond)
-            .updatedAt(now.epochSecond),
-        ).attempts(
-          arrayListOf(
-            AttemptRead()
-              .id(12L)
-              .status(AttemptStatus.SUCCEEDED)
-              .bytesSynced(100L)
-              .recordsSynced(15L)
-              .createdAt(now.epochSecond)
-              .updatedAt(now.epochSecond)
-              .endedAt(now.epochSecond),
+      JobWithAttemptsRead(
+        job =
+          JobRead(
+            configId = connectionRead.connectionId.toString(),
+            configType = JobConfigType.SYNC,
+            id = 10L,
+            status = io.airbyte.api.server.generated.models.JobStatus.SUCCEEDED,
+            createdAt = now.epochSecond,
+            updatedAt = now.epochSecond,
           ),
-        )
+        attempts =
+          arrayListOf(
+            AttemptRead(
+              id = 12L,
+              status = AttemptStatus.SUCCEEDED,
+              bytesSynced = 100L,
+              recordsSynced = 15L,
+              createdAt = now.epochSecond,
+              updatedAt = now.epochSecond,
+              endedAt = now.epochSecond,
+            ),
+          ),
+      )
 
-    every { jobHistoryHandler.getLatestSyncJob(connectionRead.connectionId) } returns Optional.of(jobRead.job)
+    every { jobHistoryHandler.getLatestSyncJob(connectionRead.connectionId) } returns Optional.of(jobRead.job!!)
     every { jobHistoryHandler.getLatestSyncJobsForConnections(listOf(connectionRead.connectionId)) } returns
       listOf(
         JobStatusSummary(
-          UUID.fromString(jobRead.job.configId),
-          jobRead.job.createdAt,
+          UUID.fromString(jobRead.job!!.configId),
+          jobRead.job!!.createdAt,
           io.airbyte.config.JobStatus
             .valueOf(
-              jobRead.job.status
+              jobRead.job!!
+                .status
                 .toString()
                 .uppercase(),
             ),
@@ -458,37 +449,40 @@ internal class WebBackendConnectionsHandlerTest {
       )
 
     val brokenJobRead =
-      JobWithAttemptsRead()
-        .job(
-          JobRead()
-            .configId(brokenConnectionRead.connectionId.toString())
-            .configType(JobConfigType.SYNC)
-            .id(10L)
-            .status(io.airbyte.api.model.generated.JobStatus.SUCCEEDED)
-            .createdAt(now.epochSecond)
-            .updatedAt(now.epochSecond),
-        ).attempts(
-          arrayListOf(
-            AttemptRead()
-              .id(12L)
-              .status(AttemptStatus.SUCCEEDED)
-              .bytesSynced(100L)
-              .recordsSynced(15L)
-              .createdAt(now.epochSecond)
-              .updatedAt(now.epochSecond)
-              .endedAt(now.epochSecond),
+      JobWithAttemptsRead(
+        job =
+          JobRead(
+            configId = brokenConnectionRead.connectionId.toString(),
+            configType = JobConfigType.SYNC,
+            id = 10L,
+            status = io.airbyte.api.server.generated.models.JobStatus.SUCCEEDED,
+            createdAt = now.epochSecond,
+            updatedAt = now.epochSecond,
           ),
-        )
+        attempts =
+          arrayListOf(
+            AttemptRead(
+              id = 12L,
+              status = AttemptStatus.SUCCEEDED,
+              bytesSynced = 100L,
+              recordsSynced = 15L,
+              createdAt = now.epochSecond,
+              updatedAt = now.epochSecond,
+              endedAt = now.epochSecond,
+            ),
+          ),
+      )
 
-    every { jobHistoryHandler.getLatestSyncJob(brokenConnectionRead.connectionId) } returns Optional.of(brokenJobRead.job)
+    every { jobHistoryHandler.getLatestSyncJob(brokenConnectionRead.connectionId) } returns Optional.of(brokenJobRead.job!!)
     every { jobHistoryHandler.getLatestSyncJobsForConnections(listOf(brokenConnectionRead.connectionId)) } returns
       listOf(
         JobStatusSummary(
-          UUID.fromString(brokenJobRead.job.configId),
-          brokenJobRead.job.createdAt,
+          UUID.fromString(brokenJobRead.job!!.configId),
+          brokenJobRead.job!!.createdAt,
           io.airbyte.config.JobStatus
             .valueOf(
-              brokenJobRead.job.status
+              brokenJobRead.job!!
+                .status
                 .toString()
                 .uppercase(),
             ),
@@ -496,15 +490,19 @@ internal class WebBackendConnectionsHandlerTest {
       )
 
     expectedListItem =
-      ConnectionHelpers.generateExpectedWebBackendConnectionListItem(
-        standardSync,
-        sourceRead,
-        destinationRead,
-        false,
-        jobRead.job.createdAt,
-        jobRead.job.status,
-        SchemaChange.NO_CHANGE,
-      )
+      ConnectionHelpers
+        .generateExpectedWebBackendConnectionListItem(
+          standardSync,
+          sourceRead,
+          destinationRead,
+          false,
+          jobRead.job!!.createdAt,
+          io.airbyte.api.server.generated.models.JobStatus
+            .valueOf(jobRead.job!!.status.name),
+          SchemaChange.NO_CHANGE,
+          actorDefinitionVersionRead(),
+          actorDefinitionVersionRead(),
+        )
 
     expected =
       expectedWebBackendConnectionReadObject(
@@ -530,39 +528,37 @@ internal class WebBackendConnectionsHandlerTest {
         connectionRead.sourceCatalogId,
       )
 
-    val modifiedCatalog = ConnectionHelpers.generateMultipleStreamsApiCatalog(2)
+    val modifiedCatalog = generateMultipleStreamsApiCatalog(2)
     val sourceDiscoverSchema =
-      SourceDiscoverSchemaRequestBody().apply {
-        sourceId = connectionRead.sourceId
-        disableCache = true
-      }
+      SourceDiscoverSchemaRequestBody(
+        sourceId = connectionRead.sourceId,
+        disableCache = true,
+      )
     every { schedulerHandler.discoverSchemaForSourceFromSourceId(sourceDiscoverSchema) } returns
-      SourceDiscoverSchemaRead()
-        .jobInfo(mockk())
-        .catalog(modifiedCatalog)
+      SourceDiscoverSchemaRead(jobInfo = mockk(), catalog = modifiedCatalog)
 
     expectedWithNewSchema =
       expectedWebBackendConnectionReadObject(
         connectionRead,
         sourceRead,
         destinationRead,
-        OperationReadList().operations(expected.operations),
+        OperationReadList(operations = expected.operations!!),
         SchemaChange.NON_BREAKING,
         now,
         modifiedCatalog,
         null,
-      ).catalogDiff(
-        CatalogDiff().transforms(
-          listOf(
-            StreamTransform()
-              .transformType(io.airbyte.api.model.generated.StreamTransform.TransformTypeEnum.ADD_STREAM)
-              .streamDescriptor(
-                io.airbyte.api.model.generated
-                  .StreamDescriptor()
-                  .name("users-data1"),
-              ).updateStream(null),
+      ).copy(
+        catalogDiff =
+          CatalogDiff(
+            transforms =
+              listOf(
+                StreamTransform(
+                  transformType = StreamTransform.TransformType.ADD_STREAM,
+                  streamDescriptor = StreamDescriptor(name = "users-data1"),
+                  updateStream = null,
+                ),
+              ),
           ),
-        ),
       )
 
     expectedWithNewSchemaAndBreakingChange =
@@ -570,23 +566,23 @@ internal class WebBackendConnectionsHandlerTest {
         brokenConnectionRead,
         sourceRead,
         destinationRead,
-        OperationReadList().operations(expected.operations),
+        OperationReadList(operations = expected.operations!!),
         SchemaChange.BREAKING,
         now,
         modifiedCatalog,
         null,
-      ).catalogDiff(
-        CatalogDiff().transforms(
-          listOf(
-            StreamTransform()
-              .transformType(StreamTransform.TransformTypeEnum.ADD_STREAM)
-              .streamDescriptor(
-                io.airbyte.api.model.generated
-                  .StreamDescriptor()
-                  .name("users-data1"),
-              ).updateStream(null),
+      ).copy(
+        catalogDiff =
+          CatalogDiff(
+            transforms =
+              listOf(
+                StreamTransform(
+                  transformType = StreamTransform.TransformType.ADD_STREAM,
+                  streamDescriptor = StreamDescriptor(name = "users-data1"),
+                  updateStream = null,
+                ),
+              ),
           ),
-        ),
       )
 
     expectedWithNewSchemaBroken =
@@ -601,93 +597,100 @@ internal class WebBackendConnectionsHandlerTest {
         brokenConnectionRead.sourceCatalogId,
       )
 
-    every { schedulerHandler.resetConnection(any()) } returns JobInfoRead().job(JobRead().status(io.airbyte.api.model.generated.JobStatus.SUCCEEDED))
+    every { schedulerHandler.resetConnection(any()) } returns
+      JobInfoRead(
+        job =
+          JobRead(
+            id = 10L,
+            configType = JobConfigType.SYNC,
+            configId = connectionRead.connectionId.toString(),
+            createdAt = now.epochSecond,
+            updatedAt = now.epochSecond,
+            status = io.airbyte.api.server.generated.models.JobStatus.SUCCEEDED,
+          ),
+        attempts = emptyList(),
+      )
   }
 
   fun expectedWebBackendConnectionReadObject(
     connectionRead: ConnectionRead,
-    sourceRead: SourceRead?,
-    destinationRead: DestinationRead?,
+    sourceRead: SourceRead,
+    destinationRead: DestinationRead,
     operationReadList: OperationReadList,
-    schemaChange: SchemaChange?,
+    schemaChange: SchemaChange,
     now: Instant,
-    syncCatalog: AirbyteCatalog?,
+    syncCatalog: AirbyteCatalog,
     catalogId: UUID?,
   ): WebBackendConnectionRead =
-    WebBackendConnectionRead()
-      .connectionId(connectionRead.getConnectionId())
-      .sourceId(connectionRead.getSourceId())
-      .destinationId(connectionRead.getDestinationId())
-      .operationIds(connectionRead.getOperationIds())
-      .name(connectionRead.getName())
-      .namespaceDefinition(connectionRead.getNamespaceDefinition())
-      .namespaceFormat(connectionRead.getNamespaceFormat())
-      .prefix(connectionRead.getPrefix())
-      .syncCatalog(syncCatalog)
-      .catalogId(catalogId)
-      .status(connectionRead.getStatus())
-      .schedule(connectionRead.getSchedule())
-      .scheduleType(connectionRead.getScheduleType())
-      .scheduleData(connectionRead.getScheduleData())
-      .source(sourceRead)
-      .destination(destinationRead)
-      .operations(operationReadList.getOperations())
-      .latestSyncJobCreatedAt(now.getEpochSecond())
-      .latestSyncJobStatus(io.airbyte.api.model.generated.JobStatus.SUCCEEDED)
-      .isSyncing(false)
-      .schemaChange(schemaChange)
-      .dataplaneGroupId(connectionRead.getDataplaneGroupId())
-      .resourceRequirements(
-        ResourceRequirements()
-          .cpuRequest(ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.getCpuRequest())
-          .cpuLimit(ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.getCpuLimit())
-          .memoryRequest(ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.getMemoryRequest())
-          .memoryLimit(ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.getMemoryLimit()),
-      ).notifySchemaChanges(false)
-      .notifySchemaChangesByEmail(true)
-      .sourceActorDefinitionVersion(ActorDefinitionVersionRead())
-      .destinationActorDefinitionVersion(ActorDefinitionVersionRead())
+    WebBackendConnectionRead(
+      connectionId = connectionRead.connectionId,
+      sourceId = connectionRead.sourceId,
+      destinationId = connectionRead.destinationId,
+      operationIds = connectionRead.operationIds,
+      name = connectionRead.name,
+      namespaceDefinition = connectionRead.namespaceDefinition,
+      namespaceFormat = connectionRead.namespaceFormat,
+      prefix = connectionRead.prefix,
+      syncCatalog = syncCatalog,
+      catalogId = catalogId,
+      status = connectionRead.status,
+      schedule = connectionRead.schedule,
+      scheduleType = connectionRead.scheduleType,
+      scheduleData = connectionRead.scheduleData,
+      source = sourceRead,
+      destination = destinationRead,
+      operations = operationReadList.operations,
+      latestSyncJobCreatedAt = now.epochSecond,
+      latestSyncJobStatus = io.airbyte.api.server.generated.models.JobStatus.SUCCEEDED,
+      isSyncing = false,
+      schemaChange = schemaChange,
+      dataplaneGroupId = connectionRead.dataplaneGroupId,
+      resourceRequirements =
+        ResourceRequirements(
+          cpuRequest = ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.cpuRequest,
+          cpuLimit = ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.cpuLimit,
+          memoryRequest = ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.memoryRequest,
+          memoryLimit = ConnectionHelpers.TESTING_RESOURCE_REQUIREMENTS.memoryLimit,
+        ),
+      notifySchemaChanges = false,
+      notifySchemaChangesByEmail = true,
+      onDemandEnabled = connectionRead.onDemandEnabled ?: false,
+      nonBreakingChangesPreference = connectionRead.nonBreakingChangesPreference!!,
+      tags = connectionRead.tags!!,
+      sourceActorDefinitionVersion = actorDefinitionVersionRead(),
+      destinationActorDefinitionVersion = actorDefinitionVersionRead(),
+    )
 
   @Test
-  @Throws(IOException::class)
   fun testGetWorkspaceState() {
     val uuid = UUID.randomUUID()
-    val request = WebBackendWorkspaceState().workspaceId(uuid)
+    val request = WebBackendWorkspaceState(workspaceId = uuid)
     every { workspaceService.countSourcesForWorkspace(uuid) } returns 5
     every { workspaceService.countDestinationsForWorkspace(uuid) } returns 2
     every { workspaceService.countConnectionsForWorkspace(uuid) } returns 8
     val actual = wbHandler.getWorkspaceState(request)
-    Assertions.assertTrue(actual.getHasConnections())
-    Assertions.assertTrue(actual.getHasDestinations())
-    Assertions.assertTrue((actual.getHasSources()))
+    Assertions.assertTrue(actual.hasConnections)
+    Assertions.assertTrue(actual.hasDestinations)
+    Assertions.assertTrue((actual.hasSources))
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetWorkspaceStateEmpty() {
     val uuid = UUID.randomUUID()
-    val request = WebBackendWorkspaceState().workspaceId(uuid)
+    val request = WebBackendWorkspaceState(workspaceId = uuid)
     every { workspaceService.countSourcesForWorkspace(uuid) } returns 0
     every { workspaceService.countDestinationsForWorkspace(uuid) } returns 0
     every { workspaceService.countConnectionsForWorkspace(uuid) } returns 0
     val actual = wbHandler.getWorkspaceState(request)
-    Assertions.assertFalse(actual.getHasConnections())
-    Assertions.assertFalse(actual.getHasDestinations())
-    Assertions.assertFalse(actual.getHasSources())
+    Assertions.assertFalse(actual.hasConnections)
+    Assertions.assertFalse(actual.hasDestinations)
+    Assertions.assertFalse(actual.hasSources)
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendListConnectionsForWorkspace() {
     val requestBody =
-      WebBackendConnectionListRequestBody().apply {
-        workspaceId = sourceRead.workspaceId
-      }
+      WebBackendConnectionListRequestBody(workspaceId = sourceRead.workspaceId)
 
     every {
       connectionService.buildCursorPagination(
@@ -709,76 +712,108 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
+  fun testWebBackendGetConnectionStatusCounts() {
+    every { connectionService.getConnectionStatusCounts(sourceRead.workspaceId) } returns
+      ConnectionService.ConnectionStatusCounts(
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+      )
+
+    val requestBody =
+      io.airbyte.api.server.generated.models
+        .WorkspaceIdRequestBody(workspaceId = sourceRead.workspaceId)
+
+    val result = wbHandler.webBackendGetConnectionStatusCounts(requestBody)
+
+    Assertions.assertEquals(1, result.running)
+    Assertions.assertEquals(2, result.queued)
+    Assertions.assertEquals(3, result.healthy)
+    Assertions.assertEquals(4, result.failed)
+    Assertions.assertEquals(5, result.paused)
+    Assertions.assertEquals(6, result.notSynced)
+  }
+
+  @Test
   fun testWebBackendGetConnection() {
-    val connectionIdRequestBody = ConnectionIdRequestBody()
-    connectionIdRequestBody.setConnectionId(connectionRead.getConnectionId())
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = connectionRead.connectionId)
 
-    val webBackendConnectionRequestBody = WebBackendConnectionRequestBody()
-    webBackendConnectionRequestBody.setConnectionId(connectionRead.getConnectionId())
+    val webBackendConnectionRequestBody = WebBackendConnectionRequestBody(connectionId = connectionRead.connectionId)
 
-    every { connectionsHandler.getConnection(connectionRead.getConnectionId()) } returns connectionRead
-    every { operationsHandler.listOperationsForConnection(connectionIdRequestBody) } returns operationReadList!!
+    every { connectionsHandler.getConnection(connectionRead.connectionId) } returns connectionRead
+    every { operationsHandler.listOperationsForConnection(connectionIdRequestBody) } returns operationReadList
 
     val webBackendConnectionRead = wbHandler.webBackendGetConnection(webBackendConnectionRequestBody)
 
     Assertions.assertEquals(expected, webBackendConnectionRead)
 
-    Assertions.assertEquals(expectedListItem.getSource().getIcon(), ICON_URL)
-    Assertions.assertEquals(expectedListItem.getDestination().getIcon(), ICON_URL)
+    Assertions.assertEquals(expectedListItem.source.icon, ICON_URL)
+    Assertions.assertEquals(expectedListItem.destination.icon, ICON_URL)
   }
 
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
+  @Test
+  fun testWebBackendGetConnectionIncludesOnDemandEnabled() {
+    val onDemandConnectionRead = connectionRead.copy(onDemandEnabled = true)
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = onDemandConnectionRead.connectionId)
+    val webBackendConnectionRequestBody = WebBackendConnectionRequestBody(connectionId = onDemandConnectionRead.connectionId)
+    val expectedConnectionRead =
+      expectedWebBackendConnectionReadObject(
+        onDemandConnectionRead,
+        sourceRead,
+        expected.destination,
+        operationReadList,
+        SchemaChange.NO_CHANGE,
+        Instant.ofEpochSecond(expected.latestSyncJobCreatedAt!!),
+        onDemandConnectionRead.syncCatalog,
+        onDemandConnectionRead.sourceCatalogId,
+      )
+
+    every { connectionsHandler.getConnection(onDemandConnectionRead.connectionId) } returns onDemandConnectionRead
+    every { operationsHandler.listOperationsForConnection(connectionIdRequestBody) } returns operationReadList
+
+    val webBackendConnectionRead = wbHandler.webBackendGetConnection(webBackendConnectionRequestBody)
+
+    Assertions.assertTrue(webBackendConnectionRead.onDemandEnabled)
+    Assertions.assertEquals(expectedConnectionRead, webBackendConnectionRead)
+  }
+
   fun testWebBackendGetConnection(
     withCatalogRefresh: Boolean,
     connectionRead: ConnectionRead,
     operationReadList: OperationReadList?,
   ): WebBackendConnectionRead {
-    val connectionIdRequestBody = ConnectionIdRequestBody()
-    connectionIdRequestBody.setConnectionId(connectionRead.getConnectionId())
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = connectionRead.connectionId)
 
-    val webBackendConnectionIdRequestBody = WebBackendConnectionRequestBody()
-    webBackendConnectionIdRequestBody.setConnectionId(connectionRead.getConnectionId())
-    if (withCatalogRefresh) {
-      webBackendConnectionIdRequestBody.setWithRefreshedCatalog(true)
-    }
+    val webBackendConnectionIdRequestBody =
+      WebBackendConnectionRequestBody(
+        connectionId = connectionRead.connectionId,
+        withRefreshedCatalog = if (withCatalogRefresh) true else null,
+      )
 
-    every { connectionsHandler.getConnection(connectionRead.getConnectionId()) } returns connectionRead
+    every { connectionsHandler.getConnection(connectionRead.connectionId) } returns connectionRead
     every { operationsHandler.listOperationsForConnection(connectionIdRequestBody) } returns operationReadList!!
 
     return wbHandler.webBackendGetConnection(webBackendConnectionIdRequestBody)
   }
 
   @Test
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendGetConnectionWithDiscoveryAndNewSchema() {
     val newCatalogId = UUID.randomUUID()
     every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
       Optional.of(ActorCatalogFetchEvent().withActorCatalogId(newCatalogId))
     every { catalogService.getActorCatalogById(any()) } returns ActorCatalog().withId(UUID.randomUUID())
     val schemaRead =
-      SourceDiscoverSchemaRead()
-        .catalogDiff(expectedWithNewSchema.getCatalogDiff())
-        .catalog(expectedWithNewSchema.getSyncCatalog())
-        .breakingChange(false)
-        .connectionStatus(ConnectionStatus.ACTIVE)
+      SourceDiscoverSchemaRead(
+        catalogDiff = expectedWithNewSchema.catalogDiff,
+        catalog = expectedWithNewSchema.syncCatalog,
+        breakingChange = false,
+        connectionStatus = ConnectionStatus.ACTIVE,
+      )
     every { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) } returns schemaRead
-    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.getConnectionId()) } returns Optional.of(connectionRead.getSyncCatalog())
+    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.connectionId) } returns Optional.of(connectionRead.syncCatalog)
 
     val result =
       testWebBackendGetConnection(
@@ -786,30 +821,25 @@ internal class WebBackendConnectionsHandlerTest {
         connectionRead,
         operationReadList,
       )
-    Assertions.assertEquals(expectedWithNewSchema, result)
+    Assertions.assertEquals(expectedWithNewSchema.withNewStreamDeselected(), result)
   }
 
   @Test
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendGetConnectionWithDiscoveryAndNewSchemaBreakingChange() {
     val newCatalogId = UUID.randomUUID()
     every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
       Optional.of(ActorCatalogFetchEvent().withActorCatalogId(newCatalogId))
     every { catalogService.getActorCatalogById(any()) } returns ActorCatalog().withId(UUID.randomUUID())
     val schemaRead =
-      SourceDiscoverSchemaRead()
-        .catalogDiff(expectedWithNewSchema.getCatalogDiff())
-        .catalog(expectedWithNewSchema.getSyncCatalog())
-        .breakingChange(true)
-        .connectionStatus(ConnectionStatus.INACTIVE)
+      SourceDiscoverSchemaRead(
+        catalogDiff = expectedWithNewSchema.catalogDiff,
+        catalog = expectedWithNewSchema.syncCatalog,
+        breakingChange = true,
+        connectionStatus = ConnectionStatus.INACTIVE,
+      )
     every { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) } returns schemaRead
-    every { connectionsHandler.getConnectionAirbyteCatalog(brokenConnectionRead.getConnectionId()) } returns
-      Optional.of(connectionRead.getSyncCatalog())
+    every { connectionsHandler.getConnectionAirbyteCatalog(brokenConnectionRead.connectionId) } returns
+      Optional.of(connectionRead.syncCatalog)
 
     val result =
       testWebBackendGetConnection(
@@ -817,29 +847,24 @@ internal class WebBackendConnectionsHandlerTest {
         brokenConnectionRead,
         operationReadList,
       )
-    Assertions.assertEquals(expectedWithNewSchemaAndBreakingChange, result)
+    Assertions.assertEquals(expectedWithNewSchemaAndBreakingChange.withNewStreamDeselected(), result)
   }
 
   @Test
-  @Throws(
-    IOException::class,
-    ConfigNotFoundException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendGetConnectionWithDiscoveryMissingCatalogUsedToMakeConfiguredCatalog() {
     val newCatalogId = UUID.randomUUID()
     every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
       Optional.of(ActorCatalogFetchEvent().withActorCatalogId(newCatalogId))
     every { catalogService.getActorCatalogById(any()) } returns ActorCatalog().withId(UUID.randomUUID())
     val schemaRead =
-      SourceDiscoverSchemaRead()
-        .catalogDiff(expectedWithNewSchema.getCatalogDiff())
-        .catalog(expectedWithNewSchema.getSyncCatalog())
-        .breakingChange(false)
-        .connectionStatus(ConnectionStatus.ACTIVE)
+      SourceDiscoverSchemaRead(
+        catalogDiff = expectedWithNewSchema.catalogDiff,
+        catalog = expectedWithNewSchema.syncCatalog,
+        breakingChange = false,
+        connectionStatus = ConnectionStatus.ACTIVE,
+      )
     every { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) } returns schemaRead
-    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.getConnectionId()) } returns Optional.empty<AirbyteCatalog>()
+    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.connectionId) } returns Optional.empty<AirbyteCatalog>()
 
     val result =
       testWebBackendGetConnection(
@@ -847,40 +872,28 @@ internal class WebBackendConnectionsHandlerTest {
         connectionRead,
         operationReadList,
       )
-    Assertions.assertEquals(expectedWithNewSchema, result)
+    Assertions.assertEquals(expectedWithNewSchema.withNewStreamDeselected(), result)
   }
 
   @Test
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendGetConnectionWithDiscoveryAndFieldSelectionAddField() {
     // Mock this because the API uses it to determine whether there was a schema change.
     every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
       Optional.of(ActorCatalogFetchEvent().withActorCatalogId(UUID.randomUUID()))
 
     // Original configured catalog has two fields, and only one of them is selected.
-    val originalConfiguredCatalog = generateApiCatalogWithTwoFields()
-    originalConfiguredCatalog
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .fieldSelectionEnabled(true)
-      .selectedFields(
-        listOf<@Valid SelectedFieldInfo?>(
-          SelectedFieldInfo().addFieldPathItem(
-            ConnectionHelpers.FIELD_NAME,
-          ),
-        ),
-      )
-    connectionRead.syncCatalog(originalConfiguredCatalog)
+    val originalConfiguredCatalog =
+      generateApiCatalogWithTwoFields().withFirstStreamConfig {
+        it.copy(
+          fieldSelectionEnabled = true,
+          selectedFields = listOf(SelectedFieldInfo(fieldPath = listOf(ConnectionHelpers.FIELD_NAME))),
+        )
+      }
+    connectionRead = connectionRead.copy(syncCatalog = originalConfiguredCatalog)
 
     // Original discovered catalog has the same two fields but no selection info because it's a
     // discovered catalog.
-    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.getConnectionId()) } returns
+    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.connectionId) } returns
       Optional.of<AirbyteCatalog>(generateApiCatalogWithTwoFields())
 
     // Newly-discovered catalog has an extra field. There is no field selection info because it's a
@@ -889,32 +902,41 @@ internal class WebBackendConnectionsHandlerTest {
     val newFieldSchema = deserialize("{\"type\": \"string\"}")
     (
       newCatalogToDiscover
-        .getStreams()
-        .get(0)
-        .getStream()
-        .getJsonSchema()
+        .streams[0]
+        .stream!!
+        .jsonSchema!!
         .findPath("properties") as ObjectNode
     ).putObject("a-new-field")
       .put("type", "string")
     val schemaRead =
-      SourceDiscoverSchemaRead()
-        .catalogDiff(
-          CatalogDiff()
-            .addTransformsItem(
-              StreamTransform().updateStream(
-                StreamTransformUpdateStream().addFieldTransformsItem(
-                  FieldTransform()
-                    .transformType(
-                      FieldTransform.TransformTypeEnum.ADD_FIELD,
-                    ).addFieldNameItem("a-new-field")
-                    .breaking(false)
-                    .addField(FieldAdd().schema(newFieldSchema)),
+      SourceDiscoverSchemaRead(
+        catalogDiff =
+          CatalogDiff(
+            transforms =
+              listOf(
+                StreamTransform(
+                  transformType = StreamTransform.TransformType.UPDATE_STREAM,
+                  streamDescriptor = StreamDescriptor(name = STREAM_NAME),
+                  updateStream =
+                    StreamTransformUpdateStream(
+                      fieldTransforms =
+                        listOf(
+                          FieldTransform(
+                            transformType = FieldTransform.TransformType.ADD_FIELD,
+                            fieldName = listOf("a-new-field"),
+                            breaking = false,
+                            addField = FieldAdd(schema = newFieldSchema),
+                          ),
+                        ),
+                      streamAttributeTransforms = emptyList(),
+                    ),
                 ),
               ),
-            ),
-        ).catalog(newCatalogToDiscover)
-        .breakingChange(false)
-        .connectionStatus(ConnectionStatus.ACTIVE)
+          ),
+        catalog = newCatalogToDiscover,
+        breakingChange = false,
+        connectionStatus = ConnectionStatus.ACTIVE,
+      )
     every { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) } returns schemaRead
 
     val result =
@@ -926,49 +948,43 @@ internal class WebBackendConnectionsHandlerTest {
 
     // We expect the discovered catalog with two fields selected: the one that was originally selected,
     // plus the newly-discovered field.
-    val expectedNewCatalog = clone(newCatalogToDiscover)
-    expectedNewCatalog.getStreams().get(0).getConfig().fieldSelectionEnabled(true).selectedFields(
-      listOf<@Valid SelectedFieldInfo?>(
-        SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME),
-        SelectedFieldInfo().addFieldPathItem("a-new-field"),
-      ),
-    )
-    expectedWithNewSchema.catalogDiff(schemaRead.getCatalogDiff()).syncCatalog(expectedNewCatalog)
-    Assertions.assertEquals(expectedWithNewSchema, result)
+    val expectedNewCatalog =
+      newCatalogToDiscover.withFirstStreamConfig {
+        it.copy(
+          fieldSelectionEnabled = true,
+          selectedFields =
+            listOf(
+              SelectedFieldInfo(fieldPath = listOf(ConnectionHelpers.FIELD_NAME)),
+              SelectedFieldInfo(fieldPath = listOf("a-new-field")),
+            ),
+        )
+      }
+    Assertions.assertEquals(expectedWithNewSchema.copy(catalogDiff = schemaRead.catalogDiff, syncCatalog = expectedNewCatalog), result)
   }
 
   @Test
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendGetConnectionWithDiscoveryAndFieldSelectionRemoveField() {
     // Mock this because the API uses it to determine whether there was a schema change.
     every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
       Optional.of(ActorCatalogFetchEvent().withActorCatalogId(UUID.randomUUID()))
 
     // Original configured catalog has two fields, and both of them are selected.
-    val originalConfiguredCatalog = generateApiCatalogWithTwoFields()
-    originalConfiguredCatalog
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .fieldSelectionEnabled(true)
-      .selectedFields(
-        listOf<@Valid SelectedFieldInfo?>(
-          SelectedFieldInfo().addFieldPathItem(
-            ConnectionHelpers.FIELD_NAME,
-          ),
-          SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME + "2"),
-        ),
-      )
-    connectionRead.syncCatalog(originalConfiguredCatalog)
+    val originalConfiguredCatalog =
+      generateApiCatalogWithTwoFields().withFirstStreamConfig {
+        it.copy(
+          fieldSelectionEnabled = true,
+          selectedFields =
+            listOf(
+              SelectedFieldInfo(fieldPath = listOf(ConnectionHelpers.FIELD_NAME)),
+              SelectedFieldInfo(fieldPath = listOf(ConnectionHelpers.FIELD_NAME + "2")),
+            ),
+        )
+      }
+    connectionRead = connectionRead.copy(syncCatalog = originalConfiguredCatalog)
 
     // Original discovered catalog has the same two fields but no selection info because it's a
     // discovered catalog.
-    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.getConnectionId()) } returns
+    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.connectionId) } returns
       Optional.of<AirbyteCatalog>(generateApiCatalogWithTwoFields())
 
     // Newly-discovered catalog has one of the fields removed. There is no field selection info because
@@ -977,22 +993,34 @@ internal class WebBackendConnectionsHandlerTest {
     val newCatalogToDiscover = generateBasicApiCatalog()
     val removedFieldSchema = deserialize("{\"type\": \"string\"}")
     val schemaRead =
-      SourceDiscoverSchemaRead()
-        .catalogDiff(
-          CatalogDiff().addTransformsItem(
-            StreamTransform().updateStream(
-              StreamTransformUpdateStream().addFieldTransformsItem(
-                FieldTransform()
-                  .transformType(FieldTransform.TransformTypeEnum.REMOVE_FIELD)
-                  .addFieldNameItem(ConnectionHelpers.FIELD_NAME + "2")
-                  .breaking(false)
-                  .removeField(FieldRemove().schema(removedFieldSchema)),
+      SourceDiscoverSchemaRead(
+        catalogDiff =
+          CatalogDiff(
+            transforms =
+              listOf(
+                StreamTransform(
+                  transformType = StreamTransform.TransformType.UPDATE_STREAM,
+                  streamDescriptor = StreamDescriptor(name = STREAM_NAME),
+                  updateStream =
+                    StreamTransformUpdateStream(
+                      fieldTransforms =
+                        listOf(
+                          FieldTransform(
+                            transformType = FieldTransform.TransformType.REMOVE_FIELD,
+                            fieldName = listOf(ConnectionHelpers.FIELD_NAME + "2"),
+                            breaking = false,
+                            removeField = FieldRemove(schema = removedFieldSchema),
+                          ),
+                        ),
+                      streamAttributeTransforms = emptyList(),
+                    ),
+                ),
               ),
-            ),
           ),
-        ).catalog(newCatalogToDiscover)
-        .breakingChange(false)
-        .connectionStatus(ConnectionStatus.ACTIVE)
+        catalog = newCatalogToDiscover,
+        breakingChange = false,
+        connectionStatus = ConnectionStatus.ACTIVE,
+      )
     every { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) } returns schemaRead
 
     val result =
@@ -1004,21 +1032,17 @@ internal class WebBackendConnectionsHandlerTest {
 
     // We expect the discovered catalog with two fields selected: the one that was originally selected,
     // plus the newly-discovered field.
-    val expectedNewCatalog = clone(newCatalogToDiscover)
-    expectedNewCatalog.getStreams().get(0).getConfig().fieldSelectionEnabled(true).selectedFields(
-      listOf<@Valid SelectedFieldInfo?>(SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME)),
-    )
-    expectedWithNewSchema.catalogDiff(schemaRead.getCatalogDiff()).syncCatalog(expectedNewCatalog)
-    Assertions.assertEquals(expectedWithNewSchema, result)
+    val expectedNewCatalog =
+      newCatalogToDiscover.withFirstStreamConfig {
+        it.copy(
+          fieldSelectionEnabled = true,
+          selectedFields = listOf(SelectedFieldInfo(fieldPath = listOf(ConnectionHelpers.FIELD_NAME))),
+        )
+      }
+    Assertions.assertEquals(expectedWithNewSchema.copy(catalogDiff = schemaRead.catalogDiff, syncCatalog = expectedNewCatalog), result)
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendGetConnectionNoRefreshCatalog() {
     val result = testWebBackendGetConnection(false, connectionRead, operationReadList)
     verify(exactly = 0) { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) }
@@ -1026,12 +1050,6 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testWebBackendGetConnectionNoDiscoveryWithNewSchema() {
     every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
       Optional.of(ActorCatalogFetchEvent().withActorCatalogId(UUID.randomUUID()))
@@ -1041,14 +1059,22 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
+  fun testWebBackendGetConnectionWithDiscoveryFailureFallsBackToExistingCatalog() {
+    every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
+      Optional.of(ActorCatalogFetchEvent().withActorCatalogId(UUID.randomUUID()))
+    every { catalogService.getActorCatalogById(any()) } returns ActorCatalog().withId(UUID.randomUUID())
+    // A failed discover job returns a SourceDiscoverSchemaRead with jobInfo but no catalog.
+    every { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) } returns SourceDiscoverSchemaRead(jobInfo = mockk())
+
+    val result = testWebBackendGetConnection(true, connectionRead, operationReadList)
+
+    verify(exactly = 1) { schedulerHandler.discoverSchemaForSourceFromSourceId(any()) }
+    Assertions.assertEquals(expectedNoDiscoveryWithNewSchema, result)
+  }
+
+  @Test
   fun testWebBackendGetConnectionNoDiscoveryWithNewSchemaBreaking() {
-    every { connectionsHandler.getConnection(brokenConnectionRead.getConnectionId()) } returns brokenConnectionRead
+    every { connectionsHandler.getConnection(brokenConnectionRead.connectionId) } returns brokenConnectionRead
     every { catalogService.getMostRecentActorCatalogFetchEventForSource(any()) } returns
       Optional.of(ActorCatalogFetchEvent().withActorCatalogId(UUID.randomUUID()))
     every { catalogService.getActorCatalogById(any()) } returns ActorCatalog().withId(UUID.randomUUID())
@@ -1057,20 +1083,14 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testToConnectionCreate() {
     val source = generateSource(UUID.randomUUID())
-    val standardSync = generateSyncWithSourceId(source.getSourceId())
-    val tags = listOf<Tag?>(Tag().name("tag1"), Tag().name("tag2"))
+    val standardSync = generateSyncWithSourceId(source.sourceId)
+    val tags = listOf(testTag("tag1"), testTag("tag2"))
 
-    val catalog = generateBasicApiCatalog()
-    catalog
-      .getStreams()
-      .get(0)
-      .getStream()
-      .setName("azkaban_users")
+    val catalog = generateBasicApiCatalog().withFirstStream { it.copy(name = "azkaban_users") }
 
-    val schedule = ConnectionSchedule().units(1L).timeUnit(ConnectionSchedule.TimeUnitEnum.MINUTES)
+    val schedule = ConnectionSchedule(units = 1L, timeUnit = ConnectionSchedule.TimeUnit.MINUTES)
 
     val newSourceId = UUID.randomUUID()
     val newDestinationId = UUID.randomUUID()
@@ -1078,42 +1098,42 @@ internal class WebBackendConnectionsHandlerTest {
     val sourceCatalogId = UUID.randomUUID()
     val dataplaneGroupId = UUID.randomUUID()
     val input =
-      WebBackendConnectionCreate()
-        .name("testConnectionCreate")
-        .namespaceDefinition(
-          standardSync.getNamespaceDefinition().convertTo<NamespaceDefinitionType>(),
-        ).namespaceFormat(standardSync.getNamespaceFormat())
-        .prefix(standardSync.getPrefix())
-        .sourceId(newSourceId)
-        .destinationId(newDestinationId)
-        .operationIds(listOf<UUID?>(newOperationId))
-        .status(ConnectionStatus.INACTIVE)
-        .schedule(schedule)
-        .syncCatalog(catalog)
-        .sourceCatalogId(sourceCatalogId)
-        .dataplaneGroupId(dataplaneGroupId)
-        .nonBreakingChangesPreference(NonBreakingChangesPreference.DISABLE)
-        .tags(tags)
+      WebBackendConnectionCreate(
+        name = "testConnectionCreate",
+        namespaceDefinition = standardSync.namespaceDefinition.convertTo<NamespaceDefinitionType>(),
+        namespaceFormat = standardSync.namespaceFormat,
+        prefix = standardSync.prefix,
+        sourceId = newSourceId,
+        destinationId = newDestinationId,
+        operationIds = listOf<UUID>(newOperationId),
+        status = ConnectionStatus.INACTIVE,
+        schedule = schedule,
+        syncCatalog = catalog,
+        sourceCatalogId = sourceCatalogId,
+        dataplaneGroupId = dataplaneGroupId,
+        nonBreakingChangesPreference = NonBreakingChangesPreference.DISABLE,
+        tags = tags,
+      )
 
-    val operationIds = listOf<UUID?>(newOperationId)
+    val operationIds = listOf<UUID>(newOperationId)
 
     val expected =
-      ConnectionCreate()
-        .name("testConnectionCreate")
-        .namespaceDefinition(
-          standardSync.getNamespaceDefinition().convertTo<NamespaceDefinitionType>(),
-        ).namespaceFormat(standardSync.getNamespaceFormat())
-        .prefix(standardSync.getPrefix())
-        .sourceId(newSourceId)
-        .destinationId(newDestinationId)
-        .operationIds(operationIds)
-        .status(ConnectionStatus.INACTIVE)
-        .schedule(schedule)
-        .syncCatalog(catalog)
-        .sourceCatalogId(sourceCatalogId)
-        .dataplaneGroupId(dataplaneGroupId)
-        .nonBreakingChangesPreference(NonBreakingChangesPreference.DISABLE)
-        .tags(tags)
+      ConnectionCreate(
+        name = "testConnectionCreate",
+        namespaceDefinition = standardSync.namespaceDefinition.convertTo<NamespaceDefinitionType>(),
+        namespaceFormat = standardSync.namespaceFormat,
+        prefix = standardSync.prefix,
+        sourceId = newSourceId,
+        destinationId = newDestinationId,
+        operationIds = operationIds,
+        status = ConnectionStatus.INACTIVE,
+        schedule = schedule,
+        syncCatalog = catalog,
+        sourceCatalogId = sourceCatalogId,
+        dataplaneGroupId = dataplaneGroupId,
+        nonBreakingChangesPreference = NonBreakingChangesPreference.DISABLE,
+        tags = tags,
+      )
 
     val actual = toConnectionCreate(input, operationIds)
 
@@ -1121,61 +1141,63 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testToConnectionPatch() {
     val source = generateSource(UUID.randomUUID())
-    val standardSync = generateSyncWithSourceId(source.getSourceId())
-    val tags = listOf<Tag?>(Tag().name("tag1"), Tag().name("tag2"))
+    val standardSync = generateSyncWithSourceId(source.sourceId)
+    val tags = listOf(testTag("tag1"), testTag("tag2"))
 
-    val catalog = generateBasicApiCatalog()
-    catalog
-      .getStreams()
-      .get(0)
-      .getStream()
-      .setName("azkaban_users")
+    val catalog = generateBasicApiCatalog().withFirstStream { it.copy(name = "azkaban_users") }
 
-    val schedule = ConnectionSchedule().units(1L).timeUnit(ConnectionSchedule.TimeUnitEnum.MINUTES)
+    val schedule = ConnectionSchedule(units = 1L, timeUnit = ConnectionSchedule.TimeUnit.MINUTES)
 
     val newOperationId = UUID.randomUUID()
     val dataplaneGroupId = UUID.randomUUID()
     val input =
-      WebBackendConnectionUpdate()
-        .namespaceDefinition(
-          standardSync.getNamespaceDefinition().convertTo<NamespaceDefinitionType>(),
-        ).namespaceFormat(standardSync.getNamespaceFormat())
-        .prefix(standardSync.getPrefix())
-        .connectionId(standardSync.getConnectionId())
-        .operations(listOf<@Valid WebBackendOperationCreateOrUpdate?>(WebBackendOperationCreateOrUpdate().operationId(newOperationId)))
-        .status(ConnectionStatus.INACTIVE)
-        .schedule(schedule)
-        .name(standardSync.getName())
-        .syncCatalog(catalog)
-        .dataplaneGroupId(dataplaneGroupId)
-        .nonBreakingChangesPreference(NonBreakingChangesPreference.DISABLE)
-        .notifySchemaChanges(false)
-        .notifySchemaChangesByEmail(true)
-        .tags(tags)
+      WebBackendConnectionUpdate(
+        namespaceDefinition = standardSync.namespaceDefinition.convertTo<NamespaceDefinitionType>(),
+        namespaceFormat = standardSync.namespaceFormat,
+        prefix = standardSync.prefix,
+        connectionId = standardSync.connectionId,
+        operations =
+          listOf<WebBackendOperationCreateOrUpdate>(
+            WebBackendOperationCreateOrUpdate(
+              workspaceId = sourceRead.workspaceId,
+              name = "Test Operation",
+              operatorConfiguration = TEST_OPERATOR_CONFIGURATION,
+              operationId = newOperationId,
+            ),
+          ),
+        status = ConnectionStatus.INACTIVE,
+        schedule = schedule,
+        name = standardSync.name,
+        syncCatalog = catalog,
+        dataplaneGroupId = dataplaneGroupId,
+        nonBreakingChangesPreference = NonBreakingChangesPreference.DISABLE,
+        notifySchemaChanges = false,
+        notifySchemaChangesByEmail = true,
+        tags = tags,
+      )
 
-    val operationIds = listOf<UUID?>(newOperationId)
+    val operationIds = listOf<UUID>(newOperationId)
 
     val expected =
-      ConnectionUpdate()
-        .namespaceDefinition(
-          standardSync.getNamespaceDefinition().convertTo<NamespaceDefinitionType>(),
-        ).namespaceFormat(standardSync.getNamespaceFormat())
-        .prefix(standardSync.getPrefix())
-        .connectionId(standardSync.getConnectionId())
-        .operationIds(operationIds)
-        .status(ConnectionStatus.INACTIVE)
-        .schedule(schedule)
-        .name(standardSync.getName())
-        .syncCatalog(catalog)
-        .dataplaneGroupId(dataplaneGroupId)
-        .nonBreakingChangesPreference(NonBreakingChangesPreference.DISABLE)
-        .notifySchemaChanges(false)
-        .notifySchemaChangesByEmail(true)
-        .breakingChange(false)
-        .tags(tags)
+      ConnectionUpdate(
+        namespaceDefinition = standardSync.namespaceDefinition.convertTo<NamespaceDefinitionType>(),
+        namespaceFormat = standardSync.namespaceFormat,
+        prefix = standardSync.prefix,
+        connectionId = standardSync.connectionId,
+        operationIds = operationIds,
+        status = ConnectionStatus.INACTIVE,
+        schedule = schedule,
+        name = standardSync.name,
+        syncCatalog = catalog,
+        dataplaneGroupId = dataplaneGroupId,
+        nonBreakingChangesPreference = NonBreakingChangesPreference.DISABLE,
+        notifySchemaChanges = false,
+        notifySchemaChangesByEmail = true,
+        breakingChange = false,
+        tags = tags,
+      )
 
     val actual = toConnectionPatch(input, operationIds, false)
 
@@ -1185,7 +1207,7 @@ internal class WebBackendConnectionsHandlerTest {
   @Test
   fun testForConnectionCreateCompleteness() {
     val handledMethods =
-      mutableSetOf<String?>(
+      mutableSetOf<String>(
         "name",
         "namespaceDefinition",
         "namespaceFormat",
@@ -1193,8 +1215,6 @@ internal class WebBackendConnectionsHandlerTest {
         "sourceId",
         "destinationId",
         "operationIds",
-        "addOperationIdsItem",
-        "removeOperationIdsItem",
         "syncCatalog",
         "schedule",
         "scheduleType",
@@ -1209,16 +1229,20 @@ internal class WebBackendConnectionsHandlerTest {
         "notifySchemaChangesByEmail",
         "backfillPreference",
         "tags",
-        "addTagsItem",
-        "removeTagsItem",
+        "onDemandEnabled",
+        // Deliberately not wired into toConnectionCreate: WebBackendConnectionCreate has no
+        // equivalent field. Fusion indexing is set through connection create/update directly, or
+        // through the dedicated /connections/{id}/enablement route, not the webapp's create form.
+        "enableIndexing",
       )
 
+    // the Kotlin model is an immutable data class: its fields are the constructor parameters
     val methods =
-      Arrays
-        .stream(ConnectionCreate::class.java.getMethods())
-        .filter { method: Method? -> method!!.getReturnType() == ConnectionCreate::class.java }
-        .map { obj: Method? -> obj!!.getName() }
-        .collect(Collectors.toSet())
+      ConnectionCreate::class.java
+        .declaredFields
+        .filter { field -> !Modifier.isStatic(field.modifiers) }
+        .map { field -> field.name }
+        .toSet()
 
     val message =
       """
@@ -1234,7 +1258,7 @@ internal class WebBackendConnectionsHandlerTest {
   @Test
   fun testForConnectionPatchCompleteness() {
     val handledMethods =
-      mutableSetOf<String?>(
+      mutableSetOf<String>(
         "schedule",
         "connectionId",
         "syncCatalog",
@@ -1243,8 +1267,6 @@ internal class WebBackendConnectionsHandlerTest {
         "prefix",
         "status",
         "operationIds",
-        "addOperationIdsItem",
-        "removeOperationIdsItem",
         "resourceRequirements",
         "name",
         "sourceCatalogId",
@@ -1258,16 +1280,20 @@ internal class WebBackendConnectionsHandlerTest {
         "nonBreakingChangesPreference",
         "backfillPreference",
         "tags",
-        "addTagsItem",
-        "removeTagsItem",
+        "onDemandEnabled",
+        // Deliberately not wired into toConnectionPatch: WebBackendConnectionUpdate has no
+        // equivalent field. Fusion indexing is set through connection create/update directly, or
+        // through the dedicated /connections/{id}/enablement route, not the webapp's edit form.
+        "enableIndexing",
       )
 
+    // the Kotlin model is an immutable data class: its fields are the constructor parameters
     val methods =
-      Arrays
-        .stream(ConnectionUpdate::class.java.getMethods())
-        .filter { method: Method? -> method!!.getReturnType() == ConnectionUpdate::class.java }
-        .map { obj: Method? -> obj!!.getName() }
-        .collect(Collectors.toSet())
+      ConnectionUpdate::class.java
+        .declaredFields
+        .filter { field -> !Modifier.isStatic(field.modifiers) }
+        .map { field -> field.name }
+        .toSet()
 
     val message =
       """
@@ -1281,29 +1307,24 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testUpdateConnection() {
     val updateBody =
-      WebBackendConnectionUpdate()
-        .namespaceDefinition(expected.getNamespaceDefinition())
-        .namespaceFormat(expected.getNamespaceFormat())
-        .prefix(expected.getPrefix())
-        .connectionId(expected.getConnectionId())
-        .schedule(expected.getSchedule())
-        .status(expected.getStatus())
-        .syncCatalog(expected.getSyncCatalog())
-        .sourceCatalogId(expected.getCatalogId())
-        .notifySchemaChanges(expected.getNotifySchemaChanges())
-        .notifySchemaChangesByEmail(expected.getNotifySchemaChangesByEmail())
+      WebBackendConnectionUpdate(
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        connectionId = expected.connectionId,
+        schedule = expected.schedule,
+        status = expected.status,
+        syncCatalog = expected.syncCatalog,
+        sourceCatalogId = expected.catalogId,
+        notifySchemaChanges = expected.notifySchemaChanges,
+        notifySchemaChangesByEmail = expected.notifySchemaChangesByEmail,
+      )
 
-    every { connectionService.getConfiguredCatalogForConnection(expected.getConnectionId()) } returns generateBasicConfiguredAirbyteCatalog()
+    every { connectionService.getConfiguredCatalogForConnection(expected.connectionId) } returns generateBasicConfiguredAirbyteCatalog()
 
-    val catalogDiff = CatalogDiff().transforms(mutableListOf<@Valid StreamTransform?>())
+    val catalogDiff = CatalogDiff(transforms = emptyList())
     every {
       connectionsHandler.getDiff(
         any(),
@@ -1312,11 +1333,12 @@ internal class WebBackendConnectionsHandlerTest {
         any(),
       )
     } returns catalogDiff
-    val connectionIdRequestBody = ConnectionIdRequestBody().connectionId(expected.getConnectionId())
-    every { stateHandler.getState(connectionIdRequestBody) } returns ConnectionState().stateType(ConnectionStateType.LEGACY)
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = expected.connectionId)
+    every { stateHandler.getState(connectionIdRequestBody) } returns
+      ConnectionState(stateType = ConnectionStateType.LEGACY, connectionId = expected.connectionId)
 
-    every { connectionsHandler.getConnection(expected.getConnectionId()) } returns
-      ConnectionRead().connectionId(expected.getConnectionId()).sourceId(expected.getSourceId())
+    every { connectionsHandler.getConnection(expected.connectionId) } returns
+      minimalConnectionRead(sourceId = expected.sourceId)
     every {
       connectionsHandler.updateConnection(
         any(),
@@ -1324,69 +1346,69 @@ internal class WebBackendConnectionsHandlerTest {
         any<Boolean>(),
       )
     } returns
-      ConnectionRead()
-        .connectionId(expected.getConnectionId())
-        .sourceId(expected.getSourceId())
-        .destinationId(expected.getDestinationId())
-        .name(expected.getName())
-        .namespaceDefinition(expected.getNamespaceDefinition())
-        .namespaceFormat(expected.getNamespaceFormat())
-        .prefix(expected.getPrefix())
-        .syncCatalog(expected.getSyncCatalog())
-        .status(expected.getStatus())
-        .schedule(expected.getSchedule())
-        .breakingChange(false)
-        .notifySchemaChanges(expected.getNotifySchemaChanges())
-        .notifySchemaChangesByEmail(expected.getNotifySchemaChangesByEmail())
+      ConnectionRead(
+        connectionId = expected.connectionId,
+        sourceId = expected.sourceId,
+        destinationId = expected.destinationId,
+        name = expected.name,
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        syncCatalog = expected.syncCatalog,
+        status = expected.status,
+        schedule = expected.schedule,
+        breakingChange = false,
+        notifySchemaChanges = expected.notifySchemaChanges,
+        notifySchemaChangesByEmail = expected.notifySchemaChangesByEmail,
+        nonBreakingChangesPreference = expected.nonBreakingChangesPreference,
+      )
 
     every { operationsHandler.listOperationsForConnection(any()) } returns operationReadList
-    val connectionId = ConnectionIdRequestBody().connectionId(connectionRead.getConnectionId())
+    val connectionId = ConnectionIdRequestBody(connectionId = connectionRead.connectionId)
 
     val fullAirbyteCatalog = generateMultipleStreamsApiCatalog(2)
-    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.getConnectionId()) } returns
+    every { connectionsHandler.getConnectionAirbyteCatalog(connectionRead.connectionId) } returns
       Optional.ofNullable<AirbyteCatalog>(fullAirbyteCatalog)
 
     val expectedCatalogReturned =
-      wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(
-        expected.getSyncCatalog(),
-        expected.getSyncCatalog(),
+      catalogMergeHelper.mergeCatalogWithConfiguration(
+        expected.syncCatalog,
+        expected.syncCatalog,
         fullAirbyteCatalog,
       )
     val connectionRead = wbHandler.webBackendUpdateConnection(updateBody)
 
-    Assertions.assertEquals(expectedCatalogReturned, connectionRead.getSyncCatalog())
+    Assertions.assertEquals(expectedCatalogReturned, connectionRead.syncCatalog)
 
     verify(exactly = 0) { schedulerHandler.resetConnection(connectionId) }
     verify(exactly = 0) { schedulerHandler.syncConnection(connectionId) }
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testUpdateConnectionWithOperations() {
     val operationCreateOrUpdate =
-      WebBackendOperationCreateOrUpdate()
-        .name("Test Operation")
-        .operationId(connectionRead.getOperationIds().get(0))
+      WebBackendOperationCreateOrUpdate(
+        workspaceId = sourceRead.workspaceId,
+        name = "Test Operation",
+        operatorConfiguration = TEST_OPERATOR_CONFIGURATION,
+        operationId = connectionRead.operationIds!![0],
+      )
     val operationUpdate = toOperationUpdate(operationCreateOrUpdate)
     val updateBody =
-      WebBackendConnectionUpdate()
-        .namespaceDefinition(expected.getNamespaceDefinition())
-        .namespaceFormat(expected.getNamespaceFormat())
-        .prefix(expected.getPrefix())
-        .connectionId(expected.getConnectionId())
-        .schedule(expected.getSchedule())
-        .status(expected.getStatus())
-        .syncCatalog(expected.getSyncCatalog())
-        .operations(listOf<@Valid WebBackendOperationCreateOrUpdate?>(operationCreateOrUpdate))
+      WebBackendConnectionUpdate(
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        connectionId = expected.connectionId,
+        schedule = expected.schedule,
+        status = expected.status,
+        syncCatalog = expected.syncCatalog,
+        operations = listOf<WebBackendOperationCreateOrUpdate>(operationCreateOrUpdate),
+      )
 
-    every { connectionService.getConfiguredCatalogForConnection(expected.getConnectionId()) } returns generateBasicConfiguredAirbyteCatalog()
+    every { connectionService.getConfiguredCatalogForConnection(expected.connectionId) } returns generateBasicConfiguredAirbyteCatalog()
 
-    val catalogDiff = CatalogDiff().transforms(mutableListOf<@Valid StreamTransform?>())
+    val catalogDiff = CatalogDiff(transforms = emptyList())
     every {
       connectionsHandler.getDiff(
         any(),
@@ -1395,115 +1417,108 @@ internal class WebBackendConnectionsHandlerTest {
         any(),
       )
     } returns catalogDiff
-    val connectionIdRequestBody = ConnectionIdRequestBody().connectionId(expected.getConnectionId())
-    every { stateHandler.getState(connectionIdRequestBody) } returns ConnectionState().stateType(ConnectionStateType.LEGACY)
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = expected.connectionId)
+    every { stateHandler.getState(connectionIdRequestBody) } returns
+      ConnectionState(stateType = ConnectionStateType.LEGACY, connectionId = expected.connectionId)
 
-    every { connectionsHandler.getConnection(expected.getConnectionId()) } returns
-      ConnectionRead()
-        .connectionId(expected.getConnectionId())
-        .sourceId(expected.getSourceId())
-        .operationIds(connectionRead.getOperationIds())
-        .breakingChange(false)
+    every { connectionsHandler.getConnection(expected.connectionId) } returns
+      minimalConnectionRead(sourceId = expected.sourceId).copy(operationIds = connectionRead.operationIds)
 
     every { connectionsHandler.updateConnection(any(), any(), any<Boolean>()) } returns
-      ConnectionRead()
-        .connectionId(expected.getConnectionId())
-        .sourceId(expected.getSourceId())
-        .destinationId(expected.getDestinationId())
-        .operationIds(connectionRead.getOperationIds())
-        .name(expected.getName())
-        .namespaceDefinition(expected.getNamespaceDefinition())
-        .namespaceFormat(expected.getNamespaceFormat())
-        .prefix(expected.getPrefix())
-        .syncCatalog(expected.getSyncCatalog())
-        .status(expected.getStatus())
-        .schedule(expected.getSchedule())
-        .breakingChange(false)
-    every { operationsHandler.updateOperation(operationUpdate) } returns OperationRead().operationId(operationUpdate.getOperationId())
+      ConnectionRead(
+        connectionId = expected.connectionId,
+        sourceId = expected.sourceId,
+        destinationId = expected.destinationId,
+        operationIds = connectionRead.operationIds,
+        name = expected.name,
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        syncCatalog = expected.syncCatalog,
+        status = expected.status,
+        schedule = expected.schedule,
+        breakingChange = false,
+        notifySchemaChanges = expected.notifySchemaChanges,
+        notifySchemaChangesByEmail = expected.notifySchemaChangesByEmail,
+        nonBreakingChangesPreference = expected.nonBreakingChangesPreference,
+      )
+    every { operationsHandler.updateOperation(operationUpdate) } returns testOperationRead(operationUpdate.operationId)
     every { operationsHandler.listOperationsForConnection(any()) } returns operationReadList
 
     val actualConnectionRead = wbHandler.webBackendUpdateConnection(updateBody)
 
-    Assertions.assertEquals(connectionRead.getOperationIds(), actualConnectionRead.getOperationIds())
+    Assertions.assertEquals(connectionRead.operationIds, actualConnectionRead.operationIds)
     verify(exactly = 1) { operationsHandler.updateOperation(operationUpdate) }
   }
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testUpdateConnectionWithUpdatedSchemaPerStream(useRefresh: Boolean) {
     every { actorDefinitionVersionHandler.getActorDefinitionVersionForDestinationId(any()) } returns
-      ActorDefinitionVersionRead().supportsRefreshes(useRefresh)
+      actorDefinitionVersionRead(supportsRefreshes = useRefresh)
 
     val updateBody =
-      WebBackendConnectionUpdate()
-        .namespaceDefinition(expected.namespaceDefinition)
-        .namespaceFormat(expected.namespaceFormat)
-        .prefix(expected.prefix)
-        .connectionId(expected.connectionId)
-        .schedule(expected.schedule)
-        .status(expected.status)
-        .syncCatalog(expectedWithNewSchema.syncCatalog)
+      WebBackendConnectionUpdate(
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        connectionId = expected.connectionId,
+        schedule = expected.schedule,
+        status = expected.status,
+        syncCatalog = expectedWithNewSchema.syncCatalog,
+      )
 
-    val connectionIdRequestBody = ConnectionIdRequestBody().connectionId(expected.connectionId)
-    every { stateHandler.getState(connectionIdRequestBody) } returns ConnectionState().stateType(ConnectionStateType.STREAM)
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = expected.connectionId)
+    every { stateHandler.getState(connectionIdRequestBody) } returns
+      ConnectionState(stateType = ConnectionStateType.STREAM, connectionId = expected.connectionId)
     every { connectionService.getConfiguredCatalogForConnection(expected.connectionId) } returns
-      ConnectionHelpers.generateBasicConfiguredAirbyteCatalog()
+      generateBasicConfiguredAirbyteCatalog()
 
     val streamTransformAdd =
-      StreamTransform()
-        .streamDescriptor(
-          io.airbyte.api.model.generated
-            .StreamDescriptor()
-            .name("addStream"),
-        ).transformType(io.airbyte.api.model.generated.StreamTransform.TransformTypeEnum.ADD_STREAM)
+      StreamTransform(
+        streamDescriptor = StreamDescriptor(name = "addStream"),
+        transformType = StreamTransform.TransformType.ADD_STREAM,
+      )
     val streamTransformRemove =
-      StreamTransform()
-        .streamDescriptor(
-          io.airbyte.api.model.generated
-            .StreamDescriptor()
-            .name("removeStream"),
-        ).transformType(io.airbyte.api.model.generated.StreamTransform.TransformTypeEnum.REMOVE_STREAM)
+      StreamTransform(
+        streamDescriptor = StreamDescriptor(name = "removeStream"),
+        transformType = StreamTransform.TransformType.REMOVE_STREAM,
+      )
     val streamTransformUpdate =
-      StreamTransform()
-        .streamDescriptor(
-          io.airbyte.api.model.generated
-            .StreamDescriptor()
-            .name("updateStream"),
-        ).transformType(io.airbyte.api.model.generated.StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .updateStream(StreamTransformUpdateStream())
+      StreamTransform(
+        streamDescriptor = StreamDescriptor(name = "updateStream"),
+        transformType = StreamTransform.TransformType.UPDATE_STREAM,
+        updateStream = StreamTransformUpdateStream(fieldTransforms = emptyList(), streamAttributeTransforms = emptyList()),
+      )
 
-    val catalogDiff = CatalogDiff().transforms(listOf(streamTransformAdd, streamTransformRemove, streamTransformUpdate))
+    val catalogDiff = CatalogDiff(transforms = listOf(streamTransformAdd, streamTransformRemove, streamTransformUpdate))
     every { connectionsHandler.getDiff(any(), any(), any(), any()) } returns catalogDiff
     every { connectionsHandler.getConfigurationDiff(any(), any()) } returns
       setOf(
-        io.airbyte.api.model.generated
-          .StreamDescriptor()
-          .name("configUpdateStream"),
+        StreamDescriptor(name = "configUpdateStream"),
       )
 
     every { operationsHandler.listOperationsForConnection(any()) } returns operationReadList
     every { connectionsHandler.getConnection(expected.connectionId) } returns
-      ConnectionRead().connectionId(expected.connectionId).breakingChange(false)
+      minimalConnectionRead(sourceId = expected.sourceId)
 
     val connectionRead =
-      ConnectionRead()
-        .connectionId(expected.connectionId)
-        .sourceId(expected.sourceId)
-        .destinationId(expected.destinationId)
-        .name(expected.name)
-        .namespaceDefinition(expected.namespaceDefinition)
-        .namespaceFormat(expected.namespaceFormat)
-        .prefix(expected.prefix)
-        .syncCatalog(expectedWithNewSchema.syncCatalog)
-        .status(expected.status)
-        .schedule(expected.schedule)
-        .breakingChange(false)
+      ConnectionRead(
+        connectionId = expected.connectionId,
+        sourceId = expected.sourceId,
+        destinationId = expected.destinationId,
+        name = expected.name,
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        syncCatalog = expectedWithNewSchema.syncCatalog,
+        status = expected.status,
+        schedule = expected.schedule,
+        breakingChange = false,
+        notifySchemaChanges = expected.notifySchemaChanges,
+        notifySchemaChangesByEmail = expected.notifySchemaChangesByEmail,
+        nonBreakingChangesPreference = expected.nonBreakingChangesPreference,
+      )
     every { connectionsHandler.updateConnection(any(), any(), any()) } returns connectionRead
     every { connectionsHandler.getConnection(expected.connectionId) } returns connectionRead
 
@@ -1518,9 +1533,9 @@ internal class WebBackendConnectionsHandlerTest {
     Assertions.assertEquals(expectedWithNewSchema.syncCatalog, result.syncCatalog)
 
     verify { destinationCatalogGenerator.generateDestinationCatalog(catalogConverter.toConfiguredInternal(expectedWithNewSchema.syncCatalog)) }
-    verify { destinationCatalogGenerator.generateDestinationCatalog(ConnectionHelpers.generateBasicConfiguredAirbyteCatalog()) }
+    verify { destinationCatalogGenerator.generateDestinationCatalog(generateBasicConfiguredAirbyteCatalog()) }
 
-    val connectionId = ConnectionIdRequestBody().connectionId(result.connectionId)
+    val connectionId = ConnectionIdRequestBody(connectionId = result.connectionId)
     verify(exactly = 0) { schedulerHandler.resetConnection(connectionId) }
     verify(exactly = 0) { schedulerHandler.syncConnection(connectionId) }
     verify(exactly = 1) { connectionsHandler.updateConnection(any(), any(), any()) }
@@ -1541,56 +1556,60 @@ internal class WebBackendConnectionsHandlerTest {
           .withName("removeStream"),
       )
 
+    // the handler collects the streams in a set, so their order is not defined
+    val streamsCaptor = slot<List<io.airbyte.config.StreamDescriptor>>()
     if (useRefresh) {
-      verifyOrder {
-        eventRunner.refreshConnectionAsync(connectionId.connectionId, expectedStreams, io.airbyte.config.RefreshStream.RefreshType.MERGE)
+      verify {
+        eventRunner.refreshConnectionAsync(connectionId.connectionId, capture(streamsCaptor), io.airbyte.config.RefreshStream.RefreshType.MERGE)
       }
     } else {
-      verifyOrder {
-        eventRunner.resetConnectionAsync(connectionId.connectionId, expectedStreams)
+      verify {
+        eventRunner.resetConnectionAsync(connectionId.connectionId, capture(streamsCaptor))
       }
     }
+    Assertions.assertEquals(expectedStreams.size, streamsCaptor.captured.size)
+    Assertions.assertEquals(expectedStreams.toSet(), streamsCaptor.captured.toSet())
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testUpdateConnectionNoStreamsToReset() {
     val updateBody =
-      WebBackendConnectionUpdate()
-        .namespaceDefinition(expected.namespaceDefinition)
-        .namespaceFormat(expected.namespaceFormat)
-        .prefix(expected.prefix)
-        .connectionId(expected.connectionId)
-        .schedule(expected.schedule)
-        .status(expected.status)
-        .syncCatalog(expectedWithNewSchema.syncCatalog)
+      WebBackendConnectionUpdate(
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        connectionId = expected.connectionId,
+        schedule = expected.schedule,
+        status = expected.status,
+        syncCatalog = expectedWithNewSchema.syncCatalog,
+      )
 
-    val connectionIdRequestBody = ConnectionIdRequestBody().connectionId(expected.connectionId)
-    val configuredCatalog = ConnectionHelpers.generateBasicConfiguredAirbyteCatalog()
-    every { stateHandler.getState(connectionIdRequestBody) } returns ConnectionState().stateType(ConnectionStateType.STREAM)
+    val connectionIdRequestBody = ConnectionIdRequestBody(connectionId = expected.connectionId)
+    val configuredCatalog = generateBasicConfiguredAirbyteCatalog()
+    every { stateHandler.getState(connectionIdRequestBody) } returns
+      ConnectionState(stateType = ConnectionStateType.STREAM, connectionId = expected.connectionId)
     every { connectionService.getConfiguredCatalogForConnection(expected.connectionId) } returns configuredCatalog
-    every { connectionsHandler.getDiff(any(), any(), any(), any()) } returns CatalogDiff().transforms(emptyList())
+    every { connectionsHandler.getDiff(any(), any(), any(), any()) } returns CatalogDiff(transforms = emptyList())
     every { operationsHandler.listOperationsForConnection(any()) } returns operationReadList
-    every { connectionsHandler.getConnection(expected.connectionId) } returns ConnectionRead().connectionId(expected.connectionId)
+    every { connectionsHandler.getConnection(expected.connectionId) } returns minimalConnectionRead(sourceId = expected.sourceId)
 
     val connectionRead =
-      ConnectionRead()
-        .connectionId(expected.connectionId)
-        .sourceId(expected.sourceId)
-        .destinationId(expected.destinationId)
-        .name(expected.name)
-        .namespaceDefinition(expected.namespaceDefinition)
-        .namespaceFormat(expected.namespaceFormat)
-        .prefix(expected.prefix)
-        .syncCatalog(expectedWithNewSchema.syncCatalog)
-        .status(expected.status)
-        .schedule(expected.schedule)
-        .breakingChange(false)
+      ConnectionRead(
+        connectionId = expected.connectionId,
+        sourceId = expected.sourceId,
+        destinationId = expected.destinationId,
+        name = expected.name,
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        syncCatalog = expectedWithNewSchema.syncCatalog,
+        status = expected.status,
+        schedule = expected.schedule,
+        breakingChange = false,
+        notifySchemaChanges = expected.notifySchemaChanges,
+        notifySchemaChangesByEmail = expected.notifySchemaChangesByEmail,
+        nonBreakingChangesPreference = expected.nonBreakingChangesPreference,
+      )
     every { connectionsHandler.updateConnection(any(), any(), any()) } returns connectionRead
     every { connectionsHandler.getConnection(expected.connectionId) } returns connectionRead
 
@@ -1598,7 +1617,7 @@ internal class WebBackendConnectionsHandlerTest {
 
     Assertions.assertEquals(expectedWithNewSchema.syncCatalog, result.syncCatalog)
 
-    val connectionId = ConnectionIdRequestBody().connectionId(result.connectionId)
+    val connectionId = ConnectionIdRequestBody(connectionId = result.connectionId)
 
     verify {
       connectionsHandler.getDiff(
@@ -1615,32 +1634,26 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testUpdateConnectionFixingBreakingSchemaChange() {
     val updateBody =
-      WebBackendConnectionUpdate()
-        .namespaceDefinition(expected.namespaceDefinition)
-        .namespaceFormat(expected.namespaceFormat)
-        .prefix(expected.prefix)
-        .connectionId(expected.connectionId)
-        .schedule(expected.schedule)
-        .status(expected.status)
-        .syncCatalog(expectedWithNewSchema.syncCatalog)
-        .skipReset(false)
+      WebBackendConnectionUpdate(
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        connectionId = expected.connectionId,
+        schedule = expected.schedule,
+        status = expected.status,
+        syncCatalog = expectedWithNewSchema.syncCatalog,
+        skipReset = false,
+      )
 
     val sourceId = sourceRead.sourceId
 
     every { connectionsHandler.getConnection(expected.connectionId) } returns
-      ConnectionRead()
-        .connectionId(expected.connectionId)
-        .breakingChange(true)
-        .syncCatalog(expectedWithNewSchema.syncCatalog)
-        .sourceId(sourceId)
+      minimalConnectionRead(sourceId = sourceId).copy(
+        breakingChange = true,
+        syncCatalog = expectedWithNewSchema.syncCatalog,
+      )
 
     val catalogJson =
       """
@@ -1661,35 +1674,39 @@ internal class WebBackendConnectionsHandlerTest {
       }
       """.trimIndent()
 
-    val catalogDiff = CatalogDiff().transforms(emptyList())
+    val catalogDiff = CatalogDiff(transforms = emptyList())
     every { catalogService.getMostRecentActorCatalogForSource(sourceId) } returns
-      Optional.of(ActorCatalog().withCatalog(Jsons.deserialize(catalogJson)))
+      Optional.of(ActorCatalog().withCatalog(deserialize(catalogJson)))
     every { connectionsHandler.getDiff(any(), any(), any(), any()) } returns catalogDiff andThen catalogDiff
 
     every { connectionService.getConfiguredCatalogForConnection(expected.connectionId) } returns
-      ConnectionHelpers.generateBasicConfiguredAirbyteCatalog()
+      generateBasicConfiguredAirbyteCatalog()
     every { operationsHandler.listOperationsForConnection(any()) } returns operationReadList
 
     val connectionRead =
-      ConnectionRead()
-        .connectionId(expected.connectionId)
-        .sourceId(expected.sourceId)
-        .destinationId(expected.destinationId)
-        .name(expected.name)
-        .namespaceDefinition(expected.namespaceDefinition)
-        .namespaceFormat(expected.namespaceFormat)
-        .prefix(expected.prefix)
-        .syncCatalog(expectedWithNewSchema.syncCatalog)
-        .status(expected.status)
-        .schedule(expected.schedule)
-        .breakingChange(false)
+      ConnectionRead(
+        connectionId = expected.connectionId,
+        sourceId = expected.sourceId,
+        destinationId = expected.destinationId,
+        name = expected.name,
+        namespaceDefinition = expected.namespaceDefinition,
+        namespaceFormat = expected.namespaceFormat,
+        prefix = expected.prefix,
+        syncCatalog = expectedWithNewSchema.syncCatalog,
+        status = expected.status,
+        schedule = expected.schedule,
+        breakingChange = false,
+        notifySchemaChanges = expected.notifySchemaChanges,
+        notifySchemaChangesByEmail = expected.notifySchemaChangesByEmail,
+        nonBreakingChangesPreference = expected.nonBreakingChangesPreference,
+      )
     every { connectionsHandler.updateConnection(any(), any(), any()) } returns connectionRead
 
     val result = wbHandler.webBackendUpdateConnection(updateBody)
 
     Assertions.assertEquals(expectedWithNewSchema.syncCatalog, result.syncCatalog)
 
-    val connectionId = ConnectionIdRequestBody().connectionId(result.connectionId)
+    val connectionId = ConnectionIdRequestBody(connectionId = result.connectionId)
 
     val captor = slot<ConnectionUpdate>()
     verify(exactly = 1) { connectionsHandler.updateConnection(capture(captor), any(), any()) }
@@ -1702,549 +1719,47 @@ internal class WebBackendConnectionsHandlerTest {
   }
 
   @Test
-  fun testUpdateSchemaWithDiscoveryFromEmpty() {
-    val original = AirbyteCatalog().streams(mutableListOf<@Valid AirbyteStreamAndConfiguration?>())
-    val discovered = generateBasicApiCatalog()
-    discovered
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD1, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH))
-    discovered
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM1)
-
-    val expected = generateBasicApiCatalog()
-    expected
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD1, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH))
-    expected
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM1)
-      .selected(false)
-      .suggested(false)
-      .selectedFields(mutableListOf<@Valid SelectedFieldInfo?>())
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    Assertions.assertEquals(expected, actual)
-  }
-
-  @Test
-  fun testUpdateSchemaWithDiscoveryResetStream() {
-    val original = generateBasicApiCatalog()
-    original
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name("random-stream")
-      .defaultCursorField(listOf<String?>(FIELD1))
-      .jsonSchema(
-        CatalogHelpers.fieldsToJsonSchema(
-          Field.of(FIELD1, JsonSchemaType.NUMBER),
-          Field.of(FIELD2, JsonSchemaType.NUMBER),
-          Field.of(FIELD5, JsonSchemaType.STRING),
-        ),
-      ).supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH, SyncMode.INCREMENTAL))
-    original
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.INCREMENTAL)
-      .cursorField(listOf<String?>(FIELD1))
-      .destinationSyncMode(DestinationSyncMode.APPEND)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName("random_stream")
-
-    val discovered = generateBasicApiCatalog()
-    discovered
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .defaultCursorField(listOf<String?>(FIELD3))
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD2, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH, SyncMode.INCREMENTAL))
-    discovered
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM1)
-
-    val expected = generateBasicApiCatalog()
-    expected
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .defaultCursorField(listOf<String?>(FIELD3))
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD2, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH, SyncMode.INCREMENTAL))
-    expected
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM1)
-      .selected(false)
-      .suggested(false)
-      .selectedFields(mutableListOf<@Valid SelectedFieldInfo?>())
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    Assertions.assertEquals(expected, actual)
-  }
-
-  @Test
-  fun testUpdateSchemaWithDiscoveryMergeNewStream() {
-    val original = generateBasicApiCatalog()
-    original
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .defaultCursorField(listOf<String?>(FIELD1))
-      .jsonSchema(
-        CatalogHelpers.fieldsToJsonSchema(
-          Field.of(FIELD1, JsonSchemaType.NUMBER),
-          Field.of(FIELD2, JsonSchemaType.NUMBER),
-          Field.of(FIELD5, JsonSchemaType.STRING),
-        ),
-      ).supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH, SyncMode.INCREMENTAL))
-    original
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.INCREMENTAL)
-      .cursorField(listOf<String?>(FIELD1))
-      .destinationSyncMode(DestinationSyncMode.APPEND)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName("renamed_stream")
-
-    val discovered = generateBasicApiCatalog()
-    discovered
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .defaultCursorField(listOf<String?>(FIELD3))
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD2, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH, SyncMode.INCREMENTAL))
-    discovered
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM1)
-    val newStream = generateBasicApiCatalog().getStreams().get(0)
-    newStream
-      .getStream()
-      .name(STREAM2)
-      .defaultCursorField(listOf<String?>(FIELD5))
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD5, JsonSchemaType.BOOLEAN)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH))
-    newStream
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM2)
-    discovered.getStreams().add(newStream)
-
-    val expected = generateBasicApiCatalog()
-    expected
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .defaultCursorField(listOf<String?>(FIELD3))
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD2, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH, SyncMode.INCREMENTAL))
-    expected
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.INCREMENTAL)
-      .cursorField(listOf<String?>(FIELD1))
-      .destinationSyncMode(DestinationSyncMode.APPEND)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName("renamed_stream")
-      .selected(true)
-      .suggested(false)
-      .selectedFields(mutableListOf<@Valid SelectedFieldInfo?>())
-    val expectedNewStream = generateBasicApiCatalog().getStreams().get(0)
-    expectedNewStream
-      .getStream()
-      .name(STREAM2)
-      .defaultCursorField(listOf<String?>(FIELD5))
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD5, JsonSchemaType.BOOLEAN)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH))
-    expectedNewStream
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM2)
-      .selected(false)
-      .suggested(false)
-      .selectedFields(mutableListOf<@Valid SelectedFieldInfo?>())
-    expected.getStreams().add(expectedNewStream)
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    Assertions.assertEquals(expected, actual)
-  }
-
-  @Test
-  fun testUpdateSchemaWithDiscoveryWithChangedSourceDefinedPK() {
-    val original = generateBasicApiCatalog()
-    original
-      .getStreams()
-      .first()
-      .getStream()
-      .sourceDefinedPrimaryKey(listOf(listOf<String?>(FIELD1)))
-    original
-      .getStreams()
-      .first()
-      .getConfig()
-      .primaryKey(listOf(listOf<String?>(FIELD1)))
-
-    val discovered = generateBasicApiCatalog()
-    discovered
-      .getStreams()
-      .first()
-      .getStream()
-      .sourceDefinedPrimaryKey(listOf(listOf<String?>(FIELD2)))
-    discovered
-      .getStreams()
-      .first()
-      .getConfig()
-      .primaryKey(listOf(listOf<String?>(FIELD2)))
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    // Use new value for source-defined PK
-    Assertions.assertEquals(
-      listOf(listOf<String?>(FIELD2)),
-      actual
-        .getStreams()
-        .first()
-        .getConfig()
-        .getPrimaryKey(),
-    )
-  }
-
-  @Test
-  fun testUpdateSchemaWithDiscoveryWithNoSourceDefinedPK() {
-    val original = generateBasicApiCatalog()
-    original
-      .getStreams()
-      .first()
-      .getConfig()
-      .primaryKey(listOf(listOf<String?>(FIELD1)))
-
-    val discovered = generateBasicApiCatalog()
-    Assertions.assertNotEquals(
-      original
-        .getStreams()
-        .first()
-        .getConfig()
-        .getPrimaryKey(),
-      discovered
-        .getStreams()
-        .first()
-        .getConfig()
-        .getPrimaryKey(),
-    )
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    // Keep previously-configured PK
-    Assertions.assertEquals(
-      listOf(listOf<String?>(FIELD1)),
-      actual
-        .getStreams()
-        .first()
-        .getConfig()
-        .getPrimaryKey(),
-    )
-  }
-
-  @ParameterizedTest
-  @ValueSource(booleans = [true, false])
-  fun testUpdateSchemaWithDiscoveryWithIncludeFiles(includeFiles: Boolean) {
-    val original = generateBasicApiCatalog()
-    original
-      .getStreams()
-      .first()
-      .getConfig()
-      .includeFiles(includeFiles)
-
-    val discovered = generateBasicApiCatalog()
-    discovered
-      .getStreams()
-      .first()
-      .getConfig()
-      .includeFiles(false)
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    // Use new value for include files
-    Assertions.assertEquals(
-      includeFiles,
-      actual
-        .getStreams()
-        .first()
-        .getConfig()
-        .getIncludeFiles(),
-    )
-  }
-
-  @Test
-  fun testUpdateSchemaWithDestinationObjectName() {
-    val configured = generateBasicApiCatalog()
-    configured
-      .getStreams()
-      .first()
-      .getConfig()
-      .destinationObjectName("configured_object_name")
-
-    val discovered = generateBasicApiCatalog()
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(configured, discovered, discovered)
-
-    Assertions.assertEquals(
-      "configured_object_name",
-      actual
-        .getStreams()
-        .first()
-        .getConfig()
-        .getDestinationObjectName(),
-    )
-  }
-
-  @ParameterizedTest
-  @ValueSource(booleans = [true, false])
-  fun testUpdateSchemaWithDiscoveryWithFileBased(isFileBased: Boolean) {
-    val original = generateBasicApiCatalog()
-    original
-      .getStreams()
-      .first()
-      .getStream()
-      .isFileBased(false)
-
-    val discovered = generateBasicApiCatalog()
-    discovered
-      .getStreams()
-      .first()
-      .getStream()
-      .isFileBased(isFileBased)
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    Assertions.assertEquals(
-      isFileBased,
-      actual
-        .getStreams()
-        .first()
-        .getStream()
-        .getIsFileBased(),
-    )
-  }
-
-  @Test
-  fun testUpdateSchemaWithDiscoveryWithHashedField() {
-    val hashedFields = listOf<SelectedFieldInfo?>(SelectedFieldInfo().fieldPath(listOf<String?>(SECOND_FIELD_NAME)))
-
-    val original = generateApiCatalogWithTwoFields()
-    original
-      .getStreams()
-      .first()
-      .getConfig()
-      .setHashedFields(hashedFields)
-
-    val discovered = generateApiCatalogWithTwoFields()
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    // Configure hashed fields
-    Assertions.assertEquals(
-      hashedFields,
-      actual
-        .getStreams()
-        .first()
-        .getConfig()
-        .getHashedFields(),
-    )
-  }
-
-  @Test
-  fun testUpdateSchemaWithDiscoveryWithRemovedHashedField() {
-    val original = generateApiCatalogWithTwoFields()
-    original
-      .getStreams()
-      .first()
-      .getConfig()
-      .setHashedFields(listOf<@Valid SelectedFieldInfo?>(SelectedFieldInfo().fieldPath(listOf<String?>(SECOND_FIELD_NAME))))
-
-    val discovered = generateBasicApiCatalog()
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    // Remove hashed field
-    Assertions.assertTrue(
-      actual
-        .getStreams()
-        .first()
-        .getConfig()
-        .getHashedFields()
-        .isEmpty(),
-    )
-  }
-
-  @Test
-  fun testUpdateSchemaWithNamespacedStreams() {
-    val original = generateBasicApiCatalog()
-    val stream1Config = original.getStreams().get(0)
-    val stream1 = stream1Config.getStream()
-    val stream2 =
-      AirbyteStream()
-        .name(stream1.getName())
-        .namespace("second_namespace")
-        .jsonSchema(stream1.getJsonSchema())
-        .defaultCursorField(stream1.getDefaultCursorField())
-        .supportedSyncModes(stream1.getSupportedSyncModes())
-        .sourceDefinedCursor(stream1.getSourceDefinedCursor())
-        .sourceDefinedPrimaryKey(stream1.getSourceDefinedPrimaryKey())
-    val stream2Config =
-      AirbyteStreamAndConfiguration()
-        .config(stream1Config.getConfig())
-        .stream(stream2)
-    original.getStreams().add(stream2Config)
-
-    val discovered = generateBasicApiCatalog()
-    discovered
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD1, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH))
-    discovered
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM1)
-
-    val expected = generateBasicApiCatalog()
-    expected
-      .getStreams()
-      .get(0)
-      .getStream()
-      .name(STREAM1)
-      .jsonSchema(CatalogHelpers.fieldsToJsonSchema(Field.of(FIELD1, JsonSchemaType.STRING)))
-      .supportedSyncModes(listOf<SyncMode?>(SyncMode.FULL_REFRESH))
-    expected
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .syncMode(SyncMode.FULL_REFRESH)
-      .cursorField(mutableListOf<String?>())
-      .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-      .primaryKey(mutableListOf<MutableList<String?>?>())
-      .aliasName(STREAM1)
-      .selected(false)
-      .suggested(false)
-      .selectedFields(mutableListOf<@Valid SelectedFieldInfo?>())
-
-    val actual = wbHandler.updateSchemaWithRefreshedDiscoveredCatalog(original, original, discovered)
-
-    Assertions.assertEquals(expected, actual)
-  }
-
-  @Test
   fun testGetStreamsToReset() {
     val streamTransformAdd =
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.ADD_STREAM)
-        .streamDescriptor(
-          io.airbyte.api.model.generated
-            .StreamDescriptor()
-            .name("added_stream"),
-        )
+      StreamTransform(
+        transformType = StreamTransform.TransformType.ADD_STREAM,
+        streamDescriptor = StreamDescriptor(name = "added_stream"),
+      )
     val streamTransformRemove =
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.REMOVE_STREAM)
-        .streamDescriptor(
-          io.airbyte.api.model.generated
-            .StreamDescriptor()
-            .name("removed_stream"),
-        )
+      StreamTransform(
+        transformType = StreamTransform.TransformType.REMOVE_STREAM,
+        streamDescriptor = StreamDescriptor(name = "removed_stream"),
+      )
     val streamTransformUpdate =
-      StreamTransform()
-        .transformType(StreamTransform.TransformTypeEnum.UPDATE_STREAM)
-        .streamDescriptor(
-          io.airbyte.api.model.generated
-            .StreamDescriptor()
-            .name("updated_stream"),
-        )
+      StreamTransform(
+        transformType = StreamTransform.TransformType.UPDATE_STREAM,
+        streamDescriptor = StreamDescriptor(name = "updated_stream"),
+      )
     val catalogDiff =
-      CatalogDiff().transforms(listOf<@Valid StreamTransform?>(streamTransformAdd, streamTransformRemove, streamTransformUpdate))
-    val resultList: List<io.airbyte.api.model.generated.StreamDescriptor> = getStreamsToReset(catalogDiff)
+      CatalogDiff(
+        transforms = listOf<StreamTransform>(streamTransformAdd, streamTransformRemove, streamTransformUpdate),
+      )
+    val resultList: List<io.airbyte.api.server.generated.models.StreamDescriptor> = getStreamsToReset(catalogDiff)
     Assertions.assertTrue(
-      resultList.stream().anyMatch { streamDescriptor: io.airbyte.api.model.generated.StreamDescriptor? ->
+      resultList.stream().anyMatch { streamDescriptor: io.airbyte.api.server.generated.models.StreamDescriptor? ->
         "added_stream".equals(
-          streamDescriptor!!.getName(),
+          streamDescriptor!!.name,
           ignoreCase = true,
         )
       },
     )
     Assertions.assertTrue(
-      resultList.stream().anyMatch { streamDescriptor: io.airbyte.api.model.generated.StreamDescriptor? ->
+      resultList.stream().anyMatch { streamDescriptor: io.airbyte.api.server.generated.models.StreamDescriptor? ->
         "removed_stream".equals(
-          streamDescriptor!!.getName(),
+          streamDescriptor!!.name,
           ignoreCase = true,
         )
       },
     )
     Assertions.assertTrue(
-      resultList.stream().anyMatch { streamDescriptor: io.airbyte.api.model.generated.StreamDescriptor? ->
+      resultList.stream().anyMatch { streamDescriptor: io.airbyte.api.server.generated.models.StreamDescriptor? ->
         "updated_stream".equals(
-          streamDescriptor!!.getName(),
+          streamDescriptor!!.name,
           ignoreCase = true,
         )
       },
@@ -2253,7 +1768,7 @@ internal class WebBackendConnectionsHandlerTest {
 
   @Test
   fun testGetSchemaChangeNoChange() {
-    val connectionReadNotBreaking = ConnectionRead().breakingChange(false)
+    val connectionReadNotBreaking = minimalConnectionRead(sourceId = UUID.randomUUID())
 
     Assertions.assertEquals(
       SchemaChange.NO_CHANGE,
@@ -2279,7 +1794,8 @@ internal class WebBackendConnectionsHandlerTest {
   @Test
   fun testGetSchemaChangeBreaking() {
     val sourceId = UUID.randomUUID()
-    val connectionReadWithSourceId = ConnectionRead().sourceCatalogId(UUID.randomUUID()).sourceId(sourceId).breakingChange(true)
+    val connectionReadWithSourceId =
+      minimalConnectionRead(sourceId = sourceId).copy(sourceCatalogId = UUID.randomUUID(), breakingChange = true)
 
     Assertions.assertEquals(
       SchemaChange.BREAKING,
@@ -2296,7 +1812,7 @@ internal class WebBackendConnectionsHandlerTest {
     val catalogId = UUID.randomUUID()
     val differentCatalogId = UUID.randomUUID()
     val connectionReadWithSourceId =
-      ConnectionRead().breakingChange(false)
+      minimalConnectionRead(sourceId = UUID.randomUUID())
 
     Assertions.assertEquals(
       SchemaChange.NON_BREAKING,
@@ -2357,6 +1873,7 @@ internal class WebBackendConnectionsHandlerTest {
 
     Assertions.assertNotNull(result)
     Assertions.assertNull(result!!.searchTerm)
+    Assertions.assertNull(result.onDemandEnabled)
 
     // Empty lists are returned instead of null for collection fields
     Assertions.assertTrue(result.sourceDefinitionIds!!.isEmpty())
@@ -2389,7 +1906,29 @@ internal class WebBackendConnectionsHandlerTest {
     Assertions.assertEquals(expectedTagIds, result.tagIds!!.size)
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = [true, false])
+  fun testBuildConnectionFiltersWithOnDemandEnabled(onDemandEnabled: Boolean) {
+    val result = buildFilters(WebBackendConnectionListFilters(onDemandEnabled = onDemandEnabled))
+
+    Assertions.assertNotNull(result)
+    Assertions.assertEquals(onDemandEnabled, result!!.onDemandEnabled)
+  }
+
+  private fun minimalConnectionRead(sourceId: UUID): ConnectionRead =
+    ConnectionRead(
+      connectionId = expected.connectionId,
+      name = expected.name,
+      sourceId = sourceId,
+      destinationId = expected.destinationId,
+      syncCatalog = expected.syncCatalog,
+      status = expected.status,
+      breakingChange = false,
+    )
+
   companion object {
+    private const val STREAM_NAME = "users-data0"
+    private val TEST_OPERATOR_CONFIGURATION = OperatorConfiguration(operatorType = OperatorType.WEBHOOK)
     private const val STREAM1 = "stream1"
     private const val STREAM2 = "stream2"
     private const val FIELD1 = "field1"
@@ -2410,7 +1949,7 @@ internal class WebBackendConnectionsHandlerTest {
       return arrayOf( // Search term only
         arrayOf(
           "Search term only",
-          WebBackendConnectionListFilters().searchTerm("test search"),
+          WebBackendConnectionListFilters(searchTerm = "test search"),
           "test search",
           0,
           0,
@@ -2420,7 +1959,7 @@ internal class WebBackendConnectionsHandlerTest {
         ), // Source definition IDs only
         arrayOf(
           "Source definition IDs only",
-          WebBackendConnectionListFilters().sourceDefinitionIds(listOf<UUID?>(sourceDefId1, sourceDefId2)),
+          WebBackendConnectionListFilters(sourceDefinitionIds = listOf<UUID>(sourceDefId1, sourceDefId2)),
           null,
           2,
           0,
@@ -2430,7 +1969,7 @@ internal class WebBackendConnectionsHandlerTest {
         ), // Destination definition IDs only
         arrayOf(
           "Destination definition IDs only",
-          WebBackendConnectionListFilters().destinationDefinitionIds(listOf<UUID?>(destDefId)),
+          WebBackendConnectionListFilters(destinationDefinitionIds = listOf<UUID>(destDefId)),
           null,
           0,
           1,
@@ -2440,7 +1979,7 @@ internal class WebBackendConnectionsHandlerTest {
         ), // Tag IDs only
         arrayOf(
           "Tag IDs only",
-          WebBackendConnectionListFilters().tagIds(listOf<UUID?>(tagId1, tagId2)),
+          WebBackendConnectionListFilters(tagIds = listOf<UUID>(tagId1, tagId2)),
           null,
           0,
           0,
@@ -2450,11 +1989,12 @@ internal class WebBackendConnectionsHandlerTest {
         ), // Statuses only
         arrayOf(
           "Statuses only",
-          WebBackendConnectionListFilters().statuses(
-            listOf<StatusesEnum?>(
-              StatusesEnum.HEALTHY,
-              StatusesEnum.FAILED,
-            ),
+          WebBackendConnectionListFilters(
+            statuses =
+              listOf(
+                WebBackendConnectionListFilters.Statuses.HEALTHY.value,
+                WebBackendConnectionListFilters.Statuses.FAILED.value,
+              ),
           ),
           null,
           0,
@@ -2465,11 +2005,12 @@ internal class WebBackendConnectionsHandlerTest {
         ), // States only
         arrayOf(
           "States only",
-          WebBackendConnectionListFilters().states(
-            listOf<ActorStatus?>(
-              ActorStatus.ACTIVE,
-              ActorStatus.INACTIVE,
-            ),
+          WebBackendConnectionListFilters(
+            states =
+              listOf(
+                ActorStatus.ACTIVE,
+                ActorStatus.INACTIVE,
+              ),
           ),
           null,
           0,
@@ -2480,13 +2021,14 @@ internal class WebBackendConnectionsHandlerTest {
         ), // Multiple filters combined
         arrayOf(
           "Multiple filters combined",
-          WebBackendConnectionListFilters()
-            .searchTerm("production")
-            .sourceDefinitionIds(listOf<UUID?>(sourceDefId1))
-            .destinationDefinitionIds(listOf<UUID?>(destDefId))
-            .statuses(listOf<StatusesEnum?>(StatusesEnum.HEALTHY))
-            .states(listOf<ActorStatus?>(ActorStatus.ACTIVE))
-            .tagIds(listOf<UUID?>(tagId1)),
+          WebBackendConnectionListFilters(
+            searchTerm = "production",
+            sourceDefinitionIds = listOf<UUID>(sourceDefId1),
+            destinationDefinitionIds = listOf<UUID>(destDefId),
+            statuses = listOf(WebBackendConnectionListFilters.Statuses.HEALTHY.value),
+            states = listOf(ActorStatus.ACTIVE),
+            tagIds = listOf<UUID>(tagId1),
+          ),
           "production",
           1,
           1,
@@ -2498,3 +2040,52 @@ internal class WebBackendConnectionsHandlerTest {
     }
   }
 }
+
+private fun actorDefinitionVersionRead(supportsRefreshes: Boolean = false) =
+  KotlinActorDefinitionVersionRead(
+    dockerRepository = "repo",
+    dockerImageTag = "0.1.0",
+    supportsRefreshes = supportsRefreshes,
+    isVersionOverrideApplied = false,
+    supportState = SupportState.SUPPORTED,
+    supportsFileTransfer = false,
+    supportsDataActivation = false,
+  )
+
+private fun testOperationRead(operationId: UUID) =
+  OperationRead(
+    workspaceId = TEST_OPERATION_WORKSPACE_ID,
+    operationId = operationId,
+    name = "Test Operation",
+    operatorConfiguration = OperatorConfiguration(operatorType = OperatorType.WEBHOOK),
+  )
+
+private val TEST_OPERATION_WORKSPACE_ID: UUID = UUID.randomUUID()
+
+private fun testTag(name: String) =
+  Tag(
+    tagId = UUID.randomUUID(),
+    workspaceId = TEST_OPERATION_WORKSPACE_ID,
+    name = name,
+    color = "000000",
+  )
+
+private fun AirbyteCatalog.withFirstStreamConfig(transform: (AirbyteStreamConfiguration) -> AirbyteStreamConfiguration): AirbyteCatalog =
+  copy(streams = streams.mapIndexed { index, stream -> if (index == 0) stream.copy(config = transform(stream.config!!)) else stream })
+
+private fun AirbyteCatalog.withFirstStream(
+  transform: (io.airbyte.api.server.generated.models.AirbyteStream) -> io.airbyte.api.server.generated.models.AirbyteStream,
+): AirbyteCatalog =
+  copy(streams = streams.mapIndexed { index, stream -> if (index == 0) stream.copy(stream = transform(stream.stream!!)) else stream })
+
+// The merge helper deselects streams that are new in the refreshed catalog ("users-data1" in these fixtures).
+private fun WebBackendConnectionRead.withNewStreamDeselected(): WebBackendConnectionRead =
+  copy(
+    syncCatalog =
+      syncCatalog.copy(
+        streams =
+          syncCatalog.streams.map { stream ->
+            if (stream.stream!!.name == "users-data1") stream.copy(config = stream.config!!.copy(selected = false)) else stream
+          },
+      ),
+  )

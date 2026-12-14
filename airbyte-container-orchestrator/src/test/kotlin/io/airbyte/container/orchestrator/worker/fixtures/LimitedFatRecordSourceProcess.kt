@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker.fixtures
@@ -36,35 +36,32 @@ class LimitedFatRecordSourceProcess : Process() {
       throw RuntimeException(e)
     }
 
-    Executors.newSingleThreadExecutor().submit(
-      Runnable {
-        try {
-          while (currRecs != TOTAL_RECORDS) {
-            val msg =
-              AirbyteMessageUtils.createRecordMessage(
-                "s1",
-                "data",
-                "This is a fairly long sentence to provide some bytes here. More bytes is better as it helps us measure performance." +
-                  "Random append to prevent dead code generation :",
-              )
-            os.write(MAPPER.writeValueAsString(msg).toByteArray(Charset.defaultCharset()))
-            os.write(System.lineSeparator().toByteArray(Charset.defaultCharset()))
-            currRecs++
-          }
-          os.flush()
-          os.close()
-        } catch (e: IOException) {
-          throw RuntimeException(e)
+    Executors.newSingleThreadExecutor().submit {
+      try {
+        while (currRecs != TOTAL_RECORDS) {
+          val msg =
+            AirbyteMessageUtils.createRecordMessage(
+              "s1",
+              "data",
+              "This is a fairly long sentence to provide some bytes here. More bytes is better as it helps us measure performance." +
+                "Random append to prevent dead code generation :",
+            )
+          os.write(MAPPER.writeValueAsString(msg).toByteArray(Charset.defaultCharset()))
+          os.write(System.lineSeparator().toByteArray(Charset.defaultCharset()))
+          currRecs++
         }
-      },
-    )
+        os.flush()
+        os.close()
+      } catch (e: IOException) {
+        throw RuntimeException(e)
+      }
+    }
 
     return `is`
   }
 
   override fun getErrorStream(): InputStream = PipedInputStream()
 
-  @Throws(InterruptedException::class)
   override fun waitFor(): Int {
     while (exitValue() != 0) {
       Thread.sleep((1000 * 10).toLong())

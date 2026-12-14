@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
 
 import com.fasterxml.jackson.core.type.TypeReference
-import com.google.common.collect.Iterators
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.Notification
 import io.airbyte.config.NotificationItem
@@ -68,19 +67,19 @@ class V0_50_1_001__NotificationSettingsBackfill : BaseJavaMigration() {
         val notificationSettings = NotificationSettings()
         // By default the following notifactions are all sent via emails. At this moment customers do not have an option to turn it off.
         notificationSettings.sendOnConnectionUpdateActionRequired =
-          NotificationItem().withNotificationType(java.util.List.of(Notification.NotificationType.CUSTOMERIO))
+          NotificationItem().withNotificationType(listOf(Notification.NotificationType.CUSTOMERIO))
         notificationSettings.sendOnConnectionUpdate =
-          NotificationItem().withNotificationType(java.util.List.of(Notification.NotificationType.CUSTOMERIO))
-        notificationSettings.sendOnSyncDisabled = NotificationItem().withNotificationType(java.util.List.of(Notification.NotificationType.CUSTOMERIO))
+          NotificationItem().withNotificationType(listOf(Notification.NotificationType.CUSTOMERIO))
+        notificationSettings.sendOnSyncDisabled = NotificationItem().withNotificationType(listOf(Notification.NotificationType.CUSTOMERIO))
         notificationSettings.sendOnSyncDisabledWarning =
-          NotificationItem().withNotificationType(java.util.List.of(Notification.NotificationType.CUSTOMERIO))
+          NotificationItem().withNotificationType(listOf(Notification.NotificationType.CUSTOMERIO))
 
         // By default we do not send sendOnSuccess or sendOnFailure notifications.
         notificationSettings.sendOnSuccess = NotificationItem().withNotificationType(listOf())
         notificationSettings.sendOnFailure = NotificationItem().withNotificationType(listOf())
 
         if (!originalNotificationList.isEmpty()) {
-          val originalNotification = Iterators.getOnlyElement(originalNotificationList.listIterator())
+          val originalNotification = originalNotificationList.first()
           val notificationType = originalNotification.notificationType
           val slackConfiguration = originalNotification.slackConfiguration
 
@@ -89,7 +88,7 @@ class V0_50_1_001__NotificationSettingsBackfill : BaseJavaMigration() {
               .withSendOnFailure(
                 NotificationItem()
                   .withNotificationType(
-                    java.util.List.of(
+                    listOf(
                       notificationType,
                     ),
                   ).withSlackConfiguration(slackConfiguration),
@@ -100,7 +99,7 @@ class V0_50_1_001__NotificationSettingsBackfill : BaseJavaMigration() {
               .withSendOnSuccess(
                 NotificationItem()
                   .withNotificationType(
-                    java.util.List.of(
+                    listOf(
                       notificationType,
                     ),
                   ).withSlackConfiguration(slackConfiguration),

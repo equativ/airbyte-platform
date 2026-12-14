@@ -1,18 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal.scheduling.retries
 
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.MethodSource
-import org.mockito.ArgumentMatchers
-import org.mockito.Mockito
 import java.time.Duration
-import java.util.stream.Stream
 
 internal class RetryManagerTest1 {
   @ParameterizedTest
@@ -62,7 +62,7 @@ internal class RetryManagerTest1 {
 
   @Test
   fun noBackoffIfNoMatchingBackoffPolicy() {
-    val manager = RetryManager(null, null, Int.Companion.MAX_VALUE, Int.Companion.MAX_VALUE, Int.Companion.MAX_VALUE, Int.Companion.MAX_VALUE)
+    val manager = RetryManager(null, null, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE)
 
     manager.incrementFailure(true)
     Assertions.assertEquals(Duration.ZERO, manager.backoff)
@@ -79,19 +79,19 @@ internal class RetryManagerTest1 {
     expectedFBCalls: Int,
     expectedSFBCalls: Int,
   ) {
-    val manager = RetryManager(fb, sfb, Int.Companion.MAX_VALUE, Int.Companion.MAX_VALUE, Int.Companion.MAX_VALUE, Int.Companion.MAX_VALUE)
+    val manager = RetryManager(fb, sfb, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE)
 
     manager.incrementFailure(failureIsPartial)
     manager.backoff
 
-    Mockito.verify(fb, Mockito.times(expectedFBCalls)).getBackoff(ArgumentMatchers.anyLong())
-    Mockito.verify(sfb, Mockito.times(expectedSFBCalls)).getBackoff(ArgumentMatchers.anyLong())
+    verify(exactly = expectedFBCalls) { fb.getBackoff(any()) }
+    verify(exactly = expectedSFBCalls) { sfb.getBackoff(any()) }
   }
 
   companion object {
     @JvmStatic
-    private fun limitMatrix(): Stream<Arguments?> =
-      Stream.of<Arguments?>(
+    private fun limitMatrix() =
+      listOf<Arguments?>(
         Arguments.of(1, 10, 10, 10, false, false, false, true, false, true),
         Arguments.of(3, 10, 10, 10, true, false, true, true, true, true),
         Arguments.of(10, 2, 10, 10, true, true, true, false, true, true),
@@ -103,22 +103,29 @@ internal class RetryManagerTest1 {
       )
 
     @JvmStatic
-    private fun backoffPolicyMatrix(): Stream<Arguments?> =
-      Stream.of<Arguments?>(
+    private fun backoffPolicyMatrix(): List<Arguments> {
+      fun createBackoffPolicyMock(): BackoffPolicy {
+        val mock = mockk<BackoffPolicy>()
+        every { mock.getBackoff(any()) } returns Duration.ZERO
+        return mock
+      }
+
+      return listOf(
         Arguments.of(
-          Mockito.mock(BackoffPolicy::class.java),
-          Mockito.mock(BackoffPolicy::class.java),
+          createBackoffPolicyMock(),
+          createBackoffPolicyMock(),
           true,
           0,
           1,
         ),
         Arguments.of(
-          Mockito.mock(BackoffPolicy::class.java),
-          Mockito.mock(BackoffPolicy::class.java),
+          createBackoffPolicyMock(),
+          createBackoffPolicyMock(),
           false,
           1,
           0,
         ),
       )
+    }
   }
 }

@@ -9,7 +9,6 @@ dependencies {
   ksp(libs.bundles.micronaut.annotation.processor)
   ksp(libs.micronaut.openapi)
 
-  implementation(libs.bundles.datadog)
   implementation(libs.bundles.kubernetes.client)
   implementation(libs.bundles.micronaut)
   implementation(libs.failsafe)
@@ -17,7 +16,6 @@ dependencies {
   implementation(libs.kubernetes.client)
   implementation(libs.kubernetes.httpclient.okhttp)
   implementation(libs.google.cloud.storage)
-  implementation(libs.guava)
   implementation(libs.kotlin.logging)
   implementation(libs.micronaut.cache.caffeine)
   implementation(libs.micronaut.jackson.databind)
@@ -32,6 +30,7 @@ dependencies {
   implementation(libs.bundles.micronaut.metrics)
   implementation(platform(libs.micronaut.platform))
   implementation(project(":oss:airbyte-analytics"))
+  implementation(project(":oss:airbyte-api:server-api-client"))
   implementation(project(":oss:airbyte-api:workload-api"))
   implementation(project(":oss:airbyte-commons"))
   implementation(project(":oss:airbyte-commons-converters"))
@@ -42,7 +41,6 @@ dependencies {
   implementation(project(":oss:airbyte-commons-worker"))
   implementation(project(":oss:airbyte-config:config-models"))
   implementation(project(":oss:airbyte-config:config-secrets"))
-  implementation(project(":oss:airbyte-data"))
   implementation(project(":oss:airbyte-featureflag"))
   implementation(project(":oss:airbyte-metrics:metrics-lib"))
   implementation(project(":oss:airbyte-worker-models"))
@@ -59,7 +57,7 @@ dependencies {
 
   testImplementation(libs.bundles.micronaut.test)
   testImplementation(libs.mockk)
-  testImplementation(libs.kotlin.test.runner.junit5)
+  testImplementation(libs.mockwebserver)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
   testImplementation(project(":oss:airbyte-json-validation"))
@@ -74,7 +72,7 @@ dependencies {
 airbyte {
   application {
     mainClass.set("io.airbyte.workload.launcher.ApplicationKt")
-    defaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=75.0")
+
     localEnvVars.putAll(
       mapOf(
         "AIRBYTE_VERSION" to "dev",

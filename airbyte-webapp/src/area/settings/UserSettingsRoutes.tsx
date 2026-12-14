@@ -1,18 +1,19 @@
 import React from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
-import { CloudSettingsRoutePaths } from "packages/cloud/views/settings/routePaths";
+import { CloudSettingsRoutePaths } from "cloud/views/settings/routePaths";
+import { useAuthService } from "core/services/auth";
 import { SettingsRoutePaths } from "pages/routePaths";
 
 import { UserSettingsLayout } from "./components/UserSettingsLayout";
 
 const AccountSettingsView = React.lazy(() =>
-  import("packages/cloud/views/users/AccountSettingsView/AccountSettingsView").then((module) => ({
+  import("cloud/views/users/AccountSettingsView/AccountSettingsView").then((module) => ({
     default: module.AccountSettingsView,
   }))
 );
 const ApplicationsView = React.lazy(() =>
-  import("packages/cloud/views/users/ApplicationSettingsView/ApplicationSettingsView").then((module) => ({
+  import("cloud/views/users/ApplicationSettingsView/ApplicationSettingsView").then((module) => ({
     default: module.ApplicationSettingsView,
   }))
 );
@@ -23,13 +24,17 @@ const AdvancedSettingsPage = React.lazy(() =>
 );
 
 export const UserSettingsRoutes: React.FC = () => {
+  const { applicationSupport } = useAuthService();
+
   return (
     <Routes>
       <Route element={<UserSettingsLayout />}>
         <Route path={SettingsRoutePaths.Account} element={<AccountSettingsView />} />
-        <Route path={CloudSettingsRoutePaths.Applications} element={<ApplicationsView />} />
+        {applicationSupport !== "none" && (
+          <Route path={CloudSettingsRoutePaths.Applications} element={<ApplicationsView />} />
+        )}
         <Route path={CloudSettingsRoutePaths.Advanced} element={<AdvancedSettingsPage />} />
-        <Route path="*" element={<Navigate to={SettingsRoutePaths.Account} replace />} />
+        <Route path="*" element={<Navigate to={`../${SettingsRoutePaths.Account}`} replace />} />
       </Route>
     </Routes>
   );

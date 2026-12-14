@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.test.utils
@@ -7,7 +7,6 @@ package io.airbyte.test.utils
 import io.airbyte.db.Database
 import io.airbyte.db.factory.DSLContextFactory.create
 import io.airbyte.db.factory.DataSourceFactory.close
-import io.airbyte.db.init.DatabaseInitializationException
 import io.airbyte.db.instance.DatabaseConstants
 import io.airbyte.test.utils.Databases.createDataSource
 import org.jooq.DSLContext
@@ -17,7 +16,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.testcontainers.containers.PostgreSQLContainer
-import java.io.IOException
 import javax.sql.DataSource
 
 abstract class AbstractDatabaseTest {
@@ -26,7 +24,6 @@ abstract class AbstractDatabaseTest {
   protected var dslContext: DSLContext? = null
 
   @BeforeEach
-  @Throws(IOException::class, DatabaseInitializationException::class)
   fun setup() {
     dataSource = createDataSource(container!!)
     dslContext = create(dataSource!!, SQLDialect.POSTGRES)
@@ -34,7 +31,6 @@ abstract class AbstractDatabaseTest {
   }
 
   @AfterEach
-  @Throws(Exception::class)
   fun tearDown() {
     close(dataSource)
   }
@@ -47,7 +43,6 @@ abstract class AbstractDatabaseTest {
    * @param dslContext The [DSLContext] used to execute queries.
    * @return an initialized [Database] instance.
    */
-  @Throws(IOException::class, DatabaseInitializationException::class)
   abstract fun createDatabase(
     dataSource: DataSource,
     dslContext: DSLContext,

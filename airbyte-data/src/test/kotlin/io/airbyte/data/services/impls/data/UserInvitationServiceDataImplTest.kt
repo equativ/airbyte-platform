@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
@@ -13,6 +13,8 @@ import io.airbyte.data.repositories.entities.UserInvitation
 import io.airbyte.data.services.InvitationDuplicateException
 import io.airbyte.data.services.InvitationPermissionOverlapException
 import io.airbyte.data.services.InvitationStatusUnexpectedException
+import io.airbyte.data.services.PermissionRedundantException
+import io.airbyte.data.services.PermissionService
 import io.airbyte.data.services.impls.data.mappers.EntityInvitationStatus
 import io.airbyte.data.services.impls.data.mappers.EntityPermissionType
 import io.airbyte.data.services.impls.data.mappers.EntityScopeType
@@ -22,6 +24,7 @@ import io.mockk.confirmVerified
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -35,7 +38,8 @@ import java.util.UUID
 internal class UserInvitationServiceDataImplTest {
   private val userInvitationRepository = mockk<UserInvitationRepository>()
   private val permissionRepository = mockk<PermissionRepository>()
-  private val userInvitationService = UserInvitationServiceDataImpl(userInvitationRepository, permissionRepository)
+  private val permissionService = mockk<PermissionService>()
+  private val userInvitationService = UserInvitationServiceDataImpl(userInvitationRepository, permissionRepository, permissionService)
 
   private val invitation =
     UserInvitation(
@@ -62,7 +66,7 @@ internal class UserInvitationServiceDataImplTest {
     every { userInvitationRepository.findByInviteCode(invitation.inviteCode) } returns Optional.of(invitation)
 
     val invitation = userInvitationService.getUserInvitationByInviteCode(invitation.inviteCode)
-    assert(invitation == this.invitation.toConfigModel())
+    assertEquals(this.invitation.toConfigModel(), invitation)
 
     verify { userInvitationRepository.findByInviteCode(this@UserInvitationServiceDataImplTest.invitation.inviteCode) }
   }
@@ -83,7 +87,7 @@ internal class UserInvitationServiceDataImplTest {
     every { userInvitationRepository.save(invitation) } returns invitation
 
     val result = userInvitationService.createUserInvitation(invitation.toConfigModel())
-    assert(result == invitation.toConfigModel())
+    assertEquals(invitation.toConfigModel(), result)
 
     verify { userInvitationRepository.save(invitation) }
   }
@@ -128,16 +132,16 @@ internal class UserInvitationServiceDataImplTest {
 
     every { userInvitationRepository.findByInviteCode(invitation.inviteCode) } returns Optional.of(invitation)
     every { userInvitationRepository.update(expectedUpdatedInvitation) } returns expectedUpdatedInvitation
-    every { permissionRepository.save(any()) } returns mockk()
+    every { permissionService.createPermission(any()) } answers { firstArg() }
 
     userInvitationService.acceptUserInvitation(invitation.inviteCode, invitedUserId)
 
     // verify the expected permission is created for the invited user
     verify {
-      permissionRepository.save(
-        match<Permission> {
+      permissionService.createPermission(
+        match<io.airbyte.config.Permission> {
           it.userId == invitedUserId &&
-            it.permissionType == invitation.permissionType &&
+            it.permissionType == io.airbyte.config.Permission.PermissionType.WORKSPACE_ADMIN &&
             it.workspaceId == invitation.scopeId &&
             it.organizationId == null
         },
@@ -145,6 +149,25 @@ internal class UserInvitationServiceDataImplTest {
     }
 
     // verify the invitation status is updated to accepted
+    verify { userInvitationRepository.update(expectedUpdatedInvitation) }
+  }
+
+  @Test
+  fun `test accept user invitation succeeds if permission is redundant`() {
+    val invitedUserId = UUID.randomUUID()
+    val expectedUpdatedInvitation =
+      invitation.copy(
+        status = EntityInvitationStatus.accepted,
+        acceptedByUserId = invitedUserId,
+      )
+
+    every { userInvitationRepository.findByInviteCode(invitation.inviteCode) } returns Optional.of(invitation)
+    every { userInvitationRepository.update(expectedUpdatedInvitation) } returns expectedUpdatedInvitation
+    every { permissionService.createPermission(any()) } throws PermissionRedundantException("redundant")
+
+    val result = userInvitationService.acceptUserInvitation(invitation.inviteCode, invitedUserId)
+
+    assertEquals(expectedUpdatedInvitation.toConfigModel(), result)
     verify { userInvitationRepository.update(expectedUpdatedInvitation) }
   }
 
@@ -208,17 +231,17 @@ internal class UserInvitationServiceDataImplTest {
     }
     confirmVerified(userInvitationRepository)
 
-    assert(workspaceResult == mockWorkspaceInvitations.map { it.toConfigModel() })
-    assert(organizationResult == mockOrganizationInvitations.map { it.toConfigModel() })
+    assertEquals(mockWorkspaceInvitations.map { it.toConfigModel() }, workspaceResult)
+    assertEquals(mockOrganizationInvitations.map { it.toConfigModel() }, organizationResult)
   }
 
   @Test
   fun `test cancel invitation`() {
     val expectedUpdatedInvitation = invitation.copy(status = EntityInvitationStatus.cancelled)
-    every { userInvitationRepository.findByInviteCode(invitation.inviteCode) } returns Optional.of(invitation)
+    every { userInvitationRepository.findById(invitation.id!!) } returns Optional.of(invitation)
     every { userInvitationRepository.update(expectedUpdatedInvitation) } returns expectedUpdatedInvitation
 
-    userInvitationService.cancelUserInvitation(invitation.inviteCode)
+    userInvitationService.cancelUserInvitation(invitation.id!!)
 
     verify { userInvitationRepository.update(expectedUpdatedInvitation) }
   }

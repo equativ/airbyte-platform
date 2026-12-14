@@ -1,19 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.handler
 
 import io.airbyte.api.client.AirbyteApiClient
-import io.airbyte.api.client.generated.SignalApi
-import io.airbyte.api.client.model.generated.SignalInput
-import io.airbyte.config.SignalInput.Companion.SYNC_WORKFLOW
+import io.airbyte.config.DataplaneGroup
 import io.airbyte.config.WorkloadPriority
-import io.airbyte.featureflag.FeatureFlagClient
-import io.airbyte.metrics.MetricAttribute
+import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.services.DataplaneGroupService
 import io.airbyte.metrics.MetricClient
-import io.airbyte.metrics.OssMetricsRegistry
-import io.airbyte.metrics.lib.MetricTags
+import io.airbyte.micronaut.runtime.AirbyteWorkloadApiClientConfig
+import io.airbyte.workload.api.domain.LogDeliveryMode
 import io.airbyte.workload.api.domain.WorkloadLabel
 import io.airbyte.workload.common.DefaultDeadlineValues
 import io.airbyte.workload.errors.ConflictException
@@ -21,8 +19,7 @@ import io.airbyte.workload.errors.InvalidStatusTransitionException
 import io.airbyte.workload.errors.NotFoundException
 import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.DATAPLANE_ID
 import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.WORKLOAD_ID
-import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.metricClient
-import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.signalApi
+import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.dataplaneGroupService
 import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.workloadHandler
 import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.workloadQueueRepository
 import io.airbyte.workload.handler.WorkloadHandlerImplTest.Fixtures.workloadRepository
@@ -35,7 +32,6 @@ import io.airbyte.workload.repository.domain.WorkloadStatus
 import io.airbyte.workload.repository.domain.WorkloadType
 import io.airbyte.workload.services.WorkloadService
 import io.airbyte.workload.signal.ApiSignalSender
-import io.airbyte.workload.signal.SignalSender
 import io.mockk.Runs
 import io.mockk.clearAllMocks
 import io.mockk.every
@@ -59,7 +55,6 @@ import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.toJavaDuration
-import io.airbyte.config.SignalInput as ConfigSignalInput
 
 class WorkloadHandlerImplTest {
   private val now: OffsetDateTime = OffsetDateTime.now()
@@ -88,7 +83,6 @@ class WorkloadHandlerImplTest {
         id = WORKLOAD_ID,
         dataplaneId = null,
         status = WorkloadStatus.PENDING,
-        workloadLabels = null,
         inputPayload = "",
         workspaceId = UUID.randomUUID(),
         organizationId = UUID.randomUUID(),
@@ -102,6 +96,103 @@ class WorkloadHandlerImplTest {
     every { workloadRepository.findById(WORKLOAD_ID) }.returns(Optional.of(domainWorkload))
     val apiWorkload = workloadHandler.getWorkload(WORKLOAD_ID)
     assertEquals(domainWorkload.id, apiWorkload.id)
+  }
+
+  @Test
+  fun `getWorkloadOrganizationId returns the organization without resolving log delivery topology`() {
+    val organizationId = UUID.randomUUID()
+    val domainWorkload =
+      Fixtures.workload(
+        organizationId = organizationId,
+        dataplaneGroup = UUID.randomUUID().toString(),
+        type = WorkloadType.SYNC,
+      )
+    every { workloadRepository.findById(WORKLOAD_ID) } returns Optional.of(domainWorkload)
+
+    val result = workloadHandler.getWorkloadOrganizationId(WORKLOAD_ID)
+
+    assertEquals(organizationId, result)
+    verify(exactly = 0) { dataplaneGroupService.getDataplaneGroup(any(), any()) }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = WorkloadType::class, names = ["SYNC", "CHECK", "DISCOVER"])
+  fun `getWorkload returns FLEX for an eligible workload in an organization-owned dataplane group`(workloadType: WorkloadType) {
+    val organizationId = UUID.randomUUID()
+    val dataplaneGroupId = UUID.randomUUID()
+    val domainWorkload =
+      Fixtures.workload(
+        organizationId = organizationId,
+        dataplaneGroup = dataplaneGroupId.toString(),
+        type = workloadType,
+      )
+    every { workloadRepository.findById(WORKLOAD_ID) } returns Optional.of(domainWorkload)
+    every { dataplaneGroupService.getDataplaneGroup(dataplaneGroupId, organizationId) } returns
+      DataplaneGroup().withId(dataplaneGroupId).withOrganizationId(organizationId)
+
+    val apiWorkload = workloadHandler.getWorkload(WORKLOAD_ID)
+
+    assertEquals(LogDeliveryMode.FLEX, apiWorkload.logDeliveryMode)
+    verify { dataplaneGroupService.getDataplaneGroup(dataplaneGroupId, organizationId) }
+  }
+
+  @ParameterizedTest
+  @MethodSource("missingOrMalformedTopology")
+  fun `getWorkload returns STANDARD for missing or malformed topology`(
+    organizationId: UUID?,
+    dataplaneGroup: String?,
+  ) {
+    val domainWorkload = Fixtures.workload(organizationId = organizationId, dataplaneGroup = dataplaneGroup)
+    every { workloadRepository.findById(WORKLOAD_ID) } returns Optional.of(domainWorkload)
+
+    val apiWorkload = workloadHandler.getWorkload(WORKLOAD_ID)
+
+    assertEquals(LogDeliveryMode.STANDARD, apiWorkload.logDeliveryMode)
+  }
+
+  @Test
+  fun `getWorkload returns STANDARD for SPEC without resolving topology`() {
+    val domainWorkload =
+      Fixtures.workload(
+        organizationId = UUID.randomUUID(),
+        dataplaneGroup = UUID.randomUUID().toString(),
+        type = WorkloadType.SPEC,
+      )
+    every { workloadRepository.findById(WORKLOAD_ID) } returns Optional.of(domainWorkload)
+
+    val apiWorkload = workloadHandler.getWorkload(WORKLOAD_ID)
+
+    assertEquals(LogDeliveryMode.STANDARD, apiWorkload.logDeliveryMode)
+    verify(exactly = 0) { dataplaneGroupService.getDataplaneGroup(any(), any()) }
+  }
+
+  @Test
+  fun `getWorkload returns STANDARD when dataplane group is not owned by the workload organization`() {
+    val organizationId = UUID.randomUUID()
+    val dataplaneGroupId = UUID.randomUUID()
+    val domainWorkload = Fixtures.workload(organizationId = organizationId, dataplaneGroup = dataplaneGroupId.toString())
+    every { workloadRepository.findById(WORKLOAD_ID) } returns Optional.of(domainWorkload)
+    every { dataplaneGroupService.getDataplaneGroup(dataplaneGroupId, organizationId) } returns
+      DataplaneGroup().withId(dataplaneGroupId).withOrganizationId(UUID.randomUUID())
+
+    val apiWorkload = workloadHandler.getWorkload(WORKLOAD_ID)
+
+    assertEquals(LogDeliveryMode.STANDARD, apiWorkload.logDeliveryMode)
+    verify { dataplaneGroupService.getDataplaneGroup(dataplaneGroupId, organizationId) }
+  }
+
+  @Test
+  fun `getWorkload returns STANDARD when the dataplane group no longer exists`() {
+    val organizationId = UUID.randomUUID()
+    val dataplaneGroupId = UUID.randomUUID()
+    val domainWorkload = Fixtures.workload(organizationId = organizationId, dataplaneGroup = dataplaneGroupId.toString())
+    every { workloadRepository.findById(WORKLOAD_ID) } returns Optional.of(domainWorkload)
+    every { dataplaneGroupService.getDataplaneGroup(dataplaneGroupId, organizationId) } throws
+      ConfigNotFoundException("dataplane group", dataplaneGroupId.toString())
+
+    val apiWorkload = workloadHandler.getWorkload(WORKLOAD_ID)
+
+    assertEquals(LogDeliveryMode.STANDARD, apiWorkload.logDeliveryMode)
   }
 
   @Test
@@ -143,10 +234,7 @@ class WorkloadHandlerImplTest {
             it.dataplaneId == null &&
             it.status == WorkloadStatus.PENDING &&
             it.lastHeartbeatAt == null &&
-            it.workloadLabels!![0].key == workloadLabel1.key &&
-            it.workloadLabels!![0].value == workloadLabel1.value &&
-            it.workloadLabels!![1].key == workloadLabel2.key &&
-            it.workloadLabels!![1].value == workloadLabel2.value &&
+            it.labels == mapOf("key1" to "value1", "key2" to "value2") &&
             it.inputPayload == "input payload" &&
             it.logPath == "/log/path" &&
             it.mutexKey == "mutex-this" &&
@@ -194,10 +282,10 @@ class WorkloadHandlerImplTest {
     val newWorkload = Fixtures.workload(WORKLOAD_ID)
     every { workloadRepository.existsById(WORKLOAD_ID) }.returns(false)
     every {
-      workloadService.failWorkload(workloadIdWithSuccessfulFail, any(), any())
+      workloadService.failWorkload(workloadIdWithSuccessfulFail, any(), any(), any())
     }.answers {}
     every {
-      workloadService.failWorkload(workloadIdWithFailedFail, any(), any())
+      workloadService.failWorkload(workloadIdWithFailedFail, any(), any(), any())
     }.throws(
       io.airbyte.workload.services
         .InvalidStatusTransitionException(workloadIdWithFailedFail),
@@ -226,8 +314,8 @@ class WorkloadHandlerImplTest {
       WorkloadPriority.DEFAULT,
     )
     verify {
-      workloadService.failWorkload(workloadIdWithFailedFail, any(), any())
-      workloadService.failWorkload(workloadIdWithSuccessfulFail, any(), any())
+      workloadService.failWorkload(workloadIdWithFailedFail, any(), any(), any())
+      workloadService.failWorkload(workloadIdWithSuccessfulFail, any(), any(), any())
       workloadRepository.save(
         match {
           it.id == WORKLOAD_ID && it.mutexKey == "mutex-this"
@@ -243,7 +331,6 @@ class WorkloadHandlerImplTest {
         id = WORKLOAD_ID,
         dataplaneId = null,
         status = WorkloadStatus.PENDING,
-        workloadLabels = null,
         inputPayload = "a payload",
         logPath = "/log/path",
         mutexKey = "mutex-this",
@@ -266,24 +353,24 @@ class WorkloadHandlerImplTest {
   @ParameterizedTest
   @EnumSource(value = WorkloadStatus::class, names = ["CLAIMED", "LAUNCHED", "RUNNING"])
   fun `verify successful heartbeat`(workloadStatus: WorkloadStatus) {
-    every { workloadService.heartbeatWorkload(WORKLOAD_ID, any()) } returns Unit
-    workloadHandler.heartbeat(WORKLOAD_ID, now.plusMinutes(10))
-    verify { workloadService.heartbeatWorkload(WORKLOAD_ID, now.plusMinutes(10)) }
+    every { workloadService.heartbeatWorkload(WORKLOAD_ID, any(), any()) } returns Unit
+    workloadHandler.heartbeat(WORKLOAD_ID, now.plusMinutes(10), "version")
+    verify { workloadService.heartbeatWorkload(WORKLOAD_ID, now.plusMinutes(10), "version") }
   }
 
   @ParameterizedTest
   @EnumSource(value = WorkloadStatus::class, names = ["CANCELLED", "FAILURE", "SUCCESS", "PENDING"])
   fun `verify heartbeat failure exceptions are converted`(workloadStatus: WorkloadStatus) {
-    every { workloadService.heartbeatWorkload(WORKLOAD_ID, any()) } throws
+    every { workloadService.heartbeatWorkload(WORKLOAD_ID, any(), any()) } throws
       io.airbyte.workload.services
         .InvalidStatusTransitionException("oops")
-    assertThrows<InvalidStatusTransitionException> { workloadHandler.heartbeat(WORKLOAD_ID, now) }
+    assertThrows<InvalidStatusTransitionException> { workloadHandler.heartbeat(WORKLOAD_ID, now, null) }
   }
 
   @Test
-  fun `claiming a workload unsuccesfully returns false`() {
+  fun `claiming a workload unsuccessfully returns false`() {
     every { workloadRepository.claim(WORKLOAD_ID, any(), any()) }.returns(null)
-    assertFalse { workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now) }
+    assertFalse { workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now, null) }
   }
 
   @Test
@@ -296,7 +383,7 @@ class WorkloadHandlerImplTest {
         status = WorkloadStatus.CLAIMED,
       ),
     )
-    val result = workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now)
+    val result = workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now, null)
     assertTrue(result)
     verify(exactly = 1) { workloadQueueRepository.ackWorkloadQueueItem(WORKLOAD_ID) }
   }
@@ -311,7 +398,7 @@ class WorkloadHandlerImplTest {
         dataplaneId = DATAPLANE_ID,
       ),
     )
-    val result = workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now)
+    val result = workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now, null)
     assertTrue(result)
     verify(exactly = 1) { workloadQueueRepository.ackWorkloadQueueItem(WORKLOAD_ID) }
   }
@@ -319,7 +406,7 @@ class WorkloadHandlerImplTest {
   @Test
   fun `test claiming a workload unsuccessfully`() {
     every { workloadRepository.claim(WORKLOAD_ID, DATAPLANE_ID, any()) }.returns(null)
-    val result = workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now)
+    val result = workloadHandler.claimWorkload(WORKLOAD_ID, DATAPLANE_ID, now, null)
     assertFalse(result)
     verify(exactly = 0) { workloadQueueRepository.ackWorkloadQueueItem(WORKLOAD_ID) }
   }
@@ -337,7 +424,7 @@ class WorkloadHandlerImplTest {
     every { workloadRepository.succeed(WORKLOAD_ID) } throws
       io.airbyte.workload.services
         .NotFoundException("where are you")
-    assertThrows<NotFoundException> { workloadHandler.succeedWorkload(WORKLOAD_ID) }
+    assertThrows<NotFoundException> { workloadHandler.succeedWorkload(WORKLOAD_ID, null) }
   }
 
   @Test
@@ -345,7 +432,7 @@ class WorkloadHandlerImplTest {
     every { workloadRepository.running(WORKLOAD_ID, any()) } throws
       io.airbyte.workload.services
         .InvalidStatusTransitionException("bad timing")
-    assertThrows<InvalidStatusTransitionException> { workloadHandler.setWorkloadStatusToRunning(WORKLOAD_ID, now) }
+    assertThrows<InvalidStatusTransitionException> { workloadHandler.setWorkloadStatusToRunning(WORKLOAD_ID, now, null) }
   }
 
   @Test
@@ -353,7 +440,7 @@ class WorkloadHandlerImplTest {
     every { workloadRepository.launch(WORKLOAD_ID, any()) } throws
       io.airbyte.workload.services
         .InvalidStatusTransitionException("boom")
-    assertThrows<InvalidStatusTransitionException> { workloadHandler.setWorkloadStatusToLaunched(WORKLOAD_ID, now) }
+    assertThrows<InvalidStatusTransitionException> { workloadHandler.setWorkloadStatusToLaunched(WORKLOAD_ID, now, null) }
   }
 
   @Test
@@ -361,7 +448,7 @@ class WorkloadHandlerImplTest {
     every { workloadRepository.fail(WORKLOAD_ID, any(), any()) } throws
       io.airbyte.workload.services
         .InvalidStatusTransitionException("boom")
-    assertThrows<InvalidStatusTransitionException> { workloadHandler.failWorkload(WORKLOAD_ID, "testing", "errors") }
+    assertThrows<InvalidStatusTransitionException> { workloadHandler.failWorkload(WORKLOAD_ID, "testing", "errors", null) }
   }
 
   @Test
@@ -391,10 +478,17 @@ class WorkloadHandlerImplTest {
         mockk<WorkloadService>(),
         mockk<WorkloadRepository>(),
         mockk<WorkloadQueueRepository>(),
-        mockk<SignalSender>(),
-        mockk<MetricClient>(),
-        mockk<FeatureFlagClient>(),
-        Fixtures.redeliveryWindow.toJavaDuration(),
+        AirbyteWorkloadApiClientConfig(
+          retries = mockk<AirbyteWorkloadApiClientConfig.RetryConfig>(relaxed = true),
+          heartbeat = mockk<AirbyteWorkloadApiClientConfig.WorkloadApiHeartbeatConfig>(relaxed = true),
+          workloadRedeliveryWindowSeconds =
+            Fixtures.redeliveryWindow
+              .toJavaDuration()
+              .toSeconds()
+              .toInt(),
+        ),
+        featureFlagClient = mockk(relaxed = true),
+        dataplaneGroupService = mockk(),
       )
     val offsetDateTime = workloadHandlerImpl.offsetDateTime()
     Thread.sleep(10)
@@ -446,8 +540,6 @@ class WorkloadHandlerImplTest {
     val workloadQueueRepository = mockk<WorkloadQueueRepository>()
     val metricClient: MetricClient = mockk(relaxed = true)
     private val airbyteApi: AirbyteApiClient = mockk()
-    val featureFlagClient: FeatureFlagClient = mockk(relaxed = true)
-    val signalApi: SignalApi = mockk()
     val signalSender = ApiSignalSender(airbyteApi, metricClient)
     val workloadService =
       spyk(
@@ -456,9 +548,10 @@ class WorkloadHandlerImplTest {
           workloadQueueRepository = workloadQueueRepository,
           signalSender = signalSender,
           defaultDeadlineValues = DefaultDeadlineValues(),
-          featureFlagClient = featureFlagClient,
+          metricClient = metricClient,
         ),
       )
+    val dataplaneGroupService = mockk<DataplaneGroupService>()
     const val WORKLOAD_ID = "test"
     const val DATAPLANE_ID = "dataplaneId"
     val redeliveryWindow: Duration = 30.minutes
@@ -468,60 +561,20 @@ class WorkloadHandlerImplTest {
           workloadService = workloadService,
           workloadRepository,
           workloadQueueRepository,
-          signalSender,
-          metricClient,
-          featureFlagClient,
-          redeliveryWindow.toJavaDuration(),
+          AirbyteWorkloadApiClientConfig(
+            retries = mockk<AirbyteWorkloadApiClientConfig.RetryConfig>(relaxed = true),
+            heartbeat = mockk<AirbyteWorkloadApiClientConfig.WorkloadApiHeartbeatConfig>(relaxed = true),
+            workloadRedeliveryWindowSeconds = redeliveryWindow.toJavaDuration().toSeconds().toInt(),
+          ),
+          featureFlagClient = mockk(relaxed = true),
+          dataplaneGroupService = dataplaneGroupService,
         ),
       )
-
-    val configSignalInput =
-      ConfigSignalInput(
-        workflowType = SYNC_WORKFLOW,
-        workflowId = "workflowId",
-      )
-
-    val signalInput =
-      SignalInput(
-        workflowType = configSignalInput.workflowType,
-        workflowId = configSignalInput.workflowId,
-      )
-
-    fun mockApi() {
-      every { airbyteApi.signalApi } returns signalApi
-      every { signalApi.signal(signalInput) } returns Unit
-    }
-
-    fun verifyApi() {
-      verify { signalApi.signal(signalInput) }
-    }
-
-    fun mockApiFailingSignal() {
-      every { airbyteApi.signalApi } returns signalApi
-      every { signalApi.signal(signalInput) } throws Exception("Failed to signal")
-    }
-
-    fun verifyFailedSignal() {
-      verify {
-        metricClient.count(
-          metric = OssMetricsRegistry.WORKLOADS_SIGNAL,
-          value = 1,
-          attributes =
-            arrayOf(
-              MetricAttribute(MetricTags.WORKFLOW_TYPE, signalInput.workflowType),
-              any(),
-              MetricAttribute(MetricTags.STATUS, MetricTags.FAILURE),
-              any(),
-            ),
-        )
-      }
-    }
 
     fun workload(
       id: String = WORKLOAD_ID,
       dataplaneId: String? = null,
       status: WorkloadStatus = WorkloadStatus.PENDING,
-      workloadLabels: List<io.airbyte.workload.repository.domain.WorkloadLabel>? = listOf(),
       inputPayload: String = "",
       workspaceId: UUID? = UUID.randomUUID(),
       organizationId: UUID? = UUID.randomUUID(),
@@ -537,7 +590,6 @@ class WorkloadHandlerImplTest {
         id = id,
         dataplaneId = dataplaneId,
         status = status,
-        workloadLabels = workloadLabels,
         inputPayload = inputPayload,
         workspaceId = workspaceId,
         organizationId = organizationId,
@@ -552,6 +604,14 @@ class WorkloadHandlerImplTest {
   }
 
   companion object {
+    @JvmStatic
+    fun missingOrMalformedTopology(): List<Arguments> =
+      listOf(
+        Arguments.of(UUID.randomUUID(), null),
+        Arguments.of(null, UUID.randomUUID().toString()),
+        Arguments.of(UUID.randomUUID(), "not-a-uuid"),
+      )
+
     @JvmStatic
     fun pendingWorkloadMatrix(): List<Arguments> =
       listOf(

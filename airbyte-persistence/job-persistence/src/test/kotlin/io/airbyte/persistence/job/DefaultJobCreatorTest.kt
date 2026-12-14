@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.collect.ImmutableMap
 import io.airbyte.commons.json.Jsons.clone
 import io.airbyte.commons.json.Jsons.deserialize
 import io.airbyte.commons.json.Jsons.emptyObject
@@ -54,30 +53,23 @@ import io.airbyte.featureflag.TestClient
 import io.airbyte.protocol.models.JsonSchemaType
 import io.airbyte.protocol.models.v0.AirbyteStateMessage
 import io.airbyte.protocol.models.v0.Field
-import org.junit.jupiter.api.Assertions
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
 import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.junit.platform.commons.util.StringUtils
-import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argumentCaptor
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.whenever
-import java.io.IOException
-import java.util.List
-import java.util.Map
 import java.util.Optional
 import java.util.UUID
-import java.util.stream.Stream
 
 internal class DefaultJobCreatorTest {
   private lateinit var jobPersistence: JobPersistence
@@ -93,8 +85,8 @@ internal class DefaultJobCreatorTest {
 
   @BeforeEach
   fun setup() {
-    jobPersistence = mock<JobPersistence>()
-    statePersistence = mock<StatePersistence>()
+    jobPersistence = mockk<JobPersistence>(relaxed = true)
+    statePersistence = mockk<StatePersistence>()
     workerResourceRequirements =
       ResourceRequirements()
         .withCpuLimit("0.2")
@@ -113,29 +105,29 @@ internal class DefaultJobCreatorTest {
         .withCpuRequest("0.3")
         .withMemoryLimit("1200Mi")
         .withMemoryRequest("1000Mi")
-    resourceRequirementsProvider = mock<ResourceRequirementsProvider>()
-    whenever(
+    resourceRequirementsProvider = mockk<ResourceRequirementsProvider>()
+    every {
       resourceRequirementsProvider.getResourceRequirements(
-        eq(ResourceRequirementsType.ORCHESTRATOR),
-        anyOrNull<String>(),
-        any<String>(),
-      ),
-    ).thenReturn(workerResourceRequirements)
-    whenever(
+        ResourceRequirementsType.ORCHESTRATOR,
+        any(),
+        any(),
+      )
+    } returns workerResourceRequirements
+    every {
       resourceRequirementsProvider.getResourceRequirements(
-        eq(ResourceRequirementsType.SOURCE),
-        anyOrNull<String>(),
-        any<String>(),
-      ),
-    ).thenReturn(workerResourceRequirements)
-    whenever(
+        ResourceRequirementsType.SOURCE,
+        any(),
+        any(),
+      )
+    } returns workerResourceRequirements
+    every {
       resourceRequirementsProvider.getResourceRequirements(
-        eq(ResourceRequirementsType.DESTINATION),
-        anyOrNull<String>(),
-        any<String>(),
-      ),
-    ).thenReturn(workerResourceRequirements)
-    streamRefreshesRepository = mock<StreamRefreshesRepository>()
+        ResourceRequirementsType.DESTINATION,
+        any(),
+        any(),
+      )
+    } returns workerResourceRequirements
+    streamRefreshesRepository = mockk<StreamRefreshesRepository>(relaxed = true)
     mFeatureFlagClient = TestClient()
     jobCreator =
       DefaultJobCreator(jobPersistence, resourceRequirementsProvider, mFeatureFlagClient, streamRefreshesRepository, null)
@@ -143,26 +135,24 @@ internal class DefaultJobCreatorTest {
 
   @ParameterizedTest
   @EnumSource(RefreshStream.RefreshType::class)
-  @Throws(IOException::class)
   fun testCreateRefreshJob(refreshType: RefreshStream.RefreshType?) {
     val streamToRefresh = "name"
     val streamNamespace = "namespace"
 
-    whenever(
+    every {
       jobPersistence.enqueueJob(
         any<String>(),
         any<JobConfig>(),
         any<Boolean>(),
-      ),
-    ).thenReturn(Optional.of(1L))
+      )
+    } returns Optional.of(1L)
 
     val stateWrapper =
       StateWrapper()
         .withStateType(StateType.STREAM)
         .withStateMessages(mutableListOf<AirbyteStateMessage?>())
 
-    whenever(statePersistence.getCurrentState(STANDARD_SYNC.connectionId))
-      .thenReturn(Optional.of(stateWrapper))
+    every { statePersistence.getCurrentState(STANDARD_SYNC.connectionId) } returns Optional.of(stateWrapper)
 
     jobCreator =
       DefaultJobCreator(jobPersistence, resourceRequirementsProvider, mFeatureFlagClient, streamRefreshesRepository, null)
@@ -180,7 +170,7 @@ internal class DefaultJobCreatorTest {
           RefreshStream()
             .withRefreshType(refreshType)
             .withStreamDescriptor(StreamDescriptor().withName(streamToRefresh).withNamespace(streamNamespace)),
-        ) as java.util.List<RefreshStream>,
+        ),
       )
 
     val jobConfig =
@@ -189,7 +179,7 @@ internal class DefaultJobCreatorTest {
         .withRefresh(refreshConfig)
 
     val expectedScope = STANDARD_SYNC.connectionId.toString()
-    whenever(jobPersistence.enqueueJob(expectedScope, jobConfig, true)).thenReturn(Optional.of(JOB_ID))
+    every { jobPersistence.enqueueJob(expectedScope, jobConfig, true) } returns Optional.of(JOB_ID)
 
     val expectedRefreshType = if (refreshType == RefreshStream.RefreshType.TRUNCATE) RefreshType.TRUNCATE else RefreshType.MERGE
     val refreshes =
@@ -222,7 +212,7 @@ internal class DefaultJobCreatorTest {
       refreshes,
     )
 
-    verify(jobPersistence).enqueueJob(expectedScope, jobConfig, false)
+    verify { jobPersistence.enqueueJob(expectedScope, jobConfig, false) }
   }
 
   @Test
@@ -231,33 +221,31 @@ internal class DefaultJobCreatorTest {
     jobCreator =
       DefaultJobCreator(jobPersistence, resourceRequirementsProvider, mFeatureFlagClient, streamRefreshesRepository, null)
 
-    Assertions.assertThrows<IllegalStateException?>(
+    assertThrows(
       IllegalStateException::class.java,
-      Executable {
-        jobCreator.createRefreshConnection(
-          SOURCE_CONNECTION,
-          DESTINATION_CONNECTION,
-          STANDARD_SYNC,
-          SOURCE_IMAGE_NAME,
-          SOURCE_PROTOCOL_VERSION,
-          DESTINATION_IMAGE_NAME,
-          DESTINATION_PROTOCOL_VERSION,
-          listOf(STANDARD_SYNC_OPERATION),
-          PERSISTED_WEBHOOK_CONFIGS,
-          STANDARD_SOURCE_DEFINITION_WITH_SOURCE_TYPE,
-          STANDARD_DESTINATION_DEFINITION,
-          SOURCE_DEFINITION_VERSION,
-          DESTINATION_DEFINITION_VERSION.withSupportsRefreshes(false),
-          WORKSPACE_ID,
-          mutableListOf<StreamRefresh>(),
-        )
-      },
-    )
+    ) {
+      jobCreator.createRefreshConnection(
+        SOURCE_CONNECTION,
+        DESTINATION_CONNECTION,
+        STANDARD_SYNC,
+        SOURCE_IMAGE_NAME,
+        SOURCE_PROTOCOL_VERSION,
+        DESTINATION_IMAGE_NAME,
+        DESTINATION_PROTOCOL_VERSION,
+        listOf(STANDARD_SYNC_OPERATION),
+        PERSISTED_WEBHOOK_CONFIGS,
+        STANDARD_SOURCE_DEFINITION_WITH_SOURCE_TYPE,
+        STANDARD_DESTINATION_DEFINITION,
+        SOURCE_DEFINITION_VERSION,
+        DESTINATION_DEFINITION_VERSION.withSupportsRefreshes(false),
+        WORKSPACE_ID,
+        emptyList(),
+      )
+    }
   }
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
-  @Throws(IOException::class)
   fun testCreateSyncJob(isScheduled: Boolean) {
     val expectedSourceType: Optional<String> = Optional.of("database")
 
@@ -292,7 +280,7 @@ internal class DefaultJobCreatorTest {
         .withSync(jobSyncConfig)
 
     val expectedScope = STANDARD_SYNC.connectionId.toString()
-    whenever(jobPersistence.enqueueJob(expectedScope, jobConfig, isScheduled)).thenReturn(Optional.of(JOB_ID))
+    every { jobPersistence.enqueueJob(expectedScope, jobConfig, isScheduled) } returns Optional.of(JOB_ID)
 
     jobCreator.createSyncJob(
       SOURCE_CONNECTION,
@@ -314,31 +302,31 @@ internal class DefaultJobCreatorTest {
       isScheduled,
     )
 
-    verify(jobPersistence).enqueueJob(expectedScope, jobConfig, isScheduled)
+    verify { jobPersistence.enqueueJob(expectedScope, jobConfig, isScheduled) }
   }
 
   private fun mockResourcesRequirement(expectedSourceType: Optional<String>) {
-    whenever(
-      resourceRequirementsProvider!!.getResourceRequirements(
+    every {
+      resourceRequirementsProvider.getResourceRequirements(
         ResourceRequirementsType.ORCHESTRATOR,
         expectedSourceType.orElse(null),
         DEFAULT_VARIANT,
-      ),
-    ).thenReturn(workerResourceRequirements)
-    whenever(
-      resourceRequirementsProvider!!.getResourceRequirements(
+      )
+    } returns workerResourceRequirements
+    every {
+      resourceRequirementsProvider.getResourceRequirements(
         ResourceRequirementsType.SOURCE,
         expectedSourceType.orElse(null),
         DEFAULT_VARIANT,
-      ),
-    ).thenReturn(sourceResourceRequirements)
-    whenever(
-      resourceRequirementsProvider!!.getResourceRequirements(
+      )
+    } returns sourceResourceRequirements
+    every {
+      resourceRequirementsProvider.getResourceRequirements(
         ResourceRequirementsType.DESTINATION,
         expectedSourceType.orElse(null),
         DEFAULT_VARIANT,
-      ),
-    ).thenReturn(destResourceRequirements)
+      )
+    } returns destResourceRequirements
   }
 
   private val expectedResourcesRequirement: SyncResourceRequirements?
@@ -350,33 +338,11 @@ internal class DefaultJobCreatorTest {
         .withSource(sourceResourceRequirements)
 
   @Test
-  @Throws(IOException::class)
   fun testCreateSyncJobEnsureNoQueuing() {
-    val jobSyncConfig =
-      JobSyncConfig()
-        .withNamespaceDefinition(STANDARD_SYNC.namespaceDefinition)
-        .withNamespaceFormat(STANDARD_SYNC.namespaceFormat)
-        .withPrefix(STANDARD_SYNC.prefix)
-        .withSourceDockerImage(SOURCE_IMAGE_NAME)
-        .withSourceDockerImageIsDefault(SOURCE_IMAGE_IS_DEFAULT)
-        .withDestinationProtocolVersion(SOURCE_PROTOCOL_VERSION)
-        .withDestinationDockerImage(DESTINATION_IMAGE_NAME)
-        .withDestinationDockerImageIsDefault(DESTINATION_IMAGE_IS_DEFAULT)
-        .withDestinationProtocolVersion(DESTINATION_PROTOCOL_VERSION)
-        .withConfiguredAirbyteCatalog(STANDARD_SYNC.catalog)
-        .withOperationSequence(listOf(STANDARD_SYNC_OPERATION))
-        .withSourceDefinitionVersionId(SOURCE_DEFINITION_VERSION.versionId)
-        .withDestinationDefinitionVersionId(DESTINATION_DEFINITION_VERSION.versionId)
-
-    val jobConfig =
-      JobConfig()
-        .withConfigType(ConfigType.SYNC)
-        .withSync(jobSyncConfig)
-
     val expectedScope = STANDARD_SYNC.connectionId.toString()
-    whenever(jobPersistence.enqueueJob(expectedScope, jobConfig, true)).thenReturn(Optional.empty())
+    every { jobPersistence.enqueueJob(expectedScope, any(), true) } returns Optional.empty()
 
-    Assertions.assertTrue(
+    assertTrue(
       jobCreator
         .createSyncJob(
           SOURCE_CONNECTION,
@@ -396,12 +362,11 @@ internal class DefaultJobCreatorTest {
           DESTINATION_DEFINITION_VERSION,
           UUID.randomUUID(),
           true,
-        ).isEmpty(),
+        ).isEmpty,
     )
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateSyncJobDefaultWorkerResourceReqs() {
     jobCreator.createSyncJob(
       SOURCE_CONNECTION,
@@ -457,11 +422,10 @@ internal class DefaultJobCreatorTest {
 
     val expectedScope = STANDARD_SYNC.connectionId.toString()
 
-    verify(jobPersistence, times(1)).enqueueJob(expectedScope, expectedJobConfig, true)
+    verify(exactly = 1) { jobPersistence.enqueueJob(expectedScope, expectedJobConfig, true) }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateSyncJobConnectionResourceReqs() {
     val standardSyncResourceRequirements =
       ResourceRequirements()
@@ -469,7 +433,7 @@ internal class DefaultJobCreatorTest {
         .withCpuRequest("0.5")
         .withMemoryLimit("500Mi")
         .withMemoryRequest("500Mi")
-    val standardSync = clone<StandardSync>(STANDARD_SYNC).withResourceRequirements(standardSyncResourceRequirements)
+    val standardSync = clone(STANDARD_SYNC).withResourceRequirements(standardSyncResourceRequirements)
 
     jobCreator.createSyncJob(
       SOURCE_CONNECTION,
@@ -525,11 +489,10 @@ internal class DefaultJobCreatorTest {
 
     val expectedScope = STANDARD_SYNC.connectionId.toString()
 
-    verify(jobPersistence, times(1)).enqueueJob(expectedScope, expectedJobConfig, true)
+    verify(exactly = 1) { jobPersistence.enqueueJob(expectedScope, expectedJobConfig, true) }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateSyncJobSourceAndDestinationResourceReqs() {
     val sourceResourceRequirements =
       ResourceRequirements()
@@ -563,7 +526,7 @@ internal class DefaultJobCreatorTest {
         .withDestinationDefinitionId(UUID.randomUUID())
         .withResourceRequirements(
           ScopedResourceRequirements().withJobSpecific(
-            List.of<JobTypeResourceLimit?>(
+            listOf(
               JobTypeResourceLimit().withJobType(JobTypeResourceLimit.JobType.SYNC).withResourceRequirements(destResourceRequirements),
             ),
           ),
@@ -608,12 +571,11 @@ internal class DefaultJobCreatorTest {
 
     val expectedScope = STANDARD_SYNC.connectionId.toString()
 
-    verify(jobPersistence, times(1)).enqueueJob(expectedScope, expectedJobConfig, true)
+    verify(exactly = 1) { jobPersistence.enqueueJob(expectedScope, expectedJobConfig, true) }
   }
 
   @ParameterizedTest
   @MethodSource("resourceOverrideMatrix")
-  @Throws(IOException::class)
   fun testDestinationResourceReqsOverrides(
     cpuReqOverride: String?,
     cpuLimitOverride: String?,
@@ -622,16 +584,16 @@ internal class DefaultJobCreatorTest {
   ) {
     val overrides = HashMap<Any?, Any?>()
     if (cpuReqOverride != null) {
-      overrides.put("cpu_request", cpuReqOverride)
+      overrides["cpu_request"] = cpuReqOverride
     }
     if (cpuLimitOverride != null) {
-      overrides.put("cpu_limit", cpuLimitOverride)
+      overrides["cpu_limit"] = cpuLimitOverride
     }
     if (memReqOverride != null) {
-      overrides.put("memory_request", memReqOverride)
+      overrides["memory_request"] = memReqOverride
     }
     if (memLimitOverride != null) {
-      overrides.put("memory_limit", memLimitOverride)
+      overrides["memory_limit"] = memLimitOverride
     }
 
     val originalReqs =
@@ -643,10 +605,10 @@ internal class DefaultJobCreatorTest {
 
     val jobCreator =
       DefaultJobCreator(
-        jobPersistence!!,
-        resourceRequirementsProvider!!,
-        TestClient(Map.of<String, String?>(DestResourceOverrides.key, serialize<HashMap<Any?, Any?>?>(overrides))),
-        streamRefreshesRepository!!,
+        jobPersistence,
+        resourceRequirementsProvider,
+        TestClient(mapOf(DestResourceOverrides.key to serialize<HashMap<Any?, Any?>?>(overrides))),
+        streamRefreshesRepository,
         null,
       )
 
@@ -669,7 +631,7 @@ internal class DefaultJobCreatorTest {
         .withDestinationDefinitionId(UUID.randomUUID())
         .withResourceRequirements(
           ScopedResourceRequirements().withJobSpecific(
-            List.of<JobTypeResourceLimit?>(
+            listOf<JobTypeResourceLimit?>(
               JobTypeResourceLimit().withJobType(JobTypeResourceLimit.JobType.SYNC).withResourceRequirements(originalReqs),
             ),
           ),
@@ -680,31 +642,30 @@ internal class DefaultJobCreatorTest {
       true,
     )
 
-    val configCaptor = argumentCaptor<JobConfig>()
-    verify(jobPersistence, times(1)).enqueueJob(any<String>(), configCaptor.capture(), eq(true))
+    val configCaptor = slot<JobConfig>()
+    verify(exactly = 1) { jobPersistence.enqueueJob(any<String>(), capture(configCaptor), true) }
 
     val destConfigValues =
-      configCaptor.firstValue
-        .getSync()
-        .getSyncResourceRequirements()
-        .getDestination()
+      configCaptor.captured
+        .sync
+        .syncResourceRequirements
+        .destination
 
-    val expectedCpuReq = if (StringUtils.isNotBlank(cpuReqOverride)) cpuReqOverride else originalReqs.getCpuRequest()
-    Assertions.assertEquals(expectedCpuReq, destConfigValues.getCpuRequest())
+    val expectedCpuReq = if (StringUtils.isNotBlank(cpuReqOverride)) cpuReqOverride else originalReqs.cpuRequest
+    assertEquals(expectedCpuReq, destConfigValues.cpuRequest)
 
-    val expectedCpuLimit = if (StringUtils.isNotBlank(cpuLimitOverride)) cpuLimitOverride else originalReqs.getCpuLimit()
-    Assertions.assertEquals(expectedCpuLimit, destConfigValues.getCpuLimit())
+    val expectedCpuLimit = if (StringUtils.isNotBlank(cpuLimitOverride)) cpuLimitOverride else originalReqs.cpuLimit
+    assertEquals(expectedCpuLimit, destConfigValues.cpuLimit)
 
-    val expectedMemReq = if (StringUtils.isNotBlank(memReqOverride)) memReqOverride else originalReqs.getMemoryRequest()
-    Assertions.assertEquals(expectedMemReq, destConfigValues.getMemoryRequest())
+    val expectedMemReq = if (StringUtils.isNotBlank(memReqOverride)) memReqOverride else originalReqs.memoryRequest
+    assertEquals(expectedMemReq, destConfigValues.memoryRequest)
 
-    val expectedMemLimit = if (StringUtils.isNotBlank(memLimitOverride)) memLimitOverride else originalReqs.getMemoryLimit()
-    Assertions.assertEquals(expectedMemLimit, destConfigValues.getMemoryLimit())
+    val expectedMemLimit = if (StringUtils.isNotBlank(memLimitOverride)) memLimitOverride else originalReqs.memoryLimit
+    assertEquals(expectedMemLimit, destConfigValues.memoryLimit)
   }
 
   @ParameterizedTest
   @MethodSource("resourceOverrideMatrix")
-  @Throws(IOException::class)
   fun testOrchestratorResourceReqsOverrides(
     cpuReqOverride: String?,
     cpuLimitOverride: String?,
@@ -713,16 +674,16 @@ internal class DefaultJobCreatorTest {
   ) {
     val overrides = HashMap<Any?, Any?>()
     if (cpuReqOverride != null) {
-      overrides.put("cpu_request", cpuReqOverride)
+      overrides["cpu_request"] = cpuReqOverride
     }
     if (cpuLimitOverride != null) {
-      overrides.put("cpu_limit", cpuLimitOverride)
+      overrides["cpu_limit"] = cpuLimitOverride
     }
     if (memReqOverride != null) {
-      overrides.put("memory_request", memReqOverride)
+      overrides["memory_request"] = memReqOverride
     }
     if (memLimitOverride != null) {
-      overrides.put("memory_limit", memLimitOverride)
+      overrides["memory_limit"] = memLimitOverride
     }
 
     val originalReqs =
@@ -734,10 +695,10 @@ internal class DefaultJobCreatorTest {
 
     val jobCreator =
       DefaultJobCreator(
-        jobPersistence!!,
-        resourceRequirementsProvider!!,
-        TestClient(Map.of<String, String?>(OrchestratorResourceOverrides.key, serialize<HashMap<Any?, Any?>?>(overrides))),
-        streamRefreshesRepository!!,
+        jobPersistence,
+        resourceRequirementsProvider,
+        TestClient(mapOf(OrchestratorResourceOverrides.key to serialize<HashMap<Any?, Any?>?>(overrides))),
+        streamRefreshesRepository,
         null,
       )
 
@@ -752,7 +713,7 @@ internal class DefaultJobCreatorTest {
         .withCatalog(CONFIGURED_AIRBYTE_CATALOG)
         .withSourceId(UUID.randomUUID())
         .withDestinationId(UUID.randomUUID())
-        .withOperationIds(List.of<UUID?>(UUID.randomUUID()))
+        .withOperationIds(listOf(UUID.randomUUID()))
         .withResourceRequirements(originalReqs)
 
     jobCreator.createSyncJob(
@@ -779,31 +740,30 @@ internal class DefaultJobCreatorTest {
       true,
     )
 
-    val configCaptor = argumentCaptor<JobConfig>()
-    verify(jobPersistence, times(1)).enqueueJob(any<String>(), configCaptor.capture(), eq(true))
+    val configCaptor = slot<JobConfig>()
+    verify(exactly = 1) { jobPersistence.enqueueJob(any<String>(), capture(configCaptor), true) }
 
     val orchestratorConfigValues =
-      configCaptor.firstValue
-        .getSync()
-        .getSyncResourceRequirements()
-        .getOrchestrator()
+      configCaptor.captured
+        .sync
+        .syncResourceRequirements
+        .orchestrator
 
-    val expectedCpuReq = if (StringUtils.isNotBlank(cpuReqOverride)) cpuReqOverride else originalReqs.getCpuRequest()
-    Assertions.assertEquals(expectedCpuReq, orchestratorConfigValues.getCpuRequest())
+    val expectedCpuReq = if (StringUtils.isNotBlank(cpuReqOverride)) cpuReqOverride else originalReqs.cpuRequest
+    assertEquals(expectedCpuReq, orchestratorConfigValues.cpuRequest)
 
-    val expectedCpuLimit = if (StringUtils.isNotBlank(cpuLimitOverride)) cpuLimitOverride else originalReqs.getCpuLimit()
-    Assertions.assertEquals(expectedCpuLimit, orchestratorConfigValues.getCpuLimit())
+    val expectedCpuLimit = if (StringUtils.isNotBlank(cpuLimitOverride)) cpuLimitOverride else originalReqs.cpuLimit
+    assertEquals(expectedCpuLimit, orchestratorConfigValues.cpuLimit)
 
-    val expectedMemReq = if (StringUtils.isNotBlank(memReqOverride)) memReqOverride else originalReqs.getMemoryRequest()
-    Assertions.assertEquals(expectedMemReq, orchestratorConfigValues.getMemoryRequest())
+    val expectedMemReq = if (StringUtils.isNotBlank(memReqOverride)) memReqOverride else originalReqs.memoryRequest
+    assertEquals(expectedMemReq, orchestratorConfigValues.memoryRequest)
 
-    val expectedMemLimit = if (StringUtils.isNotBlank(memLimitOverride)) memLimitOverride else originalReqs.getMemoryLimit()
-    Assertions.assertEquals(expectedMemLimit, orchestratorConfigValues.getMemoryLimit())
+    val expectedMemLimit = if (StringUtils.isNotBlank(memLimitOverride)) memLimitOverride else originalReqs.memoryLimit
+    assertEquals(expectedMemLimit, orchestratorConfigValues.memoryLimit)
   }
 
   @ParameterizedTest
   @MethodSource("resourceOverrideMatrix")
-  @Throws(IOException::class)
   fun testSourceResourceReqsOverrides(
     cpuReqOverride: String?,
     cpuLimitOverride: String?,
@@ -812,16 +772,16 @@ internal class DefaultJobCreatorTest {
   ) {
     val overrides = HashMap<Any?, Any?>()
     if (cpuReqOverride != null) {
-      overrides.put("cpu_request", cpuReqOverride)
+      overrides["cpu_request"] = cpuReqOverride
     }
     if (cpuLimitOverride != null) {
-      overrides.put("cpu_limit", cpuLimitOverride)
+      overrides["cpu_limit"] = cpuLimitOverride
     }
     if (memReqOverride != null) {
-      overrides.put("memory_request", memReqOverride)
+      overrides["memory_request"] = memReqOverride
     }
     if (memLimitOverride != null) {
-      overrides.put("memory_limit", memLimitOverride)
+      overrides["memory_limit"] = memLimitOverride
     }
 
     val originalReqs =
@@ -833,10 +793,10 @@ internal class DefaultJobCreatorTest {
 
     val jobCreator =
       DefaultJobCreator(
-        jobPersistence!!,
-        resourceRequirementsProvider!!,
-        TestClient(Map.of<String, String?>(SourceResourceOverrides.key, serialize<HashMap<Any?, Any?>?>(overrides))),
-        streamRefreshesRepository!!,
+        jobPersistence,
+        resourceRequirementsProvider,
+        TestClient(mapOf(SourceResourceOverrides.key to serialize<HashMap<Any?, Any?>?>(overrides))),
+        streamRefreshesRepository,
         null,
       )
 
@@ -856,7 +816,7 @@ internal class DefaultJobCreatorTest {
         .withSourceDefinitionId(UUID.randomUUID())
         .withResourceRequirements(
           ScopedResourceRequirements().withJobSpecific(
-            List.of<JobTypeResourceLimit?>(
+            listOf<JobTypeResourceLimit?>(
               JobTypeResourceLimit().withJobType(JobTypeResourceLimit.JobType.SYNC).withResourceRequirements(originalReqs),
             ),
           ),
@@ -870,31 +830,30 @@ internal class DefaultJobCreatorTest {
       true,
     )
 
-    val configCaptor = argumentCaptor<JobConfig>()
-    verify(jobPersistence, times(1)).enqueueJob(any<String>(), configCaptor.capture(), eq(true))
+    val configCaptor = slot<JobConfig>()
+    verify(exactly = 1) { jobPersistence.enqueueJob(any<String>(), capture(configCaptor), true) }
 
     val sourceConfigValues =
-      configCaptor.firstValue
-        .getSync()
-        .getSyncResourceRequirements()
-        .getSource()
+      configCaptor.captured
+        .sync
+        .syncResourceRequirements
+        .source
 
-    val expectedCpuReq = if (StringUtils.isNotBlank(cpuReqOverride)) cpuReqOverride else originalReqs.getCpuRequest()
-    Assertions.assertEquals(expectedCpuReq, sourceConfigValues.getCpuRequest())
+    val expectedCpuReq = if (StringUtils.isNotBlank(cpuReqOverride)) cpuReqOverride else originalReqs.cpuRequest
+    assertEquals(expectedCpuReq, sourceConfigValues.cpuRequest)
 
-    val expectedCpuLimit = if (StringUtils.isNotBlank(cpuLimitOverride)) cpuLimitOverride else originalReqs.getCpuLimit()
-    Assertions.assertEquals(expectedCpuLimit, sourceConfigValues.getCpuLimit())
+    val expectedCpuLimit = if (StringUtils.isNotBlank(cpuLimitOverride)) cpuLimitOverride else originalReqs.cpuLimit
+    assertEquals(expectedCpuLimit, sourceConfigValues.cpuLimit)
 
-    val expectedMemReq = if (StringUtils.isNotBlank(memReqOverride)) memReqOverride else originalReqs.getMemoryRequest()
-    Assertions.assertEquals(expectedMemReq, sourceConfigValues.getMemoryRequest())
+    val expectedMemReq = if (StringUtils.isNotBlank(memReqOverride)) memReqOverride else originalReqs.memoryRequest
+    assertEquals(expectedMemReq, sourceConfigValues.memoryRequest)
 
-    val expectedMemLimit = if (StringUtils.isNotBlank(memLimitOverride)) memLimitOverride else originalReqs.getMemoryLimit()
-    Assertions.assertEquals(expectedMemLimit, sourceConfigValues.getMemoryLimit())
+    val expectedMemLimit = if (StringUtils.isNotBlank(memLimitOverride)) memLimitOverride else originalReqs.memoryLimit
+    assertEquals(expectedMemLimit, sourceConfigValues.memoryLimit)
   }
 
   @ParameterizedTest
   @MethodSource("weirdnessOverrideMatrix")
-  @Throws(IOException::class)
   fun ignoresOverridesIfJsonStringWeird(weirdness: String?) {
     val originalReqs =
       ResourceRequirements()
@@ -905,10 +864,10 @@ internal class DefaultJobCreatorTest {
 
     val jobCreator =
       DefaultJobCreator(
-        jobPersistence!!,
-        resourceRequirementsProvider!!,
-        TestClient(Map.of<String, String?>(DestResourceOverrides.key, serialize<String?>(weirdness))),
-        streamRefreshesRepository!!,
+        jobPersistence,
+        resourceRequirementsProvider,
+        TestClient(mapOf(DestResourceOverrides.key to serialize<String?>(weirdness))),
+        streamRefreshesRepository,
         null,
       )
 
@@ -931,7 +890,7 @@ internal class DefaultJobCreatorTest {
         .withDestinationDefinitionId(UUID.randomUUID())
         .withResourceRequirements(
           ScopedResourceRequirements().withJobSpecific(
-            List.of<JobTypeResourceLimit?>(
+            listOf(
               JobTypeResourceLimit().withJobType(JobTypeResourceLimit.JobType.SYNC).withResourceRequirements(originalReqs),
             ),
           ),
@@ -942,50 +901,48 @@ internal class DefaultJobCreatorTest {
       true,
     )
 
-    val configCaptor = argumentCaptor<JobConfig>()
-    verify(jobPersistence, times(1))
-      .enqueueJob(any<String>(), configCaptor.capture(), eq(true))
+    val configCaptor = slot<JobConfig>()
+    verify(exactly = 1) { jobPersistence.enqueueJob(any<String>(), capture(configCaptor), true) }
     val destConfigValues =
-      configCaptor.firstValue
-        .getSync()
-        .getSyncResourceRequirements()
-        .getDestination()
+      configCaptor.captured
+        .sync
+        .syncResourceRequirements
+        .destination
 
-    Assertions.assertEquals(originalReqs.getCpuRequest(), destConfigValues.getCpuRequest())
-    Assertions.assertEquals(originalReqs.getCpuLimit(), destConfigValues.getCpuLimit())
-    Assertions.assertEquals(originalReqs.getMemoryRequest(), destConfigValues.getMemoryRequest())
-    Assertions.assertEquals(originalReqs.getMemoryLimit(), destConfigValues.getMemoryLimit())
+    assertEquals(originalReqs.cpuRequest, destConfigValues.cpuRequest)
+    assertEquals(originalReqs.cpuLimit, destConfigValues.cpuLimit)
+    assertEquals(originalReqs.memoryRequest, destConfigValues.memoryRequest)
+    assertEquals(originalReqs.memoryLimit, destConfigValues.memoryLimit)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateResetConnectionJob() {
-    whenever(
-      resourceRequirementsProvider!!.getResourceRequirements(
+    every {
+      resourceRequirementsProvider.getResourceRequirements(
         ResourceRequirementsType.ORCHESTRATOR,
         null,
         DEFAULT_VARIANT,
-      ),
-    ).thenReturn(workerResourceRequirements)
-    whenever(
-      resourceRequirementsProvider!!.getResourceRequirements(
+      )
+    } returns workerResourceRequirements
+    every {
+      resourceRequirementsProvider.getResourceRequirements(
         ResourceRequirementsType.SOURCE,
         null,
         DEFAULT_VARIANT,
-      ),
-    ).thenReturn(sourceResourceRequirements)
-    whenever(
-      resourceRequirementsProvider!!.getResourceRequirements(
+      )
+    } returns sourceResourceRequirements
+    every {
+      resourceRequirementsProvider.getResourceRequirements(
         ResourceRequirementsType.DESTINATION,
         null,
         DEFAULT_VARIANT,
-      ),
-    ).thenReturn(destResourceRequirements)
+      )
+    } returns destResourceRequirements
 
-    val streamsToReset = List.of<StreamDescriptor?>(STREAM1_DESCRIPTOR, STREAM2_DESCRIPTOR)
+    val streamsToReset = listOf(STREAM1_DESCRIPTOR, STREAM2_DESCRIPTOR)
     val expectedCatalog =
       ConfiguredAirbyteCatalog().withStreams(
-        List.of<ConfiguredAirbyteStream>(
+        listOf(
           ConfiguredAirbyteStream(
             createAirbyteStream(STREAM1_NAME, Field.of(FIELD_NAME, JsonSchemaType.STRING)),
             SyncMode.FULL_REFRESH,
@@ -1019,8 +976,8 @@ internal class DefaultJobCreatorTest {
         .withResetSourceConfiguration(ResetSourceConfiguration().withStreamsToReset(streamsToReset))
         .withIsSourceCustomConnector(false)
         .withIsDestinationCustomConnector(false)
-        .withWorkspaceId(DESTINATION_CONNECTION.getWorkspaceId())
-        .withDestinationDefinitionVersionId(DESTINATION_DEFINITION_VERSION.getVersionId())
+        .withWorkspaceId(DESTINATION_CONNECTION.workspaceId)
+        .withDestinationDefinitionVersionId(DESTINATION_DEFINITION_VERSION.versionId)
 
     val jobConfig =
       JobConfig()
@@ -1028,7 +985,7 @@ internal class DefaultJobCreatorTest {
         .withResetConnection(jobResetConnectionConfig)
 
     val expectedScope = STANDARD_SYNC.connectionId.toString()
-    whenever(jobPersistence.enqueueJob(expectedScope, jobConfig, false)).thenReturn(Optional.of(JOB_ID))
+    every { jobPersistence.enqueueJob(expectedScope, jobConfig, false) } returns Optional.of(JOB_ID)
 
     val jobId =
       jobCreator.createResetConnectionJob(
@@ -1044,18 +1001,17 @@ internal class DefaultJobCreatorTest {
         WORKSPACE_ID,
       )
 
-    verify(jobPersistence).enqueueJob(expectedScope, jobConfig, false)
-    Assertions.assertTrue(jobId.isPresent())
-    Assertions.assertEquals(JOB_ID, jobId.get())
+    verify { jobPersistence.enqueueJob(expectedScope, jobConfig, false) }
+    assertTrue(jobId.isPresent)
+    assertEquals(JOB_ID, jobId.get())
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateResetConnectionJobEnsureNoQueuing() {
-    val streamsToReset = List.of<StreamDescriptor?>(STREAM1_DESCRIPTOR, STREAM2_DESCRIPTOR)
+    val streamsToReset = listOf(STREAM1_DESCRIPTOR, STREAM2_DESCRIPTOR)
     val expectedCatalog =
       ConfiguredAirbyteCatalog().withStreams(
-        List.of<ConfiguredAirbyteStream>(
+        listOf(
           ConfiguredAirbyteStream(
             createAirbyteStream(STREAM1_NAME, Field.of(FIELD_NAME, JsonSchemaType.STRING)),
             SyncMode.FULL_REFRESH,
@@ -1089,8 +1045,8 @@ internal class DefaultJobCreatorTest {
         .withResetSourceConfiguration(ResetSourceConfiguration().withStreamsToReset(streamsToReset))
         .withIsSourceCustomConnector(false)
         .withIsDestinationCustomConnector(false)
-        .withWorkspaceId(DESTINATION_CONNECTION.getWorkspaceId())
-        .withDestinationDefinitionVersionId(DESTINATION_DEFINITION_VERSION.getVersionId())
+        .withWorkspaceId(DESTINATION_CONNECTION.workspaceId)
+        .withDestinationDefinitionVersionId(DESTINATION_DEFINITION_VERSION.versionId)
 
     val jobConfig =
       JobConfig()
@@ -1098,7 +1054,8 @@ internal class DefaultJobCreatorTest {
         .withResetConnection(jobResetConnectionConfig)
 
     val expectedScope = STANDARD_SYNC.connectionId.toString()
-    whenever(jobPersistence.enqueueJob(expectedScope, jobConfig, true)).thenReturn(Optional.empty())
+    every { jobPersistence.enqueueJob(expectedScope, any(), true) } returns Optional.empty()
+    every { jobPersistence.enqueueJob(expectedScope, any(), false) } returns Optional.empty()
 
     val jobId =
       jobCreator.createResetConnectionJob(
@@ -1114,8 +1071,8 @@ internal class DefaultJobCreatorTest {
         WORKSPACE_ID,
       )
 
-    verify(jobPersistence).enqueueJob(expectedScope, jobConfig, false)
-    Assertions.assertTrue(jobId.isEmpty())
+    verify { jobPersistence.enqueueJob(expectedScope, jobConfig, false) }
+    assertTrue(jobId.isEmpty)
   }
 
   @Test
@@ -1124,19 +1081,19 @@ internal class DefaultJobCreatorTest {
       StandardSync()
         .withCatalog(
           ConfiguredAirbyteCatalog().withStreams(
-            List.of<ConfiguredAirbyteStream>(
+            listOf(
               ConfiguredAirbyteStream(
-                AirbyteStream("no1", emptyObject(), List.of<SyncMode?>(SyncMode.INCREMENTAL)).withIsResumable(true),
+                AirbyteStream("no1", emptyObject(), listOf(SyncMode.INCREMENTAL)).withIsResumable(true),
                 SyncMode.INCREMENTAL,
                 DestinationSyncMode.APPEND,
               ),
               ConfiguredAirbyteStream(
-                AirbyteStream("no2", emptyObject(), List.of<SyncMode?>(SyncMode.FULL_REFRESH)).withIsResumable(false),
+                AirbyteStream("no2", emptyObject(), listOf(SyncMode.FULL_REFRESH)).withIsResumable(false),
                 SyncMode.FULL_REFRESH,
                 DestinationSyncMode.APPEND,
               ),
               ConfiguredAirbyteStream(
-                AirbyteStream("yes", emptyObject(), List.of<SyncMode?>(SyncMode.FULL_REFRESH)).withIsResumable(true),
+                AirbyteStream("yes", emptyObject(), listOf(SyncMode.FULL_REFRESH)).withIsResumable(true),
                 SyncMode.FULL_REFRESH,
                 DestinationSyncMode.APPEND,
               ),
@@ -1144,19 +1101,19 @@ internal class DefaultJobCreatorTest {
           ),
         )
 
-    var streamDescriptors = jobCreator!!.getResumableFullRefresh(standardSync, true)
-    Assertions.assertEquals(1, streamDescriptors.size)
-    Assertions.assertEquals(
+    var streamDescriptors = jobCreator.getResumableFullRefresh(standardSync, true)
+    assertEquals(1, streamDescriptors.size)
+    assertEquals(
       "yes",
       streamDescriptors
         .stream()
         .findFirst()
         .get()
-        .getName(),
+        .name,
     )
 
-    streamDescriptors = jobCreator!!.getResumableFullRefresh(standardSync, false)
-    Assertions.assertTrue(streamDescriptors.isEmpty())
+    streamDescriptors = jobCreator.getResumableFullRefresh(standardSync, false)
+    assertTrue(streamDescriptors.isEmpty())
   }
 
   companion object {
@@ -1202,12 +1159,11 @@ internal class DefaultJobCreatorTest {
       WEBHOOK_NAME = "test-name"
 
       val implementationJson =
-        jsonNode<ImmutableMap<Any?, Any?>?>(
-          ImmutableMap
-            .builder<Any?, Any?>()
-            .put("apiKey", "123-abc")
-            .put("hostname", "airbyte.io")
-            .build(),
+        jsonNode(
+          mapOf(
+            "apiKey" to "123-abc",
+            "hostname" to "airbyte.io",
+          ),
         )
 
       SOURCE_CONNECTION =
@@ -1250,7 +1206,7 @@ internal class DefaultJobCreatorTest {
           SyncMode.FULL_REFRESH,
           DestinationSyncMode.OVERWRITE,
         )
-      CONFIGURED_AIRBYTE_CATALOG = ConfiguredAirbyteCatalog().withStreams(List.of<ConfiguredAirbyteStream>(stream1, stream2, stream3))
+      CONFIGURED_AIRBYTE_CATALOG = ConfiguredAirbyteCatalog().withStreams(listOf(stream1, stream2, stream3))
 
       STANDARD_SYNC =
         StandardSync()
@@ -1263,7 +1219,7 @@ internal class DefaultJobCreatorTest {
           .withCatalog(CONFIGURED_AIRBYTE_CATALOG)
           .withSourceId(sourceId)
           .withDestinationId(destinationId)
-          .withOperationIds(List.of<UUID?>(operationId))
+          .withOperationIds(listOf(operationId))
 
       STANDARD_SYNC_OPERATION =
         StandardSyncOperation()
@@ -1313,11 +1269,11 @@ internal class DefaultJobCreatorTest {
         .withWorkspaceId(WORKSPACE_ID)
         .withSourceDefinitionVersionId(SOURCE_DEFINITION_VERSION.versionId)
         .withDestinationDefinitionVersionId(DESTINATION_DEFINITION_VERSION.versionId)
-        .withStreamsToRefresh(streamToRefresh as kotlin.collections.List<RefreshStream>)
+        .withStreamsToRefresh(streamToRefresh.toList())
 
     @JvmStatic
-    private fun resourceOverrideMatrix(): Stream<Arguments?> =
-      Stream.of<Arguments?>(
+    private fun resourceOverrideMatrix() =
+      listOf<Arguments?>(
         Arguments.of("0.7", "0.4", "1000Mi", "2000Mi"),
         Arguments.of("0.3", null, "1000Mi", null),
         Arguments.of(null, null, null, null),
@@ -1327,8 +1283,8 @@ internal class DefaultJobCreatorTest {
       )
 
     @JvmStatic
-    private fun weirdnessOverrideMatrix(): Stream<Arguments?> =
-      Stream.of<Arguments?>(
+    private fun weirdnessOverrideMatrix() =
+      listOf<Arguments?>(
         Arguments.of("0.7"),
         Arguments.of("0.5, 1, 1000Mi, 2000Mi"),
         Arguments.of("cat burglar"),

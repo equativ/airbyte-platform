@@ -1,13 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.DestinationDefinitionRead
-import io.airbyte.api.model.generated.SourceDefinitionRead
-import io.airbyte.api.model.generated.WebBackendCheckUpdatesRead
-import io.airbyte.commons.lang.Exceptions
+import io.airbyte.api.server.generated.models.WebBackendCheckUpdatesRead
 import io.airbyte.config.ConnectorRegistryDestinationDefinition
 import io.airbyte.config.ConnectorRegistrySourceDefinition
 import io.airbyte.config.specs.RemoteDefinitionsProvider
@@ -35,9 +32,10 @@ open class WebBackendCheckUpdatesHandler(
     val destinationDiffCount = destinationDiffCount
     val sourceDiffCount = sourceDiffCount
 
-    return WebBackendCheckUpdatesRead()
-      .destinationDefinitions(destinationDiffCount)
-      .sourceDefinitions(sourceDiffCount)
+    return WebBackendCheckUpdatesRead(
+      destinationDefinitions = destinationDiffCount,
+      sourceDefinitions = sourceDiffCount,
+    )
   }
 
   private val destinationDiffCount: Int
@@ -51,15 +49,19 @@ open class WebBackendCheckUpdatesHandler(
             .listDestinationDefinitions()
             .destinationDefinitions
             .stream()
-            .map { def: DestinationDefinitionRead -> java.util.Map.entry(def.destinationDefinitionId, def.dockerImageTag) }
+            .map { def -> java.util.Map.entry(def.destinationDefinitionId, def.dockerImageTag) }
             .toList()
       } catch (e: IOException) {
-        log.error("Failed to get current list of standard destination definitions", e)
+        log.error(e) { "Failed to get current list of standard destination definitions" }
         return NO_CHANGES_FOUND
       }
 
       val latestDestinationDefinitions =
-        Exceptions.swallowWithDefault({ remoteDefinitionsProvider.getDestinationDefinitions() }, emptyList())
+        try {
+          remoteDefinitionsProvider.getDestinationDefinitions()
+        } catch (e: Exception) {
+          emptyList()
+        }
       newActorDefToDockerImageTag =
         latestDestinationDefinitions
           .stream()
@@ -84,15 +86,19 @@ open class WebBackendCheckUpdatesHandler(
             .listSourceDefinitions()
             .sourceDefinitions
             .stream()
-            .map { def: SourceDefinitionRead -> java.util.Map.entry(def.sourceDefinitionId, def.dockerImageTag) }
+            .map { def -> java.util.Map.entry(def.sourceDefinitionId, def.dockerImageTag) }
             .toList()
       } catch (e: IOException) {
-        log.error("Failed to get current list of standard source definitions", e)
+        log.error(e) { "Failed to get current list of standard source definitions" }
         return NO_CHANGES_FOUND
       }
 
       val latestSourceDefinitions =
-        Exceptions.swallowWithDefault({ remoteDefinitionsProvider.getSourceDefinitions() }, emptyList())
+        try {
+          remoteDefinitionsProvider.getSourceDefinitions()
+        } catch (e: Exception) {
+          emptyList()
+        }
       newActorDefToDockerImageTag =
         latestSourceDefinitions
           .stream()

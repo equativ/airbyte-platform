@@ -1,31 +1,31 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { FormProvider, useForm, useFormState } from "react-hook-form";
+import { FormProvider, Resolver, useForm, useFormState } from "react-hook-form";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { z } from "zod";
 
-import { FormConnectionFormValues } from "components/connection/ConnectionForm/formConfig";
-import { BASIC_FREQUENCY_DEFAULT_VALUE } from "components/connection/ConnectionForm/ScheduleFormField/useBasicFrequencyDropdownData";
-import { CreateConnectionFlowLayout } from "components/connection/CreateConnectionFlowLayout";
-import { SimplifiedConnectionsSettingsCard } from "components/connection/CreateConnectionForm/SimplifiedConnectionCreation/SimplifiedConnectionSettingsCard";
-import { FormDevTools } from "components/forms/FormDevTools";
 import { Box } from "components/ui/Box";
 import { Button } from "components/ui/Button";
+import { FormDevTools } from "components/ui/forms/FormDevTools";
 import { Link } from "components/ui/Link";
 import { Text } from "components/ui/Text";
 
+import { FormConnectionFormValues } from "area/connection/components/ConnectionForm/formConfig";
+import { BASIC_FREQUENCY_DEFAULT_VALUE } from "area/connection/components/ConnectionForm/ScheduleFormField/useBasicFrequencyDropdownData";
+import { CreateConnectionFlowLayout } from "area/connection/components/CreateConnectionFlowLayout";
+import { ConnectionsSettingsCard } from "area/connection/components/CreateConnectionForm/ConnectionCreation/ConnectionSettingsCard";
+import {
+  ConnectionFormServiceProvider,
+  useConnectionFormService,
+} from "area/connection/utils/ConnectionForm/ConnectionFormService";
 import { useGetDestinationFromSearchParams, useGetSourceFromSearchParams } from "area/connector/utils";
 import { createSyncCatalogFromFormValues } from "area/dataActivation/utils/createSyncCatalogFromFormValues";
 import { useCurrentWorkspaceLink } from "area/workspace/utils";
 import { CreateConnectionProps, useCreateConnection, useDiscoverDestination, useDiscoverSchemaQuery } from "core/api";
 import { ConnectionScheduleType } from "core/api/types/AirbyteClient";
+import { useNotificationService } from "core/services/Notification";
 import { FormModeProvider } from "core/services/ui/FormModeContext";
 import { trackError } from "core/utils/datadog";
-import {
-  ConnectionFormServiceProvider,
-  useConnectionFormService,
-} from "hooks/services/ConnectionForm/ConnectionFormService";
-import { useNotificationService } from "hooks/services/Notification";
 import { ConnectionRoutePaths, RoutePaths } from "pages/routePaths";
 
 import styles from "./ConfigureConnectionRoute.module.scss";
@@ -39,7 +39,7 @@ export const ConfigureDataActivationConnectionPage: React.FC = () => {
   const { mutateAsync: webBackendCreateConnection, isLoading } = useCreateConnection();
   const { registerNotification } = useNotificationService();
   const source = useGetSourceFromSearchParams();
-  const { data: sourceSchema } = useDiscoverSchemaQuery(source.sourceId);
+  const { data: sourceSchema } = useDiscoverSchemaQuery(source);
   const destination = useGetDestinationFromSearchParams();
   const { data: discoveredDestination } = useDiscoverDestination(destination.destinationId);
 
@@ -70,6 +70,7 @@ export const ConfigureDataActivationConnectionPage: React.FC = () => {
       },
       sourceCatalogId: sourceSchema.catalogId,
       destinationCatalogId: discoveredDestination?.catalogId,
+      isDataActivationConnection: true,
     };
 
     try {
@@ -98,7 +99,8 @@ export const ConfigureDataActivationConnectionPage: React.FC = () => {
         basicSchedule: BASIC_FREQUENCY_DEFAULT_VALUE,
       },
     },
-    resolver: zodResolver(zodSchema),
+    // zodSchema checks only `name`, so a successful submit receives `{ name }` and none of the other form values.
+    resolver: zodResolver(zodSchema) as unknown as Resolver<FormConnectionFormValues>,
     mode: "onChange",
   });
 
@@ -117,7 +119,7 @@ export const ConfigureDataActivationConnectionPage: React.FC = () => {
           <form onSubmit={methods.handleSubmit(createConnection)} className={styles.form}>
             <CreateConnectionFlowLayout.Main>
               <Box p="xl">
-                <SimplifiedConnectionsSettingsCard
+                <ConnectionsSettingsCard
                   title={formatMessage({ id: "connectionForm.configureConnection" })}
                   source={source}
                   destination={destination}

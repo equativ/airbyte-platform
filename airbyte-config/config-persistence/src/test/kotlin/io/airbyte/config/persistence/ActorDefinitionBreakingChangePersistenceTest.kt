@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -28,13 +28,11 @@ import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.test.utils.BaseConfigDatabaseTest
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.mockk
+import io.mockk.spyk
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import java.io.IOException
-import java.sql.SQLException
 import java.util.UUID
 
 internal class ActorDefinitionBreakingChangePersistenceTest : BaseConfigDatabaseTest() {
@@ -64,29 +62,27 @@ internal class ActorDefinitionBreakingChangePersistenceTest : BaseConfigDatabase
   private lateinit var destinationService: DestinationService
 
   @BeforeEach
-  @Throws(SQLException::class, JsonValidationException::class, IOException::class)
   fun setup() {
     truncateAllTables()
 
-    val featureFlagClient: FeatureFlagClient = Mockito.mock(TestClient::class.java)
-    val secretPersistenceConfigService = Mockito.mock(SecretPersistenceConfigService::class.java)
+    val featureFlagClient: FeatureFlagClient = mockk<TestClient>(relaxed = true)
+    val secretPersistenceConfigService = mockk<SecretPersistenceConfigService>(relaxed = true)
 
-    val connectionService = Mockito.mock(ConnectionService::class.java)
-    val scopedConfigurationService = Mockito.mock(ScopedConfigurationService::class.java)
-    val connectionTimelineEventService = Mockito.mock(ConnectionTimelineEventService::class.java)
-    val metricClient = Mockito.mock(MetricClient::class.java)
-    val actorPaginationServiceHelper = Mockito.mock(ActorServicePaginationHelper::class.java)
-    actorDefinitionService = Mockito.spy(ActorDefinitionServiceJooqImpl(database!!))
+    val connectionService = mockk<ConnectionService>(relaxed = true)
+    val scopedConfigurationService = mockk<ScopedConfigurationService>(relaxed = true)
+    val connectionTimelineEventService = mockk<ConnectionTimelineEventService>(relaxed = true)
+    val metricClient = mockk<MetricClient>(relaxed = true)
+    val actorPaginationServiceHelper = mockk<ActorServicePaginationHelper>(relaxed = true)
+    actorDefinitionService = spyk(ActorDefinitionServiceJooqImpl(database!!))
 
     sourceService =
-      Mockito.spy(
+      spyk(
         SourceServiceJooqImpl(
           database!!,
           featureFlagClient,
           secretPersistenceConfigService,
           connectionService,
           ActorDefinitionVersionUpdater(
-            featureFlagClient,
             connectionService,
             actorDefinitionService,
             scopedConfigurationService,
@@ -97,13 +93,12 @@ internal class ActorDefinitionBreakingChangePersistenceTest : BaseConfigDatabase
         ),
       )
     destinationService =
-      Mockito.spy(
+      spyk(
         DestinationServiceJooqImpl(
           database!!,
           featureFlagClient,
           connectionService,
           ActorDefinitionVersionUpdater(
-            featureFlagClient,
             connectionService,
             actorDefinitionService,
             scopedConfigurationService,
@@ -129,7 +124,6 @@ internal class ActorDefinitionBreakingChangePersistenceTest : BaseConfigDatabase
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetBreakingChanges() {
     val breakingChangesForDef1: List<ActorDefinitionBreakingChange> =
       actorDefinitionService.listBreakingChangesForActorDefinition(ACTOR_DEFINITION_ID_1)
@@ -143,7 +137,6 @@ internal class ActorDefinitionBreakingChangePersistenceTest : BaseConfigDatabase
   }
 
   @Test
-  @Throws(IOException::class)
   fun testUpdateActorDefinitionBreakingChange() {
     // Update breaking change
     val updatedBreakingChange =
@@ -176,7 +169,6 @@ internal class ActorDefinitionBreakingChangePersistenceTest : BaseConfigDatabase
   }
 
   @Test
-  @Throws(IOException::class)
   fun testListBreakingChanges() {
     val expectedAllBreakingChanges =
       listOf(
@@ -192,7 +184,6 @@ internal class ActorDefinitionBreakingChangePersistenceTest : BaseConfigDatabase
   }
 
   @Test
-  @Throws(IOException::class)
   fun testListBreakingChangesForVersion() {
     val adv400 = createActorDefVersion(ACTOR_DEFINITION_ID_1, "4.0.0")
     sourceService.writeConnectorMetadata(SOURCE_DEFINITION, adv400, emptyList())

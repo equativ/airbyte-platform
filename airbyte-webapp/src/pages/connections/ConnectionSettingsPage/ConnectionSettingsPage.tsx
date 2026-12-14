@@ -4,31 +4,28 @@ import React, { useCallback } from "react";
 import { UseFormReturn } from "react-hook-form";
 import { FormattedMessage, useIntl } from "react-intl";
 
-import { FormConnectionFormValues, useInitialFormValues } from "components/connection/ConnectionForm/formConfig";
-import { useConnectionValidationZodSchema } from "components/connection/ConnectionForm/schemas/connectionSchema";
-import { ConnectionSyncContextProvider } from "components/connection/ConnectionSync/ConnectionSyncContext";
-import { I18N_KEY_UNDER_ONE_HOUR_NOT_ALLOWED } from "components/connection/CreateConnectionForm/SimplifiedConnectionCreation/SimplifiedConnectionScheduleFormField";
-import { SimplifiedConnectionsSettingsCard } from "components/connection/CreateConnectionForm/SimplifiedConnectionCreation/SimplifiedConnectionSettingsCard";
-import { Form } from "components/forms";
-import { TeamsFeaturesWarnModal } from "components/TeamsFeaturesWarnModal";
 import { Button } from "components/ui/Button";
 import { FlexContainer } from "components/ui/Flex";
+import { Form } from "components/ui/forms";
 import { ExternalLink } from "components/ui/Link";
 import { ScrollParent } from "components/ui/ScrollParent";
 import { Spinner } from "components/ui/Spinner";
 
 import { ConnectionActionsBlock } from "area/connection/components/ConnectionActionsBlock";
-import { HttpError, HttpProblem, useDescribeCronExpressionFetchQuery } from "core/api";
-import { ConnectionScheduleType, WebBackendConnectionUpdate } from "core/api/types/AirbyteClient";
+import { FormConnectionFormValues, useInitialFormValues } from "area/connection/components/ConnectionForm/formConfig";
+import { useConnectionValidationZodSchema } from "area/connection/components/ConnectionForm/schemas/connectionSchema";
+import { ConnectionSyncContextProvider } from "area/connection/components/ConnectionSync/ConnectionSyncContext";
+import { I18N_KEY_UNDER_ONE_HOUR_NOT_ALLOWED } from "area/connection/components/CreateConnectionForm/ConnectionCreation/ConnectionScheduleFormField";
+import { ConnectionsSettingsCard } from "area/connection/components/CreateConnectionForm/ConnectionCreation/ConnectionSettingsCard";
+import { useConnectionEditService } from "area/connection/utils/ConnectionEdit/ConnectionEditService";
+import { HttpError, HttpProblem } from "core/api";
+import { WebBackendConnectionUpdate } from "core/api/types/AirbyteClient";
 import { PageTrackingCodes, useTrackPage } from "core/services/analytics";
+import { useNotificationService } from "core/services/Notification";
 import { useFormMode } from "core/services/ui/FormModeContext";
-import { isMoreFrequentThanHourlyFromExecutions } from "core/utils/cron/cronFrequency";
+import { useCheckSubHourlySchedule } from "core/utils/checkSubHourlySchedule";
 import { trackError } from "core/utils/datadog";
-import { useOrganizationSubscriptionStatus } from "core/utils/useOrganizationSubscriptionStatus";
-import { useConnectionEditService } from "hooks/services/ConnectionEdit/ConnectionEditService";
-import { useExperiment } from "hooks/services/Experiment";
-import { useModalService } from "hooks/services/Modal";
-import { useNotificationService } from "hooks/services/Notification";
+import { useProFeaturesModal } from "core/utils/useProFeaturesModal";
 
 import styles from "./ConnectionSettingsPage.module.scss";
 import { StateBlock } from "./StateBlock";
@@ -47,10 +44,8 @@ export const ConnectionSettingsPage: React.FC = () => {
   const { registerNotification, unregisterNotificationById } = useNotificationService();
   const { mode } = useFormMode();
   const simplifiedInitialValues = useInitialFormValues(connection, mode);
-  const { isInTrial } = useOrganizationSubscriptionStatus();
-  const showTeamsFeaturesWarnModal = useExperiment("entitlements.showTeamsFeaturesWarnModal");
-  const { openModal } = useModalService();
-  const fetchCronDescription = useDescribeCronExpressionFetchQuery();
+  const checkSubHourlySchedule = useCheckSubHourlySchedule();
+  const { showProFeatureModalIfNeeded } = useProFeaturesModal("sub-hourly-sync");
 
   const zodValidationSchema = useConnectionValidationZodSchema();
 
@@ -62,30 +57,19 @@ export const ConnectionSettingsPage: React.FC = () => {
         ...values,
       };
 
-      // Check if we need to show Teams features warning modal for sub-hourly cron
-      const isCronSchedule = values.scheduleType === ConnectionScheduleType.cron;
-      const cronExpression = values.scheduleData?.cron?.cronExpression;
+      // Check for sub-hourly schedule and show modal if needed
+      const isSubHourly = await checkSubHourlySchedule({
+        scheduleType: values.scheduleType,
+        scheduleData: values.scheduleData,
+      });
 
-      if (isCronSchedule && cronExpression && isInTrial && showTeamsFeaturesWarnModal) {
-        const cronValidationResult = await fetchCronDescription(cronExpression);
-
-        if (
-          cronValidationResult.isValid &&
-          isMoreFrequentThanHourlyFromExecutions(cronValidationResult.nextExecutions)
-        ) {
-          await openModal({
-            title: null,
-            content: ({ onComplete }) => <TeamsFeaturesWarnModal onContinue={() => onComplete("success")} />,
-            preventCancel: true,
-            size: "xl",
-          });
-          return updateConnection(connectionUpdates);
-        }
+      if (isSubHourly) {
+        await showProFeatureModalIfNeeded();
       }
 
       return updateConnection(connectionUpdates);
     },
-    [connection.connectionId, isInTrial, showTeamsFeaturesWarnModal, updateConnection, fetchCronDescription, openModal]
+    [connection.connectionId, updateConnection, checkSubHourlySchedule, showProFeatureModalIfNeeded]
   );
 
   const onSuccess = useCallback(() => {
@@ -160,7 +144,7 @@ export const ConnectionSettingsPage: React.FC = () => {
           defaultValues={simplifiedInitialValues}
           reinitializeDefaultValues
         >
-          <SimplifiedConnectionsSettingsCard
+          <ConnectionsSettingsCard
             title={formatMessage({ id: "sources.settings" })}
             source={connection.source}
             destination={connection.destination}

@@ -1,8 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
+
+import java.math.BigDecimal
 
 interface StreamStats {
   val bytesCommitted: Long
@@ -14,6 +16,7 @@ interface StreamStats {
   val recordsEstimated: Long?
   val recordsFilteredOut: Long
   val recordsRejected: Long
+  val additionalStats: Map<String, BigDecimal>
 }
 
 class StreamStatsView(
@@ -52,4 +55,7 @@ class StreamStatsView(
 
   override val recordsFilteredOut: Long
     get() = streamStatsTracker.streamStats.filteredOutRecords.get()
+
+  override val additionalStats: Map<String, BigDecimal>
+    get() = streamStatsTracker.streamStats.additionalStats
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.envvar
@@ -14,7 +14,6 @@ package io.airbyte.commons.envvar
 enum class EnvVar {
   AIRBYTE_EDITION,
   AIRBYTE_ENABLE_UNSAFE_CODE,
-  AIRBYTE_ROLE,
   AIRBYTE_URL,
   AIRBYTE_VERSION,
   ATTEMPT_ID,
@@ -38,6 +37,7 @@ enum class EnvVar {
   DD_AGENT_HOST,
   DD_CONSTANT_TAGS,
   DD_DOGSTATSD_PORT,
+  DD_REMOTE_CONFIGURATION_ENABLED,
   DD_SERVICE,
   DD_VERSION,
   DEPLOYMENT_ENV,
@@ -98,7 +98,7 @@ enum class EnvVar {
 
   /**
    * STORAGE_BUCKET_AUDIT_LOGGING is separate from other log storage buckets.
-   * It is by default unset unless the SME customer enables the audit-logging feature via `values.yaml`.
+   * It is by default unset unless the audit-logging feature is enabled via `values.yaml`.
    */
   STORAGE_BUCKET_AUDIT_LOGGING,
   STORAGE_BUCKET_LOG,
@@ -115,6 +115,7 @@ enum class EnvVar {
   WORKER_ENVIRONMENT,
   WORKLOAD_ID,
   WORKSPACE_DOCKER_MOUNT,
+  WORKSPACE_ID,
   WORKSPACE_ROOT,
 
   /** These exist testing purposes only! DO NOT USE in non-test code! */

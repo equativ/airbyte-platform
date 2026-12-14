@@ -1,10 +1,9 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job
 
-import com.google.common.collect.ImmutableMap
 import io.airbyte.analytics.TrackingClient
 import io.airbyte.api.client.WebUrlHelper
 import io.airbyte.config.Attempt
@@ -22,6 +21,7 @@ import io.airbyte.config.StandardSync
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.SyncStats
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.SourceService
@@ -29,8 +29,11 @@ import io.airbyte.data.services.WorkspaceService
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
+import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.metrics.lib.MetricTags.NOTIFICATION_CLIENT
 import io.airbyte.metrics.lib.MetricTags.NOTIFICATION_TRIGGER
+import io.airbyte.metrics.lib.MetricTags.STATUS
+import io.airbyte.metrics.lib.MetricTags.WEBHOOK_DOMAIN
 import io.airbyte.notification.CustomerioNotificationClient
 import io.airbyte.notification.NotificationClient
 import io.airbyte.notification.SlackNotificationClient
@@ -43,6 +46,7 @@ import io.airbyte.persistence.job.tracker.TrackingMetadata
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.core.util.functional.ThrowingFunction
 import java.time.Instant
+import java.util.Optional
 import java.util.UUID
 import java.util.stream.Collectors
 
@@ -148,6 +152,7 @@ class JobNotifier(
     }
   }
 
+  // NOTE: NotificationType.SLACK is a legacy name -- it covers ALL webhooks, not just Slack.
   fun getNotificationClientsFromNotificationItem(item: NotificationItem): List<NotificationClient> {
     return item.notificationType
       .stream()
@@ -166,8 +171,8 @@ class JobNotifier(
     connectionId: UUID,
     notificationItem: NotificationItem,
   ): Map<String, Any?> {
-    val notificationMetadata = ImmutableMap.builder<String, Any?>()
-    notificationMetadata.put("connection_id", connectionId)
+    val notificationMetadata = mutableMapOf<String, Any?>()
+    notificationMetadata["connection_id"] = connectionId
     val notificationTypes: MutableList<String> = ArrayList()
     for (notificationType in notificationItem.notificationType) {
       // NOTE: NotificationType.SLACK is used for both slack and traditional webhook notifications.
@@ -184,23 +189,29 @@ class JobNotifier(
       }
     }
     if (!notificationTypes.isEmpty()) {
-      notificationMetadata.put("notification_type", notificationTypes)
+      notificationMetadata["notification_type"] = notificationTypes
     }
-    return notificationMetadata.build()
+    return notificationMetadata.toMap()
   }
 
   private fun submitToMetricClient(
     action: String,
     notificationClient: String,
+    status: String,
+    webhookDomain: String,
   ) {
     val metricTriggerAttribute = MetricAttribute(NOTIFICATION_TRIGGER, action)
     val metricClientAttribute = MetricAttribute(NOTIFICATION_CLIENT, notificationClient)
+    val metricStatusAttribute = MetricAttribute(STATUS, status)
+    val metricWebhookDomainAttribute = MetricAttribute(WEBHOOK_DOMAIN, webhookDomain)
 
     metricClient.count(
       OssMetricsRegistry.NOTIFICATIONS_SENT,
       1L,
       metricClientAttribute,
       metricTriggerAttribute,
+      metricStatusAttribute,
+      metricWebhookDomainAttribute,
     )
   }
 
@@ -216,6 +227,10 @@ class JobNotifier(
     attemptStats: List<JobPersistence.AttemptStats>,
   ) {
     notifyJob(SUCCESS_NOTIFICATION, job, attemptStats)
+  }
+
+  fun queuedJob(job: Job) {
+    notifyJob(QUEUED_NOTIFICATION, job, emptyList())
   }
 
   fun autoDisableConnection(
@@ -243,16 +258,27 @@ class JobNotifier(
       log.info { "No notification item found for the desired notification event found. Skipping notification for workspaceId $workspaceId." }
       return
     }
+    val webhookDomain =
+      try {
+        val host = java.net.URI(notificationItem.slackConfiguration?.webhook ?: "").host ?: ""
+        if (host in KNOWN_WEBHOOK_DOMAINS) host else MetricTags.UNKNOWN
+      } catch (_: Exception) {
+        MetricTags.UNKNOWN
+      }
     val notificationClients = getNotificationClientsFromNotificationItem(notificationItem)
     for (notificationClient in notificationClients) {
+      var status = MetricTags.FAILURE
       try {
-        if (!executeNotification.apply(notificationClient)) {
+        if (executeNotification.apply(notificationClient)) {
+          status = MetricTags.SUCCESS
+        } else {
           log.warn { "Failed to successfully notify workspaceId {}: $workspaceId, notificationItem" }
         }
-        submitToMetricClient(notificationTrigger, notificationClient.getNotificationClientType())
       } catch (ex: Exception) {
         log.error(ex) { "Failed to notify workspaceId $workspaceId due to an exception. Not blocking." }
         // Do not block.
+      } finally {
+        submitToMetricClient(notificationTrigger, notificationClient.getNotificationClientType(), status, webhookDomain)
       }
     }
   }
@@ -273,7 +299,7 @@ class JobNotifier(
     val firstFailure =
       job
         .getLastAttempt()
-        .flatMap { obj: Attempt -> obj.getFailureSummary() }
+        .flatMap { obj: Attempt -> Optional.ofNullable(obj.failureSummary) }
         .flatMap { s: AttemptFailureSummary -> s.failures.stream().findFirst() }
 
     val failureMessage =
@@ -353,6 +379,14 @@ class JobNotifier(
           { notificationClient: NotificationClient -> notificationClient.notifyJobSuccess(summary, workspace.email) },
           workspace.workspaceId,
         )
+      } else if (QUEUED_NOTIFICATION.equals(action, ignoreCase = true)) {
+        notificationItem = notificationSettings.sendOnConnectionSyncQueued
+        sendNotification(
+          notificationItem,
+          QUEUED_NOTIFICATION,
+          { notificationClient: NotificationClient -> notificationClient.notifyJobQueued(summary, workspace.email) },
+          workspace.workspaceId,
+        )
       } else if (CONNECTION_DISABLED_NOTIFICATION.equals(action, ignoreCase = true)) {
         notificationItem = notificationSettings.sendOnSyncDisabled
         sendNotification(
@@ -382,7 +416,16 @@ class JobNotifier(
 
     const val FAILURE_NOTIFICATION: String = "Failure Notification"
     const val SUCCESS_NOTIFICATION: String = "Success Notification"
+    const val QUEUED_NOTIFICATION: String = "Queued Notification"
     const val CONNECTION_DISABLED_WARNING_NOTIFICATION: String = "Connection Disabled Warning Notification"
     const val CONNECTION_DISABLED_NOTIFICATION: String = "Connection Disabled Notification"
+
+    // Allow-listed to prevent metric tag cardinality explosion. Other or unparsable domains emit "unknown".
+    private val KNOWN_WEBHOOK_DOMAINS =
+      setOf(
+        "hooks.slack.com",
+        "chat.googleapis.com",
+        "api.airbyte.ai", // Airbyte Embedded (Sonar)
+      )
   }
 }

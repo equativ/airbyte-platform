@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services
 
-import io.airbyte.config.Configs.AirbyteEdition
+import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
 import io.airbyte.config.DataplaneGroup
 import java.util.UUID
 
@@ -13,6 +13,14 @@ interface DataplaneGroupService {
    * Get a dataplane group by its id.
    */
   fun getDataplaneGroup(id: UUID): DataplaneGroup
+
+  /**
+   * Get a dataplane group by its id, scoped to an organization.
+   */
+  fun getDataplaneGroup(
+    id: UUID,
+    organizationId: UUID,
+  ): DataplaneGroup
 
   /**
    * Get the dataplane group by organization ID and name.
@@ -38,7 +46,12 @@ interface DataplaneGroupService {
   /**
    * Get the default dataplane group
    */
-  fun getDefaultDataplaneGroupForAirbyteEdition(airbyteEdition: AirbyteEdition): DataplaneGroup
+  fun getDefaultDataplaneGroup(): DataplaneGroup
 
   fun getOrganizationIdFromDataplaneGroup(dataplaneGroupId: UUID): UUID
+
+  /**
+   * List all default dataplane groups that are available for general use.
+   */
+  fun listDefaultDataplaneGroups(): List<DataplaneGroup> = listDataplaneGroups(listOf(DEFAULT_ORGANIZATION_ID), false)
 }

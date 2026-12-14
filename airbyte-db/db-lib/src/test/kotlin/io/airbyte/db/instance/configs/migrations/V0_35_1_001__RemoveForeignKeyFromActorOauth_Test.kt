@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -13,13 +13,10 @@ import org.jooq.impl.DSL
 import org.jooq.impl.SQLDataType
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
-import java.io.IOException
-import java.sql.SQLException
 
 @Suppress("ktlint:standard:class-naming")
 internal class V0_35_1_001__RemoveForeignKeyFromActorOauth_Test : AbstractConfigsDatabaseTest() {
   @Test
-  @Throws(IOException::class, SQLException::class)
   fun testCompleteMigration() {
     val context = dslContext!!
     SetupForNormalizedTablesTest.setup(context)

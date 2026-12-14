@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.micronaut
@@ -29,13 +29,14 @@ class WebappFilterTest {
   fun `pathPrefixes are unchanged`() {
     // Given the importance of these prefixes, this silly looking test is here to double-check that any changes to the pathPrefixes was made
     // intentionally.
-    assertEquals(4, pathPrefixes.size)
+    assertEquals(5, pathPrefixes.size)
     assertTrue(pathPrefixes.all { it.startsWith("/") }, "path prefixes must start with a /s")
 
     assertTrue(pathPrefixes.contains("/api"), "api path prefix missing")
     assertTrue(pathPrefixes.contains("/assets"), "assets path prefix missing")
     assertTrue(pathPrefixes.contains("/fonts"), "fonts path prefix missing")
     assertTrue(pathPrefixes.contains("/routes"), "routes path prefix missing")
+    assertTrue(pathPrefixes.contains("/scim"), "scim path prefix missing")
   }
 
   @Test
@@ -76,6 +77,8 @@ class WebappFilterTest {
       assertEquals(headers.get("dummy-header"), requestSlot.captured.headers.get("dummy-header"), prefix)
       // no CSP header was added
       assertNull(requestSlot.captured.headers.get(CSP_HEADER), prefix)
+      // no cache-control header was added
+      assertNull(requestSlot.captured.headers.get("Cache-Control"), prefix)
       assertEquals(request.body.get(), requestSlot.captured.body.get(), prefix)
     }
   }
@@ -103,6 +106,7 @@ class WebappFilterTest {
     assertEquals(PATH_INDEX, requestSlot.captured.path)
     verify { response.header(CSP_HEADER, CSP_VALUE) }
     verify { response.header("Last-Modified", "Thu, 01 Jan 1970 00:00:10 GMT") }
+    verify { response.header("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0") }
   }
 
   @Test
@@ -126,6 +130,7 @@ class WebappFilterTest {
 
     assertEquals(existingFile, requestSlot.captured.path)
     verify { response.header(CSP_HEADER, CSP_VALUE) }
+    verify(exactly = 0) { response.header("Cache-Control", any()) }
   }
 
   @Test
@@ -148,6 +153,7 @@ class WebappFilterTest {
 
     assertEquals(PATH_AUTH_FLOW_REDIRECT, requestSlot.captured.path)
     verify { response.header(CSP_HEADER, CSP_VALUE) }
+    verify(exactly = 0) { response.header("Cache-Control", any()) }
   }
 
   @Test
@@ -172,6 +178,7 @@ class WebappFilterTest {
 
     verify { response.header(CSP_HEADER, CSP_VALUE) }
     verify { response.header("Last-Modified", "Thu, 01 Jan 1970 00:00:10 GMT") }
+    verify { response.header("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0") }
   }
 
   @Test

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.repositories
@@ -13,10 +13,14 @@ import io.micronaut.data.jdbc.annotation.JdbcRepository
 import io.micronaut.data.model.query.builder.sql.Dialect
 import io.micronaut.data.repository.PageableRepository
 import java.time.OffsetDateTime
+import java.util.Optional
 import java.util.UUID
 
 @JdbcRepository(dialect = Dialect.POSTGRES, dataSource = "config")
 interface ConnectionTimelineEventRepository : PageableRepository<ConnectionTimelineEvent, UUID> {
+  @Query("SELECT connection_id FROM connection_timeline_event WHERE id = :eventId")
+  fun findConnectionIdByEventId(eventId: UUID): Optional<UUID>
+
   @Query(
     """
         SELECT * FROM connection_timeline_event
@@ -72,4 +76,6 @@ interface ConnectionTimelineEventRepository : PageableRepository<ConnectionTimel
     eventType: ConnectionEvent.Type?,
     createdAtStart: OffsetDateTime?,
   ): List<UUID?>
+
+  fun findByJobId(jobId: Long): List<ConnectionTimelineEvent>
 }

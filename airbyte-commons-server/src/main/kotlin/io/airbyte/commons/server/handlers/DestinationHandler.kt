@@ -1,35 +1,36 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.collect.Lists
-import io.airbyte.api.model.generated.ActorDefinitionVersionBreakingChanges
-import io.airbyte.api.model.generated.ActorListCursorPaginatedRequestBody
-import io.airbyte.api.model.generated.ActorStatus
-import io.airbyte.api.model.generated.ActorType
-import io.airbyte.api.model.generated.DestinationCreate
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.DestinationRead
-import io.airbyte.api.model.generated.DestinationReadList
-import io.airbyte.api.model.generated.DestinationSearch
-import io.airbyte.api.model.generated.DestinationSnippetRead
-import io.airbyte.api.model.generated.DestinationUpdate
-import io.airbyte.api.model.generated.ListResourcesForWorkspacesRequestBody
-import io.airbyte.api.model.generated.PartialDestinationUpdate
-import io.airbyte.api.model.generated.ScopedResourceRequirements
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
+import io.airbyte.api.server.generated.models.ActorListCursorPaginatedRequestBody
+import io.airbyte.api.server.generated.models.ActorStatus
+import io.airbyte.api.server.generated.models.ActorType
+import io.airbyte.api.server.generated.models.DestinationCreate
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.DestinationRead
+import io.airbyte.api.server.generated.models.DestinationReadList
+import io.airbyte.api.server.generated.models.DestinationSearch
+import io.airbyte.api.server.generated.models.DestinationSnippetRead
+import io.airbyte.api.server.generated.models.DestinationUpdate
+import io.airbyte.api.server.generated.models.ListResourcesForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.PartialDestinationUpdate
+import io.airbyte.api.server.generated.models.ScopedResourceRequirements
+import io.airbyte.api.server.generated.models.SupportState
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.entitlements.Entitlement
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
+import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.converters.ConfigurationUpdate
 import io.airbyte.commons.server.errors.BadRequestException
 import io.airbyte.commons.server.handlers.helpers.ActorDefinitionHandlerHelper
 import io.airbyte.commons.server.handlers.helpers.OAuthSecretHelper.validateNoSecretsInConfiguration
+import io.airbyte.commons.server.handlers.helpers.SecretCoordinateInputValidator.validateSecretCoordinateInput
 import io.airbyte.commons.server.support.CurrentUserService
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.Configs.AirbyteEdition
@@ -37,6 +38,8 @@ import io.airbyte.config.DestinationConnection
 import io.airbyte.config.JobStatus
 import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
+import io.airbyte.config.secrets.ConfigWithProcessedSecrets
+import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.JsonSecretsProcessor
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.processConfigSecrets
@@ -44,6 +47,7 @@ import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.config.secrets.toInlined
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.shared.DEFAULT_PAGE_SIZE
 import io.airbyte.data.services.shared.ResourcesQueryPaginated
@@ -51,6 +55,7 @@ import io.airbyte.data.services.shared.buildFilters
 import io.airbyte.data.services.shared.parseSortKey
 import io.airbyte.domain.models.ActorId
 import io.airbyte.domain.models.OrganizationId
+import io.airbyte.domain.models.SecretReferenceScopeType
 import io.airbyte.domain.models.SecretStorageId
 import io.airbyte.domain.models.UserId
 import io.airbyte.domain.models.WorkspaceId
@@ -58,15 +63,12 @@ import io.airbyte.domain.services.entitlements.ConnectorConfigEntitlementService
 import io.airbyte.domain.services.secrets.SecretPersistenceService
 import io.airbyte.domain.services.secrets.SecretReferenceService
 import io.airbyte.domain.services.secrets.SecretStorageService
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.persistence.job.factory.OAuthConfigSupplier
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Named
 import jakarta.inject.Singleton
-import java.io.IOException
 import java.util.Optional
 import java.util.UUID
 import java.util.function.Supplier
@@ -76,7 +78,7 @@ import java.util.function.Supplier
  */
 @Singleton
 class DestinationHandler
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     private val validator: JsonSchemaValidator,
     private val connectionsHandler: ConnectionsHandler,
@@ -99,7 +101,6 @@ class DestinationHandler
     private val currentUserService: CurrentUserService,
     private val connectorConfigEntitlementService: ConnectorConfigEntitlementService,
   ) {
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun createDestination(destinationCreate: DestinationCreate): DestinationRead {
       if (destinationCreate.resourceAllocation != null && airbyteEdition == AirbyteEdition.CLOUD) {
         throw BadRequestException(String.format("Setting resource allocation is not permitted on %s", airbyteEdition))
@@ -109,17 +110,23 @@ class DestinationHandler
       val destinationVersion =
         getDestinationVersionForWorkspaceId(destinationCreate.destinationDefinitionId, destinationCreate.workspaceId)
       val spec = destinationVersion.spec
-      validateDestination(spec, destinationCreate.connectionConfiguration)
+      val createAsDraft = destinationCreate.createAsDraft == true
+      if (createAsDraft) {
+        validator.ensurePartial(spec.connectionSpecification, destinationCreate.connectionConfiguration)
+      } else {
+        validateDestination(spec, destinationCreate.connectionConfiguration)
+      }
 
       // persist
       val destinationId = uuidGenerator.get()
       persistDestinationConnection(
-        if (destinationCreate.name != null) destinationCreate.name else "default",
+        destinationCreate.name,
         destinationCreate.destinationDefinitionId,
         destinationCreate.workspaceId,
         destinationId,
         destinationCreate.connectionConfiguration,
         false,
+        createAsDraft,
         destinationVersion,
         destinationCreate.resourceAllocation,
       )
@@ -128,12 +135,6 @@ class DestinationHandler
       return buildDestinationRead(destinationService.getDestinationConnection(destinationId), spec)
     }
 
-    @Throws(
-      JsonValidationException::class,
-      IOException::class,
-      ConfigNotFoundException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun deleteDestination(destinationIdRequestBody: DestinationIdRequestBody) {
       // get existing implementation
       val destination = buildDestinationRead(destinationIdRequestBody.destinationId)
@@ -141,16 +142,10 @@ class DestinationHandler
       deleteDestination(destination)
     }
 
-    @Throws(
-      JsonValidationException::class,
-      IOException::class,
-      ConfigNotFoundException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun deleteDestination(destination: DestinationRead) {
       // disable all connections associated with this destination
       // Delete connections first in case it fails in the middle, destination will still be visible
-      val workspaceIdRequestBody = WorkspaceIdRequestBody().workspaceId(destination.workspaceId)
+      val workspaceIdRequestBody = WorkspaceIdRequestBody(workspaceId = destination.workspaceId)
       for (connectionRead in connectionsHandler.listConnectionsForWorkspace(workspaceIdRequestBody).connections) {
         if (connectionRead.destinationId != destination.destinationId) {
           continue
@@ -159,6 +154,8 @@ class DestinationHandler
         connectionsHandler.deleteConnection(connectionRead.connectionId)
       }
       val secretPersistence = secretPersistenceService.getPersistenceFromWorkspaceId(WorkspaceId(destination.workspaceId))
+      val secretStorageId =
+        Optional.ofNullable(secretStorageService.getByWorkspaceId(WorkspaceId(destination.workspaceId))).map { obj -> obj.id.value }
       val configWithSecretReferences =
         secretReferenceService.getConfigWithSecretReferences(
           ActorId(destination.destinationId),
@@ -166,11 +163,25 @@ class DestinationHandler
           WorkspaceId(destination.workspaceId),
         )
 
-      // Delete airbyte-managed secrets for this destination
+      // Capture the referenced secret configs before removing references, so we can delete the
+      // now-orphaned airbyte-managed secrets below.
+      val priorSecretConfigIds =
+        if (secretStorageId.isPresent) {
+          secretReferenceService.getReferencedSecretConfigIds(destination.destinationId, SecretReferenceScopeType.ACTOR)
+        } else {
+          emptySet()
+        }
+
+      // Delete airbyte-managed secrets for this destination (legacy, no-secret-storage configs only)
       secretsRepositoryWriter.deleteFromConfig(configWithSecretReferences, secretPersistence)
 
       // Delete secret references for this destination
       secretReferenceService.deleteActorSecretReferences(ActorId(destination.destinationId))
+
+      // Reclaim the secret-storage-backed secrets orphaned by the reference deletion above.
+      if (secretStorageId.isPresent) {
+        secretReferenceService.deleteOrphanedAirbyteManagedSecrets(priorSecretConfigIds, SecretStorageId(secretStorageId.get()))
+      }
 
       // Mark destination as tombstoned and clear config
       try {
@@ -184,12 +195,6 @@ class DestinationHandler
       }
     }
 
-    @Throws(
-      ConfigNotFoundException::class,
-      IOException::class,
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun updateDestination(destinationUpdate: DestinationUpdate): DestinationRead {
       if (destinationUpdate.resourceAllocation != null && airbyteEdition == AirbyteEdition.CLOUD) {
         throw BadRequestException(String.format("Setting resource allocation is not permitted on %s", airbyteEdition))
@@ -221,6 +226,7 @@ class DestinationHandler
         updatedDestination.destinationId,
         updatedDestination.configuration,
         updatedDestination.tombstone,
+        updatedDestination.isDraft == true,
         destinationVersion,
         destinationUpdate.resourceAllocation,
       )
@@ -232,22 +238,18 @@ class DestinationHandler
       )
     }
 
-    @Throws(
-      ConfigNotFoundException::class,
-      IOException::class,
-      JsonValidationException::class,
-      io.airbyte.config.persistence.ConfigNotFoundException::class,
-    )
     fun partialDestinationUpdate(partialDestinationUpdate: PartialDestinationUpdate): DestinationRead {
       if (partialDestinationUpdate.resourceAllocation != null && airbyteEdition == AirbyteEdition.CLOUD) {
         throw BadRequestException(String.format("Setting resource allocation is not permitted on %s", airbyteEdition))
       }
 
+      val destinationId = requireNotNull(partialDestinationUpdate.destinationId) { "destinationId is required" }
+
       // get existing implementation
       val updatedDestination =
         configurationUpdate
           .partialDestination(
-            partialDestinationUpdate.destinationId,
+            destinationId,
             partialDestinationUpdate.name,
             partialDestinationUpdate.connectionConfiguration,
           )
@@ -272,13 +274,14 @@ class DestinationHandler
         updatedDestination.destinationId,
         updatedDestination.configuration,
         updatedDestination.tombstone,
+        updatedDestination.isDraft == true,
         destinationVersion,
         partialDestinationUpdate.resourceAllocation,
       )
 
       // read configuration from db
       return buildDestinationRead(
-        destinationService.getDestinationConnection(partialDestinationUpdate.destinationId),
+        destinationService.getDestinationConnection(destinationId),
         spec,
       )
     }
@@ -288,7 +291,6 @@ class DestinationHandler
      *
      * @param destinationIdRequestBody - ID of the destination to upgrade
      */
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     fun upgradeDestinationVersion(destinationIdRequestBody: DestinationIdRequestBody) {
       val destinationConnection = destinationService.getDestinationConnection(destinationIdRequestBody.destinationId)
       val destinationDefinition =
@@ -296,16 +298,13 @@ class DestinationHandler
       actorDefinitionVersionUpdater.upgradeActorVersion(destinationConnection, destinationDefinition)
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun getDestination(destinationIdRequestBody: DestinationIdRequestBody): DestinationRead = getDestination(destinationIdRequestBody, false)
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun getDestination(
       destinationIdRequestBody: DestinationIdRequestBody,
       includeSecretCoordinates: Boolean,
     ): DestinationRead = buildDestinationRead(destinationIdRequestBody.destinationId, includeSecretCoordinates)
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun listDestinationsForWorkspace(actorListCursorPaginatedRequestBody: ActorListCursorPaginatedRequestBody): DestinationReadList {
       val filters = actorListCursorPaginatedRequestBody.filters
       val pageSize =
@@ -320,6 +319,7 @@ class DestinationHandler
         parseSortKey(actorListCursorPaginatedRequestBody.sortKey, ActorType.DESTINATION)
       val internalSortKey = sortKeyInfo.sortKey
       val ascending = sortKeyInfo.ascending
+      // airbyte-data still takes the Java filter model
       val actorFilters = buildFilters(filters)
 
       val cursorPagination =
@@ -340,17 +340,9 @@ class DestinationHandler
       val destinationConnectionsWithCount =
         destinationService.listWorkspaceDestinationConnectionsWithCounts(actorListCursorPaginatedRequestBody.workspaceId, cursorPagination)
 
-      val destinationReads: MutableList<DestinationRead> = Lists.newArrayList()
+      val destinationReads: MutableList<DestinationRead> = mutableListOf()
 
       for ((destination, _, connectionCount, lastSync, connectionJobStatuses, isActive) in destinationConnectionsWithCount) {
-        val destinationRead = buildDestinationRead(destination)
-        if (lastSync != null) {
-          destinationRead.lastSync(lastSync.toEpochSecond())
-        }
-        destinationRead.numConnections(connectionCount)
-        destinationRead.status =
-          if (isActive) ActorStatus.ACTIVE else ActorStatus.INACTIVE
-
         // Convert Map<JobStatus, Integer> to Map<String, Integer> for API
         val statusCountsMap: MutableMap<String, Int> = HashMap()
         for ((key, value) in connectionJobStatuses) {
@@ -366,59 +358,61 @@ class DestinationHandler
             }
           statusCountsMap[statusKey] = value
         }
-        destinationRead.connectionJobStatuses(statusCountsMap)
-
-        destinationReads.add(destinationRead)
+        destinationReads.add(
+          buildDestinationRead(destination).copy(
+            lastSync = lastSync?.toEpochSecond(),
+            numConnections = connectionCount,
+            status = if (isActive) ActorStatus.ACTIVE else ActorStatus.INACTIVE,
+            connectionJobStatuses = statusCountsMap,
+          ),
+        )
       }
-      return DestinationReadList().destinations(destinationReads).numConnections(numDestinations).pageSize(pageSize)
+      return DestinationReadList(
+        destinations = destinationReads,
+        numConnections = numDestinations,
+        pageSize = pageSize,
+      )
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     private fun buildDestinationReadWithStatus(destinationConnection: DestinationConnection): DestinationRead {
       val destinationRead = buildDestinationRead(destinationConnection)
       // add destination status into destinationRead
-      if (destinationService.isDestinationActive(destinationConnection.destinationId)) {
-        destinationRead.status(ActorStatus.ACTIVE)
-      } else {
-        destinationRead.status(ActorStatus.INACTIVE)
-      }
-      return destinationRead
+      return destinationRead.copy(
+        status = if (destinationService.isDestinationActive(destinationConnection.destinationId)) ActorStatus.ACTIVE else ActorStatus.INACTIVE,
+      )
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun listDestinationsForWorkspaces(listResourcesForWorkspacesRequestBody: ListResourcesForWorkspacesRequestBody): DestinationReadList {
-      val reads: MutableList<DestinationRead> = Lists.newArrayList()
+      val reads: MutableList<DestinationRead> = mutableListOf()
       val destinationConnections =
         destinationService.listWorkspacesDestinationConnections(
           ResourcesQueryPaginated(
             listResourcesForWorkspacesRequestBody.workspaceIds,
-            listResourcesForWorkspacesRequestBody.includeDeleted,
-            listResourcesForWorkspacesRequestBody.pagination.pageSize,
-            listResourcesForWorkspacesRequestBody.pagination.rowOffset,
+            listResourcesForWorkspacesRequestBody.includeDeleted ?: false,
+            requireNotNull(listResourcesForWorkspacesRequestBody.pagination.pageSize) { "pageSize is required" },
+            requireNotNull(listResourcesForWorkspacesRequestBody.pagination.rowOffset) { "rowOffset is required" },
             null,
           ),
         )
       for (destinationConnection in destinationConnections) {
         reads.add(buildDestinationReadWithStatus(destinationConnection))
       }
-      return DestinationReadList().destinations(reads)
+      return DestinationReadList(destinations = reads)
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun listDestinationsForDestinationDefinition(destinationDefinitionId: UUID): DestinationReadList {
-      val reads: MutableList<DestinationRead> = Lists.newArrayList()
+      val reads: MutableList<DestinationRead> = mutableListOf()
 
       for (destinationConnection in destinationService
         .listDestinationsForDefinition(destinationDefinitionId)) {
         reads.add(buildDestinationRead(destinationConnection))
       }
 
-      return DestinationReadList().destinations(reads)
+      return DestinationReadList(destinations = reads)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     fun searchDestinations(destinationSearch: DestinationSearch?): DestinationReadList {
-      val reads: MutableList<DestinationRead> = Lists.newArrayList()
+      val reads: MutableList<DestinationRead> = mutableListOf()
 
       for (dci in destinationService.listDestinationConnection()) {
         if (!dci.tombstone) {
@@ -429,10 +423,9 @@ class DestinationHandler
         }
       }
 
-      return DestinationReadList().destinations(reads)
+      return DestinationReadList(destinations = reads)
     }
 
-    @Throws(JsonValidationException::class)
     private fun validateDestination(
       spec: ConnectorSpecification,
       configuration: JsonNode,
@@ -448,7 +441,6 @@ class DestinationHandler
      * Note: The existing destination config may have been persisted with secret object nodes instead of
      * raw values, which must be replaced with placeholder text nodes in order to pass validation.
      */
-    @Throws(JsonValidationException::class)
     private fun validateDestinationUpdate(
       providedUpdateJson: JsonNode?,
       updatedDestination: DestinationConnection,
@@ -472,10 +464,13 @@ class DestinationHandler
             )
           }.orElse(updatedDestinationConfigWithSecretPlaceholders)
 
-      validateDestination(spec, mergedConfig)
+      if (updatedDestination.isDraft == true) {
+        validator.ensurePartial(spec.connectionSpecification, mergedConfig)
+      } else {
+        validateDestination(spec, mergedConfig)
+      }
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun getDestinationVersionForDestinationId(
       destinationDefinitionId: UUID,
       workspaceId: UUID,
@@ -485,7 +480,6 @@ class DestinationHandler
       return actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, destinationId)
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun getDestinationVersionForWorkspaceId(
       destinationDefinitionId: UUID,
       workspaceId: UUID,
@@ -500,7 +494,6 @@ class DestinationHandler
      * coordinates are split out from the provided config and replaced with coordinates or secret
      * reference IDs, depending on whether the workspace has a secret storage configured.
      */
-    @Throws(JsonValidationException::class, IOException::class)
     private fun persistDestinationConnection(
       name: String,
       destinationDefinitionId: UUID,
@@ -508,6 +501,7 @@ class DestinationHandler
       destinationId: UUID,
       configurationJson: JsonNode,
       tombstone: Boolean,
+      isDraft: Boolean,
       destinationVersion: ActorDefinitionVersion,
       resourceRequirements: ScopedResourceRequirements?,
     ) {
@@ -519,6 +513,13 @@ class DestinationHandler
       val maskedConfig = oAuthConfigSupplier.maskDestinationOAuthParameters(destinationDefinitionId, workspaceId, configurationJson, spec)
       val secretStorageId = Optional.ofNullable(secretStorageService.getByWorkspaceId(WorkspaceId(workspaceId))).map { obj -> obj.id.value }
 
+      val validatedConfig =
+        validateSecretCoordinateInput(
+          maskedConfig,
+          spec.connectionSpecification,
+          secretStorageId.map { SecretStorageId(it) }.orElse(null),
+        ) { getPersistedConfigWithSecretReferences(destinationId, workspaceId) }
+
       val destinationConnection =
         DestinationConnection()
           .withName(name)
@@ -526,12 +527,25 @@ class DestinationHandler
           .withWorkspaceId(workspaceId)
           .withDestinationId(destinationId)
           .withTombstone(tombstone)
-          .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(resourceRequirements))
+          .withIsDraft(isDraft)
+          .withResourceRequirements(
+            apiPojoConverters.scopedResourceReqsToInternal(resourceRequirements),
+          )
 
-      var updatedConfig: JsonNode = persistConfigRawSecretValues(maskedConfig, secretStorageId, workspaceId, spec, destinationId)
+      // Capture the secret configs referenced before this write so we can reclaim any that become
+      // orphaned (e.g. by a version bump) once the new config is durably persisted.
+      val priorSecretConfigIds =
+        if (secretStorageId.isPresent) {
+          secretReferenceService.getReferencedSecretConfigIds(destinationId, SecretReferenceScopeType.ACTOR)
+        } else {
+          emptySet()
+        }
+
+      var updatedConfig: JsonNode = persistConfigRawSecretValues(validatedConfig, secretStorageId, workspaceId, spec, destinationId, isDraft)
+      var reprocessedConfig: ConfigWithProcessedSecrets? = null
 
       if (secretStorageId.isPresent) {
-        val reprocessedConfig =
+        reprocessedConfig =
           processConfigSecrets(
             updatedConfig,
             spec.connectionSpecification,
@@ -542,7 +556,6 @@ class DestinationHandler
             .createAndInsertSecretReferencesWithStorageId(
               reprocessedConfig,
               ActorId(destinationId),
-              WorkspaceId(workspaceId),
               SecretStorageId(secretStorageId.get()),
               currentUserService.getCurrentUserIdIfExists().map { obj -> UserId(obj) }.orElse(null),
             ).value
@@ -550,7 +563,30 @@ class DestinationHandler
 
       destinationConnection.configuration = updatedConfig
       destinationService.writeDestinationConnectionNoSecrets(destinationConnection)
+
+      if (reprocessedConfig != null) {
+        secretReferenceService.cleanupDanglingSecretReferences(ActorId(destinationId).value, SecretReferenceScopeType.ACTOR, reprocessedConfig)
+      }
+
+      // Safe to run only after the new config is persisted above.
+      if (secretStorageId.isPresent) {
+        secretReferenceService.deleteOrphanedAirbyteManagedSecrets(priorSecretConfigIds, SecretStorageId(secretStorageId.get()))
+      }
     }
+
+    /**
+     * Returns the destination's currently stored config with its secret references resolved, or null
+     * when the destination does not exist yet.
+     */
+    private fun getPersistedConfigWithSecretReferences(
+      destinationId: UUID,
+      workspaceId: UUID,
+    ): ConfigWithSecretReferences? =
+      destinationService
+        .getDestinationConnectionIfExists(destinationId)
+        .map { destination ->
+          secretReferenceService.getConfigWithSecretReferences(ActorId(destinationId), destination.configuration, WorkspaceId(workspaceId))
+        }.orElse(null)
 
     /**
      * Persists raw secret values for the given config. Creates or updates depending on whether a prior
@@ -558,13 +594,13 @@ class DestinationHandler
      *
      * @return new config with secret values replaced with secret coordinate nodes.
      */
-    @Throws(JsonValidationException::class)
     private fun persistConfigRawSecretValues(
       config: JsonNode,
       secretStorageId: Optional<UUID>,
       workspaceId: UUID,
       spec: ConnectorSpecification,
       destinationId: UUID,
+      isDraft: Boolean,
     ): JsonNode {
       val secretPersistence = secretPersistenceService.getPersistenceFromWorkspaceId(WorkspaceId(workspaceId))
       val processedConfig =
@@ -590,6 +626,7 @@ class DestinationHandler
           processedConfig,
           spec.connectionSpecification,
           secretPersistence,
+          validateAsPartial = isDraft,
         )
       } else {
         return secretsRepositoryWriter.createFromConfig(
@@ -601,13 +638,11 @@ class DestinationHandler
     }
 
     @JvmOverloads
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     fun buildDestinationRead(
       destinationId: UUID,
       includeSecretCoordinates: Boolean = false,
     ): DestinationRead = buildDestinationRead(destinationService.getDestinationConnection(destinationId), includeSecretCoordinates)
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     private fun buildDestinationRead(
       destinationConnection: DestinationConnection,
       includeSecretCoordinates: Boolean = false,
@@ -624,7 +659,6 @@ class DestinationHandler
       return buildDestinationRead(destinationConnection, spec, includeSecretCoordinates)
     }
 
-    @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
     private fun buildDestinationRead(
       destinationConnection: DestinationConnection,
       spec: ConnectorSpecification,
@@ -645,7 +679,6 @@ class DestinationHandler
           secretsProcessor.simplifySecretsForOutput(
             configWithRefs,
             spec.connectionSpecification,
-            airbyteEdition != AirbyteEdition.CLOUD,
           )
         } else {
           secretsProcessor.prepareSecretsForOutput(inlinedConfigWithRefs, spec.connectionSpecification)
@@ -657,7 +690,6 @@ class DestinationHandler
       return toDestinationRead(dci, standardDestinationDefinition)
     }
 
-    @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
     fun toDestinationRead(
       destinationConnection: DestinationConnection,
       standardDestinationDefinition: StandardDestinationDefinition,
@@ -669,8 +701,10 @@ class DestinationHandler
           destinationConnection.destinationId,
         )
 
-      val breakingChanges: Optional<ActorDefinitionVersionBreakingChanges> =
-        actorDefinitionHandlerHelper.getVersionBreakingChanges(destinationVersionWithOverrideStatus.actorDefinitionVersion)
+      val breakingChanges =
+        actorDefinitionHandlerHelper
+          .getVersionBreakingChanges(destinationVersionWithOverrideStatus.actorDefinitionVersion)
+          .orElse(null)
 
       val organizationId = workspaceHelper.getOrganizationForWorkspace(destinationConnection.workspaceId)
       val isEntitled =
@@ -680,33 +714,40 @@ class DestinationHandler
           standardDestinationDefinition.destinationDefinitionId,
         )
 
-      return DestinationRead()
-        .destinationDefinitionId(standardDestinationDefinition.destinationDefinitionId)
-        .destinationId(destinationConnection.destinationId)
-        .workspaceId(destinationConnection.workspaceId)
-        .destinationDefinitionId(destinationConnection.destinationDefinitionId)
-        .connectionConfiguration(destinationConnection.configuration)
-        .name(destinationConnection.name)
-        .destinationName(standardDestinationDefinition.name)
-        .icon(standardDestinationDefinition.iconUrl)
-        .isVersionOverrideApplied(destinationVersionWithOverrideStatus.isOverrideApplied)
-        .isEntitled(isEntitled)
-        .breakingChanges(breakingChanges.orElse(null))
-        .supportState(apiPojoConverters.toApiSupportState(destinationVersionWithOverrideStatus.actorDefinitionVersion.supportState))
-        .createdAt(destinationConnection.createdAt)
-        .resourceAllocation(apiPojoConverters.scopedResourceReqsToApi(destinationConnection.resourceRequirements))
+      return DestinationRead(
+        destinationDefinitionId = destinationConnection.destinationDefinitionId,
+        destinationId = destinationConnection.destinationId,
+        workspaceId = destinationConnection.workspaceId,
+        connectionConfiguration = destinationConnection.configuration,
+        name = destinationConnection.name,
+        destinationName = standardDestinationDefinition.name,
+        icon = standardDestinationDefinition.iconUrl,
+        isVersionOverrideApplied = destinationVersionWithOverrideStatus.isOverrideApplied,
+        isEntitled = isEntitled,
+        breakingChanges = breakingChanges,
+        supportState =
+          apiPojoConverters.toApiSupportState(destinationVersionWithOverrideStatus.actorDefinitionVersion.supportState)?.convertTo<SupportState>(),
+        isDraft = destinationConnection.isDraft == true,
+        createdAt = destinationConnection.createdAt,
+        resourceAllocation =
+          Jsons.convertValue(
+            apiPojoConverters.scopedResourceReqsToApi(destinationConnection.resourceRequirements),
+            ScopedResourceRequirements::class.java,
+          ),
+      )
     }
 
     fun toDestinationSnippetRead(
       destinationConnection: DestinationConnection,
       standardDestinationDefinition: StandardDestinationDefinition,
     ): DestinationSnippetRead =
-      DestinationSnippetRead()
-        .destinationId(destinationConnection.destinationId)
-        .name(destinationConnection.name)
-        .destinationDefinitionId(standardDestinationDefinition.destinationDefinitionId)
-        .destinationName(standardDestinationDefinition.name)
-        .icon(standardDestinationDefinition.iconUrl)
+      DestinationSnippetRead(
+        destinationId = destinationConnection.destinationId,
+        name = destinationConnection.name,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        destinationName = standardDestinationDefinition.name,
+        icon = standardDestinationDefinition.iconUrl,
+      )
 
     companion object {
       private val log = KotlinLogging.logger {}

@@ -1,73 +1,55 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.authorization
 
-import com.auth0.jwt.algorithms.Algorithm
-import com.nimbusds.jwt.JWT
-import io.airbyte.commons.auth.config.AirbyteKeycloakConfiguration
-import io.airbyte.commons.auth.roles.AuthRole.Companion.getInstanceAdminRoles
-import io.airbyte.commons.json.Jsons.serialize
-import io.airbyte.data.auth.TokenType
-import io.airbyte.data.auth.TokenType.Companion.fromClaims
+import io.airbyte.data.services.impls.keycloak.AirbyteKeycloakClient
+import io.airbyte.data.services.impls.keycloak.InvalidTokenException
 import io.airbyte.metrics.MetricClient
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.HttpRequest
 import io.micronaut.http.netty.NettyHttpHeaders
 import io.micronaut.security.authentication.Authentication
 import io.micronaut.security.token.jwt.validator.JwtAuthenticationFactory
-import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Response
-import okhttp3.ResponseBody
+import io.mockk.Runs
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import org.mockito.Mockito.mock
-import org.mockito.kotlin.anyOrNull
 import org.reactivestreams.Publisher
 import reactor.test.StepVerifier
-import java.io.IOException
 import java.net.URI
-import java.net.URISyntaxException
 import java.util.Optional
-import java.util.UUID
 import java.util.function.Predicate
 
 internal class KeycloakTokenValidatorTest {
   private lateinit var keycloakTokenValidator: KeycloakTokenValidator
-  private lateinit var httpClient: OkHttpClient
-  private lateinit var keycloakConfiguration: AirbyteKeycloakConfiguration
+  private lateinit var airbyteKeycloakClient: AirbyteKeycloakClient
   private lateinit var authenticationFactory: JwtAuthenticationFactory
 
   @BeforeEach
   fun setUp() {
     // Make sure we're covering the case where the token contains an underscore, since this used to
     // break in production.
-    assert(VALID_ACCESS_TOKEN.contains("_"))
+    assertTrue(VALID_ACCESS_TOKEN.contains("_"))
 
-    httpClient = mock()
-
-    keycloakConfiguration = mock()
-    Mockito
-      .`when`(keycloakConfiguration.getKeycloakUserInfoEndpointForRealm(anyOrNull()))
-      .thenReturn(LOCALHOST + URI_PATH)
-    Mockito.`when`(keycloakConfiguration.internalRealm).thenReturn(INTERNAL_REALM_NAME)
-    authenticationFactory = mock()
+    airbyteKeycloakClient = mockk()
+    authenticationFactory = mockk()
 
     keycloakTokenValidator =
-      KeycloakTokenValidator(httpClient, keycloakConfiguration, authenticationFactory, Optional.empty<MetricClient>())
+      KeycloakTokenValidator(airbyteKeycloakClient, authenticationFactory, Optional.empty<MetricClient>())
   }
 
   @Test
-  @Throws(Exception::class)
-  fun testValidateToken() {
+  fun testValidTokenCreatesAuthentication() {
     val expectedUserId = "0f0cbf9a-24c2-46cc-b582-d1ff2c0d5ef5"
-    val responseBody = "{\"sub\":\"0f0cbf9a-24c2-46cc-b582-d1ff2c0d5ef5\",\"preferred_username\":\"airbyte\"}"
-    val httpRequest = mockRequests(VALID_ACCESS_TOKEN, responseBody)
+    val httpRequest = mockHttpRequest(VALID_ACCESS_TOKEN)
 
-    val responsePublisher: Publisher<Authentication> = keycloakTokenValidator.validateToken(VALID_ACCESS_TOKEN, httpRequest)
+    // Mock the AirbyteKeycloakClient to not throw (valid token)
+    every { airbyteKeycloakClient.validateToken(VALID_ACCESS_TOKEN) } just Runs
 
     val mockedRoles =
       mutableSetOf<String?>(
@@ -80,9 +62,9 @@ internal class KeycloakTokenValidatorTest {
         "READER",
       )
 
-    Mockito
-      .`when`(authenticationFactory.createAuthentication(anyOrNull()))
-      .thenReturn(Optional.of(Authentication.build(expectedUserId, mockedRoles)))
+    every { authenticationFactory.createAuthentication(any()) } returns Optional.of(Authentication.build(expectedUserId, mockedRoles))
+
+    val responsePublisher: Publisher<Authentication> = keycloakTokenValidator.validateToken(VALID_ACCESS_TOKEN, httpRequest)
 
     StepVerifier
       .create(responsePublisher)
@@ -91,40 +73,15 @@ internal class KeycloakTokenValidatorTest {
   }
 
   @Test
-  @Throws(Exception::class)
-  fun testInternalServiceAccountIsInstanceAdmin() {
-    val sub = UUID.randomUUID().toString()
-    val issuer = "/auth/realms/" + INTERNAL_REALM_NAME
-    val clientName = "airbyte-workload-client"
-    val accessToken =
-      com.auth0.jwt.JWT
-        .create()
-        .withSubject(sub)
-        .withIssuer(issuer)
-        .withClaim("azp", clientName)
-        .sign(Algorithm.none())
+  fun testInvalidTokenPassesToNextValidator() {
+    val httpRequest = mockHttpRequest(VALID_ACCESS_TOKEN)
 
-    val responseBody = serialize(mapOf("sub" to sub, "iss" to issuer, "azp" to clientName))
-    val httpRequest = mockRequests(accessToken, responseBody)
-
-    val responsePublisher: Publisher<Authentication> = keycloakTokenValidator.validateToken(accessToken, httpRequest)
-
-    Mockito.verifyNoInteractions(authenticationFactory)
-
-    StepVerifier
-      .create(responsePublisher)
-      .expectNextMatches(Predicate { r: Authentication? -> matchSuccessfulResponseServiceAccount(r!!, clientName, getInstanceAdminRoles()) })
-      .verifyComplete()
-  }
-
-  @Test
-  @Throws(Exception::class)
-  fun testKeycloakValidationFailureNoSubClaim() {
-    val httpRequest = mockRequests(VALID_ACCESS_TOKEN, "{\"preferred_username\":\"airbyte\"}")
+    // Mock the AirbyteKeycloakClient to throw an exception (invalid token)
+    every { airbyteKeycloakClient.validateToken(VALID_ACCESS_TOKEN) } answers { InvalidTokenException("Invalid token") }
 
     val responsePublisher: Publisher<Authentication> = keycloakTokenValidator.validateToken(VALID_ACCESS_TOKEN, httpRequest)
 
-    // Verify the stream remains empty.
+    // Verify the stream remains empty (passed to next validator).
     StepVerifier
       .create(responsePublisher)
       .expectComplete()
@@ -132,53 +89,30 @@ internal class KeycloakTokenValidatorTest {
   }
 
   @Test
-  @Throws(URISyntaxException::class)
-  fun testTokenWithNoRealmIsPassedToNextValidator() {
-    val uri = URI(LOCALHOST + URI_PATH)
+  fun testExceptionDuringValidationReturnsEmpty() {
+    val httpRequest = mockHttpRequest(VALID_ACCESS_TOKEN)
 
-    val blankJWT =
-      com.auth0.jwt.JWT
-        .create()
-        .sign(Algorithm.none())
+    // Mock the AirbyteKeycloakClient to throw an exception
+    every { airbyteKeycloakClient.validateToken(VALID_ACCESS_TOKEN) } throws RuntimeException("Keycloak unavailable")
 
-    // set up mocked incoming request
-    val httpRequest = mock<HttpRequest<*>>()
-    val headers = NettyHttpHeaders()
-    headers.add(HttpHeaders.AUTHORIZATION, "Bearer " + blankJWT)
-    Mockito.`when`(httpRequest.getUri()).thenReturn(uri)
-    Mockito.`when`(httpRequest.getHeaders()).thenReturn(headers)
+    val responsePublisher: Publisher<Authentication> = keycloakTokenValidator.validateToken(VALID_ACCESS_TOKEN, httpRequest)
 
-    val responsePublisher: Publisher<Authentication> = keycloakTokenValidator.validateToken(blankJWT, httpRequest)
+    // Verify the stream remains empty (error handled gracefully).
     StepVerifier
       .create(responsePublisher)
-      .verifyComplete()
+      .expectComplete()
+      .verify()
   }
 
-  @Throws(IOException::class)
-  private fun mockRequests(
-    jwtToken: String?,
-    userInfoPayload: String?,
-  ): HttpRequest<*> {
+  private fun mockHttpRequest(jwtToken: String): HttpRequest<*> {
     val uri = URI.create(LOCALHOST + URI_PATH)
 
     // set up mocked incoming request
-    val httpRequest = mock<HttpRequest<*>>()
+    val httpRequest = mockk<HttpRequest<*>>()
     val headers = NettyHttpHeaders()
-    headers.add(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
-    Mockito.`when`(httpRequest.getUri()).thenReturn(uri)
-    Mockito.`when`(httpRequest.getHeaders()).thenReturn(headers)
-
-    // set up mock http response from Keycloak
-    val userInfoResponse = mock<Response>()
-    val userInfoResponseBody = mock<ResponseBody>()
-    Mockito.`when`(userInfoResponseBody.string()).thenReturn(userInfoPayload)
-    Mockito.`when`(userInfoResponse.body).thenReturn(userInfoResponseBody)
-    Mockito.`when`(userInfoResponse.code).thenReturn(200)
-    Mockito.`when`(userInfoResponse.isSuccessful).thenReturn(true)
-
-    val call = mock<Call>()
-    Mockito.`when`(call.execute()).thenReturn(userInfoResponse)
-    Mockito.`when`(httpClient.newCall(anyOrNull())).thenReturn(call)
+    headers.add(HttpHeaders.AUTHORIZATION, "Bearer $jwtToken")
+    every { httpRequest.getUri() } returns uri
+    every { httpRequest.getHeaders() } returns headers
 
     return httpRequest
   }
@@ -190,15 +124,6 @@ internal class KeycloakTokenValidatorTest {
   ): Boolean =
     authentication.getName() == expectedUserId &&
       authentication.getRoles().containsAll(expectedRoles)
-
-  private fun matchSuccessfulResponseServiceAccount(
-    authentication: Authentication,
-    expectedUserId: String?,
-    expectedRoles: Set<String?>,
-  ): Boolean =
-    authentication.getName() == expectedUserId &&
-      authentication.getRoles().containsAll(expectedRoles) &&
-      fromClaims(authentication.getAttributes()) == TokenType.LEGACY_KEYCLOAK_SERVICE_ACCOUNT
 
   companion object {
     private const val LOCALHOST = "http://localhost"

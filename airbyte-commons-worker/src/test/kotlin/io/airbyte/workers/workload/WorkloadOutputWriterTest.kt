@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.workload
@@ -9,9 +9,12 @@ import io.airbyte.api.client.generated.WorkloadOutputApi
 import io.airbyte.api.client.model.generated.WorkloadOutputWriteRequest
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.storage.StorageClient
+import io.airbyte.config.ConnectErrorCode
+import io.airbyte.config.ConnectOutput
 import io.airbyte.config.ConnectorJobOutput
+import io.airbyte.config.ReplicationAttemptSummary
 import io.airbyte.config.ReplicationOutput
-import io.airbyte.config.State
+import io.airbyte.config.StandardSyncSummary
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
@@ -54,7 +57,7 @@ internal class WorkloadOutputWriterTest {
 
   private val replicationOutput =
     ReplicationOutput()
-      .withState(State().withState(Jsons.emptyObject()))
+      .withReplicationAttemptSummary(ReplicationAttemptSummary().withStatus(StandardSyncSummary.ReplicationStatus.COMPLETED))
   private val replicationOutputSerialized = Jsons.serialize(replicationOutput)
 
   private val workloadId = "workload_id"
@@ -104,6 +107,37 @@ internal class WorkloadOutputWriterTest {
     verifyOrder {
       apiClient.writeWorkloadOutput(WorkloadOutputWriteRequest(workloadId, replicationOutputSerialized))
       metricClient.count(OssMetricsRegistry.JOB_OUTPUT_WRITE, 1, MetricAttribute(MetricTags.STATUS, "error"))
+    }
+  }
+
+  @Test
+  fun `properly create an output for connect`() {
+    val connectOutput =
+      ConnectOutput(
+        reachable = true,
+        errorCode = ConnectErrorCode.NONE,
+        message = "ok",
+        resolvedAddresses = listOf("8.8.8.8"),
+        connectLatencyMs = 12,
+      )
+
+    outputWriter.writeConnectOutput(workloadId, connectOutput)
+
+    verifyOrder {
+      apiClient.writeWorkloadOutput(WorkloadOutputWriteRequest(workloadId, Jsons.serialize(connectOutput)))
+      metricClient.count(OssMetricsRegistry.JOB_OUTPUT_WRITE, 1, MetricAttribute(MetricTags.STATUS, "success"))
+    }
+  }
+
+  @Test
+  fun `properly wrap writing error for connect`() {
+    every { apiClient.writeWorkloadOutput(any()) } throws Exception()
+
+    assertThrows<DocStoreAccessException> {
+      outputWriter.writeConnectOutput(
+        workloadId,
+        ConnectOutput(false, ConnectErrorCode.TIMEOUT, "timed out", connectLatencyMs = 5000),
+      )
     }
   }
 

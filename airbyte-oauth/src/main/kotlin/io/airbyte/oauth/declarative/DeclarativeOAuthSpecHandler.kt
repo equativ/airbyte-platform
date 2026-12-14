@@ -1,14 +1,23 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.declarative
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
 import com.hubspot.jinjava.Jinjava
+import com.hubspot.jinjava.JinjavaConfig
+import com.hubspot.jinjava.interpret.Context
+import com.hubspot.jinjava.lib.filter.Filter
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.JsonPaths
 import io.airbyte.commons.json.Jsons
+import io.airbyte.oauth.REFRESH_TOKEN_KEY
+import io.airbyte.oauth.SCOPES_KEY
+import jinjava.javax.el.BeanELResolver
+import jinjava.javax.el.CompositeELResolver
+import jinjava.javax.el.ELContext
+import jinjava.javax.el.MapELResolver
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -31,7 +40,7 @@ class DeclarativeOAuthSpecHandler {
    *
    * @param clock the Clock instance to set
    */
-  @VisibleForTesting
+  @InternalForTesting
   fun setClock(clock: Clock) {
     this.clock = clock
   }
@@ -117,9 +126,32 @@ class DeclarativeOAuthSpecHandler {
       templateMap[key] = userConfig.path(key).asText(defaultValue)
     }
 
-    // process all other key:value from `userConfig`
+    // process all other key:value from `userConfig`, skipping array-typed scopes fields
     userConfig.fields().forEachRemaining { item: Map.Entry<String?, JsonNode> ->
-      templateMap[item.key] = item.value.asText()
+      if (item.key !in SCOPES_ARRAY_KEYS) {
+        templateMap[item.key] = item.value.asText()
+      }
+    }
+
+    // handle scopes array: extract scope from each object, join and set as the scope value
+    val scopesNode = userConfig.path(SCOPES_KEY)
+    if (scopesNode.isArray && scopesNode.size() > 0) {
+      val joinStrategy = userConfig.path(SCOPES_JOIN_STRATEGY_KEY).asText("space")
+      val separator = getJoinSeparator(joinStrategy)
+      val scopeNames = scopesNode.map { it.path("scope").asText() }.filter { it.isNotEmpty() }
+      val joinedScopes = scopeNames.joinToString(separator)
+      val scopeKeyName = templateMap[SCOPE_KEY] ?: SCOPE_VALUE
+      templateMap[scopeKeyName] = joinedScopes
+    }
+
+    // handle optional_scopes array
+    val optionalScopesNode = userConfig.path(OPTIONAL_SCOPES_KEY)
+    if (optionalScopesNode.isArray && optionalScopesNode.size() > 0) {
+      val joinStrategy = userConfig.path(SCOPES_JOIN_STRATEGY_KEY).asText("space")
+      val separator = getJoinSeparator(joinStrategy)
+      val optionalScopeNames = optionalScopesNode.map { it.path("scope").asText() }.filter { it.isNotEmpty() }
+      val joinedOptionalScopes = optionalScopeNames.joinToString(separator)
+      templateMap[OPTIONAL_SCOPES_KEY] = joinedOptionalScopes
     }
 
     return templateMap
@@ -187,6 +219,17 @@ class DeclarativeOAuthSpecHandler {
     addValueReference(templateValues, REDIRECT_URI_KEY, REDIRECT_URI_VALUE_KEY)
     addValueReference(templateValues, SCOPE_KEY, SCOPE_VALUE_KEY)
 
+    // mirror scope_param/scope_value as scopes_param/scopes_value for new template syntax
+    templateValues[SCOPES_PARAM] = templateValues[SCOPE_PARAM]
+    templateValues[SCOPES_VALUE_KEY] = templateValues[SCOPE_VALUE_KEY]
+
+    // optional_scopes references
+    if (templateValues.containsKey(OPTIONAL_SCOPES_KEY)) {
+      val optionalScopesValue = templateValues[OPTIONAL_SCOPES_KEY]
+      templateValues[OPTIONAL_SCOPES_PARAM] = makeParameter(OPTIONAL_SCOPES_KEY, urlEncode(optionalScopesValue))
+      templateValues[OPTIONAL_SCOPES_VALUE_KEY] = optionalScopesValue
+    }
+
     return templateValues
   }
 
@@ -210,7 +253,12 @@ class DeclarativeOAuthSpecHandler {
     templateValues[templateValues[REDIRECT_URI_KEY]] = redirectUrl
     templateValues[templateValues[STATE_KEY]] = state
 
-    return getTemplateParametersAndValues(templateValues)
+    // The consent URL is returned to the caller, so no template may reference the client secret. It is removed before
+    // the *_key references are resolved, so that e.g. a scope_key naming the secret field cannot alias it either.
+    val clientSecretKeys = setOf(CLIENT_SECRET_VALUE, templateValues[CLIENT_SECRET_KEY], CLIENT_SECRET_PARAM, CLIENT_SECRET_VALUE_KEY)
+    templateValues -= clientSecretKeys
+
+    return getTemplateParametersAndValues(templateValues) - clientSecretKeys
   }
 
   /**
@@ -303,13 +351,12 @@ class DeclarativeOAuthSpecHandler {
    * @param templateValues a map containing the template variables and their corresponding values
    * @param templateString the string template to be rendered
    * @return the rendered string with the template variables replaced by their corresponding values
-   * @throws IOException if an I/O error occurs during rendering
+   * @throws com.hubspot.jinjava.interpret.FatalTemplateErrorsException if the template uses a disabled feature
    */
-  @Throws(IOException::class)
   fun renderStringTemplate(
     templateValues: Map<String?, String?>?,
     templateString: String?,
-  ): String = getInterpolator().render(templateString, templateValues)
+  ): String = INTERPOLATOR.render(templateString, templateValues)
 
   /**
    * Retrieves the configuration extract output from the provided JSON node.
@@ -319,7 +366,7 @@ class DeclarativeOAuthSpecHandler {
    * present, it retrieves the value as a list of strings.
    *
    * If the retrieved list is not empty, it returns the list. Otherwise, it returns a default list
-   * containing "refresh_token".
+   * containing REFRESH_TOKEN.
    *
    * @param userConfig the JSON node containing the OAuth configuration.
    * @return a list of strings representing the configuration extract output.
@@ -330,7 +377,7 @@ class DeclarativeOAuthSpecHandler {
         Jsons.getNodeOrEmptyObject(userConfig, EXTRACT_OUTPUT_KEY),
       )
 
-    // match the default BaseOAuth2Flow behaviour, returning ["refresh_token"] by default.
+    // match the default BaseOAuth2Flow behaviour, returning [REFRESH_TOKEN] by default.
     return if (!extractOutputConfig.isEmpty()) extractOutputConfig else listOf(REFRESH_TOKEN)
   }
 
@@ -373,7 +420,6 @@ class DeclarativeOAuthSpecHandler {
    * @return a map of interpolated access token headers.
    * @throws IOException if an I/O error occurs during interpolation
    */
-  @Throws(IOException::class)
   fun renderCompleteOAuthHeaders(
     templateValues: Map<String?, String?>?,
     userConfig: JsonNode?,
@@ -402,7 +448,6 @@ class DeclarativeOAuthSpecHandler {
    * @return A map containing the processed OAuth output.
    * @throws IOException If a required field is missing in the data.
    */
-  @Throws(IOException::class)
   fun processOAuthOutput(
     userConfig: JsonNode,
     data: JsonNode,
@@ -423,8 +468,8 @@ class DeclarativeOAuthSpecHandler {
 
         oauthOutput[key] = value
       } else {
-        val message = "Missing '%s' field in the `OAuth Output`. Expected fields: %s. Response data: %s"
-        throw IOException(String.format(message, key, expectedOAuthOutputFields, data))
+        val message = "Missing '$key' field in the `OAuth Output`. Expected fields: $expectedOAuthOutputFields. Response data: $data"
+        throw IOException(message)
       }
     }
 
@@ -449,7 +494,7 @@ class DeclarativeOAuthSpecHandler {
   private fun makeParameter(
     key: String?,
     value: String?,
-  ): String = String.format("%s=%s", key, value)
+  ): String = "$key=$value"
 
   companion object {
     /**
@@ -462,11 +507,11 @@ class DeclarativeOAuthSpecHandler {
     const val ACCESS_TOKEN_URL: String = "access_token_url"
     const val AUTH_CODE_KEY: String = "auth_code_key"
     const val AUTH_CODE_PARAM: String = "auth_code_param"
-    const val AUTH_CODE_VALUE: String = "code"
+    const val AUTH_CODE_VALUE: String = io.airbyte.oauth.AUTH_CODE_KEY
     const val AUTH_CODE_VALUE_KEY: String = "auth_code_value"
     const val CLIENT_ID_KEY: String = "client_id_key"
     const val CLIENT_ID_PARAM: String = "client_id_param"
-    const val CLIENT_ID_VALUE: String = "client_id"
+    const val CLIENT_ID_VALUE: String = io.airbyte.oauth.CLIENT_ID_KEY
     const val CLIENT_ID_VALUE_KEY: String = "client_id_value"
     const val CLIENT_SECRET_KEY: String = "client_secret_key"
     const val CLIENT_SECRET_PARAM: String = "client_secret_param"
@@ -476,16 +521,22 @@ class DeclarativeOAuthSpecHandler {
     const val EXTRACT_OUTPUT_KEY: String = "extract_output"
     const val REDIRECT_URI_KEY: String = "redirect_uri_key"
     const val REDIRECT_URI_PARAM: String = "redirect_uri_param"
-    const val REDIRECT_URI_VALUE: String = "redirect_uri"
+    const val REDIRECT_URI_VALUE: String = io.airbyte.oauth.REDIRECT_URI_KEY
     const val REDIRECT_URI_VALUE_KEY: String = "redirect_uri_value"
-    const val REFRESH_TOKEN: String = "refresh_token"
+    const val REFRESH_TOKEN: String = io.airbyte.oauth.REFRESH_TOKEN_KEY
     const val SCOPE_KEY: String = "scope_key"
     const val SCOPE_PARAM: String = "scope_param"
-    const val SCOPE_VALUE: String = "scope"
+    const val SCOPE_VALUE: String = io.airbyte.oauth.SCOPE_KEY
     const val SCOPE_VALUE_KEY: String = "scope_value"
+    const val SCOPES_PARAM: String = "scopes_param"
+    const val SCOPES_VALUE_KEY: String = "scopes_value"
+    const val OPTIONAL_SCOPES_KEY: String = "optional_scopes"
+    const val OPTIONAL_SCOPES_PARAM: String = "optional_scopes_param"
+    const val OPTIONAL_SCOPES_VALUE_KEY: String = "optional_scopes_value"
+    const val SCOPES_JOIN_STRATEGY_KEY: String = "scopes_join_strategy"
     const val STATE_KEY: String = "state_key"
     const val STATE_PARAM: String = "state_param"
-    const val STATE_VALUE: String = "state"
+    const val STATE_VALUE: String = io.airbyte.oauth.STATE_KEY
     const val STATE_VALUE_KEY: String = "state_value"
     const val STATE_PARAM_KEY: String = STATE_VALUE
     const val STATE_PARAM_MIN_KEY: String = "min"
@@ -513,32 +564,74 @@ class DeclarativeOAuthSpecHandler {
      *
      */
     private val MANDATORY_DEFAULT_KEYS: Map<String, String> =
-      java.util.Map.of(
-        AUTH_CODE_KEY,
-        AUTH_CODE_VALUE,
-        CLIENT_ID_KEY,
-        CLIENT_ID_VALUE,
-        CLIENT_SECRET_KEY,
-        CLIENT_SECRET_VALUE,
-        REDIRECT_URI_KEY,
-        REDIRECT_URI_VALUE,
-        SCOPE_KEY,
-        SCOPE_VALUE,
-        STATE_KEY,
-        STATE_VALUE,
+      mapOf(
+        AUTH_CODE_KEY to AUTH_CODE_VALUE,
+        CLIENT_ID_KEY to CLIENT_ID_VALUE,
+        CLIENT_SECRET_KEY to CLIENT_SECRET_VALUE,
+        REDIRECT_URI_KEY to REDIRECT_URI_VALUE,
+        SCOPE_KEY to SCOPE_VALUE,
+        STATE_KEY to STATE_VALUE,
       )
 
-    /**
-     * Creates and returns a new instance of Jinjava with a custom filter registered. The custom filter
-     * `codeChallengeS256` is registered to the Jinjava instance's global context.
-     *
-     * @return a Jinjava instance with the `codeChallengeS256` filter registered.
-     */
-    private fun getInterpolator(): Jinjava {
-      val interpolator = Jinjava()
-      // register the `codeChallengeS256` filter
-      interpolator.globalContext.registerFilter(CodeChallengeS256Filter())
+    private val SCOPES_ARRAY_KEYS: Set<String> = setOf(SCOPES_KEY, OPTIONAL_SCOPES_KEY, SCOPES_JOIN_STRATEGY_KEY)
 
+    private fun getJoinSeparator(strategy: String?): String =
+      when (strategy) {
+        "comma" -> ","
+        "plus" -> "+"
+        else -> " "
+      }
+
+    private val CUSTOM_FILTERS: List<Filter> = listOf(CodeChallengeS256Filter(), Base64EncodeFilter())
+    private val ALLOWED_FILTERS: Set<String> = CUSTOM_FILTERS.map { it.name }.toSet() + setOf("replace", "urlencode")
+    private val ALLOWED_TAGS: Set<String> = setOf("if", "else", "endif")
+
+    // Well above any real consent URL, token URL, param or header.
+    private const val MAX_RENDERED_TEMPLATE_BYTES = 16L * 1024
+
+    private val INTERPOLATOR: Jinjava = createInterpolator()
+
+    /**
+     * Creates a Jinjava instance limited to the features OAuth templates use. OAuth templates are user-authored, so:
+     * - variables resolve from map entries only, and no Java method or property is reachable except a filter's own
+     *   invocation, which is what Jinjava sandbox escapes rely on;
+     * - every tag, filter, function and expression test outside the allowlist is disabled;
+     * - values are never re-rendered as templates, and output size is bounded.
+     */
+    private fun createInterpolator(): Jinjava {
+      val defaults = Jinjava().globalContext
+      val disabled =
+        mapOf(
+          Context.Library.TAG to
+            defaults.allTags
+              .map { it.name }
+              .filter { it !in ALLOWED_TAGS }
+              .toSet(),
+          Context.Library.FILTER to
+            defaults.allFilters
+              .map { it.name }
+              .filter { it !in ALLOWED_FILTERS }
+              .toSet(),
+          Context.Library.FUNCTION to defaults.allFunctions.map { it.name }.toSet(),
+          Context.Library.EXP_TEST to defaults.allExpTests.map { it.name }.toSet(),
+        )
+
+      val config =
+        JinjavaConfig
+          .newBuilder()
+          .withElResolver(
+            CompositeELResolver().apply {
+              add(MapELResolver(true))
+              add(FilterInvocationResolver())
+            },
+          ).withDisabled(disabled)
+          .withNestedInterpretationEnabled(false)
+          .withMaxOutputSize(MAX_RENDERED_TEMPLATE_BYTES)
+          .withMaxStringLength(MAX_RENDERED_TEMPLATE_BYTES)
+          .build()
+
+      val interpolator = Jinjava(config)
+      CUSTOM_FILTERS.forEach { interpolator.globalContext.registerFilter(it) }
       return interpolator
     }
 
@@ -561,4 +654,25 @@ class DeclarativeOAuthSpecHandler {
       }
     }
   }
+}
+
+/**
+ * Jinjava applies a filter by invoking its `filter` method through the EL resolver, so that is the one method call OAuth
+ * templates are allowed to make. Every other method call, including other methods of a filter, and every bean property
+ * read stays unresolved.
+ */
+private class FilterInvocationResolver : BeanELResolver(true) {
+  override fun getValue(
+    context: ELContext,
+    base: Any?,
+    property: Any?,
+  ): Any? = null
+
+  override fun invoke(
+    context: ELContext,
+    base: Any?,
+    method: Any?,
+    paramTypes: Array<Class<*>>?,
+    params: Array<Any?>?,
+  ): Any? = if (base is Filter && method == "filter") super.invoke(context, base, method, paramTypes, params) else null
 }

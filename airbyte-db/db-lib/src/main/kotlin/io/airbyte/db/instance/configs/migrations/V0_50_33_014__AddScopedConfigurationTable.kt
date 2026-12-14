@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -51,7 +51,7 @@ class V0_50_33_014__AddScopedConfigurationTable : BaseJavaMigration() {
     ACTOR("actor"),
     ;
 
-    override fun getCatalog(): Catalog? = if (schema == null) null else schema.catalog
+    override fun getCatalog(): Catalog? = schema.catalog
 
     override fun getSchema(): Schema = SchemaImpl(DSL.name("public"), null)
 

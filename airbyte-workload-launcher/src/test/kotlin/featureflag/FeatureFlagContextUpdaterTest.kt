@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package featureflag
@@ -37,6 +37,7 @@ class FeatureFlagContextUpdaterTest {
         dataplaneGroupId = UUID.randomUUID(),
         dataplaneGroupName = "my-dataplane-group",
         dataplaneEnabled = false,
+        organizationId = UUID.randomUUID(),
       )
     updater.onApplicationEvent(event)
 

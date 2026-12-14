@@ -1,16 +1,18 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ConnectionState
-import io.airbyte.api.model.generated.ConnectionStateCreateOrUpdate
-import io.airbyte.api.model.generated.ConnectionStateType
-import io.airbyte.api.model.generated.GlobalState
-import io.airbyte.api.model.generated.JobRead
-import io.airbyte.api.model.generated.StreamState
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionState
+import io.airbyte.api.server.generated.models.ConnectionStateCreateOrUpdate
+import io.airbyte.api.server.generated.models.ConnectionStateType
+import io.airbyte.api.server.generated.models.GlobalState
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.JobRead
+import io.airbyte.api.server.generated.models.JobStatus
+import io.airbyte.api.server.generated.models.StreamState
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.json.Jsons.deserialize
 import io.airbyte.commons.server.errors.SyncIsRunningException
@@ -22,17 +24,14 @@ import io.airbyte.protocol.models.v0.AirbyteStateMessage
 import io.airbyte.protocol.models.v0.AirbyteStateMessage.AirbyteStateType
 import io.airbyte.protocol.models.v0.AirbyteStreamState
 import io.airbyte.protocol.models.v0.StreamDescriptor
-import jakarta.validation.Valid
+import io.mockk.Runs
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
-import org.mockito.Mockito.mock
-import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.whenever
-import java.io.IOException
-import java.util.List
 import java.util.Optional
 import java.util.UUID
 
@@ -43,47 +42,49 @@ internal class StateHandlerTest {
 
   @BeforeEach
   fun setup() {
-    statePersistence = mock()
-    jobHistoryHandler = mock()
+    statePersistence = mockk()
+    jobHistoryHandler = mockk()
     stateHandler = StateHandler(statePersistence, jobHistoryHandler)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetCurrentStateEmpty() {
-    whenever<Optional<StateWrapper>?>(statePersistence.getCurrentState(CONNECTION_ID)).thenReturn(Optional.empty<StateWrapper>())
+    every { statePersistence.getCurrentState(CONNECTION_ID) } returns Optional.empty<StateWrapper>()
 
-    val expected = ConnectionState().connectionId(CONNECTION_ID).stateType(ConnectionStateType.NOT_SET).streamState(null)
-    val actual = stateHandler.getState(ConnectionIdRequestBody().connectionId(CONNECTION_ID))
+    val expected =
+      ConnectionState(
+        connectionId = CONNECTION_ID,
+        stateType = ConnectionStateType.NOT_SET,
+        streamState = null,
+      )
+    val actual = stateHandler.getState(ConnectionIdRequestBody(connectionId = CONNECTION_ID))
     Assertions.assertEquals(expected, actual)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetLegacyState() {
-    whenever<Optional<StateWrapper>?>(statePersistence.getCurrentState(CONNECTION_ID)).thenReturn(
+    every { statePersistence.getCurrentState(CONNECTION_ID) } returns
       Optional.of(
         StateWrapper()
           .withStateType(StateType.LEGACY)
           .withLegacyState(JSON_BLOB),
-      ),
-    )
+      )
 
     val expected =
-      ConnectionState()
-        .connectionId(CONNECTION_ID)
-        .stateType(ConnectionStateType.LEGACY)
-        .streamState(null)
-        .state(JSON_BLOB)
-    val actual = stateHandler.getState(ConnectionIdRequestBody().connectionId(CONNECTION_ID))
+      ConnectionState(
+        connectionId = CONNECTION_ID,
+        stateType = ConnectionStateType.LEGACY,
+        streamState = null,
+        state = JSON_BLOB,
+      )
+    val actual = stateHandler.getState(ConnectionIdRequestBody(connectionId = CONNECTION_ID))
     Assertions.assertEquals(expected, actual)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetGlobalState() {
-    whenever<Optional<StateWrapper>?>(statePersistence.getCurrentState(CONNECTION_ID)).thenReturn(
-      Optional.of<StateWrapper>(
+    every { statePersistence.getCurrentState(CONNECTION_ID) } returns
+      Optional.of(
         StateWrapper()
           .withStateType(StateType.GLOBAL)
           .withGlobal(
@@ -91,42 +92,42 @@ internal class StateHandlerTest {
               AirbyteGlobalState()
                 .withSharedState(JSON_BLOB)
                 .withStreamStates(
-                  List.of<AirbyteStreamState?>(
+                  listOf<AirbyteStreamState?>(
                     AirbyteStreamState().withStreamDescriptor(STREAM_DESCRIPTOR1).withStreamState(JSON_BLOB),
                     AirbyteStreamState().withStreamDescriptor(STREAM_DESCRIPTOR2).withStreamState(JSON_BLOB),
                   ),
                 ),
             ),
           ),
-      ),
-    )
+      )
 
     val expected =
-      ConnectionState()
-        .connectionId(CONNECTION_ID)
-        .stateType(ConnectionStateType.GLOBAL)
-        .streamState(null)
-        .globalState(
-          GlobalState().sharedState(JSON_BLOB).streamStates(
-            List.of<@Valid StreamState?>(
-              StreamState().streamDescriptor(toApi(STREAM_DESCRIPTOR1)).streamState(JSON_BLOB),
-              StreamState().streamDescriptor(toApi(STREAM_DESCRIPTOR2)).streamState(JSON_BLOB),
-            ),
+      ConnectionState(
+        connectionId = CONNECTION_ID,
+        stateType = ConnectionStateType.GLOBAL,
+        streamState = null,
+        globalState =
+          GlobalState(
+            sharedState = JSON_BLOB,
+            streamStates =
+              listOf(
+                StreamState(streamDescriptor = toApi(STREAM_DESCRIPTOR1), streamState = JSON_BLOB),
+                StreamState(streamDescriptor = toApi(STREAM_DESCRIPTOR2), streamState = JSON_BLOB),
+              ),
           ),
-        )
-    val actual = stateHandler.getState(ConnectionIdRequestBody().connectionId(CONNECTION_ID))
+      )
+    val actual = stateHandler.getState(ConnectionIdRequestBody(connectionId = CONNECTION_ID))
     Assertions.assertEquals(expected, actual)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetStreamState() {
-    whenever<Optional<StateWrapper>?>(statePersistence.getCurrentState(CONNECTION_ID)).thenReturn(
-      Optional.of<StateWrapper>(
+    every { statePersistence.getCurrentState(CONNECTION_ID) } returns
+      Optional.of(
         StateWrapper()
           .withStateType(StateType.STREAM)
           .withStateMessages(
-            List.of<AirbyteStateMessage?>(
+            listOf<AirbyteStateMessage?>(
               AirbyteStateMessage()
                 .withType(AirbyteStateType.STREAM)
                 .withStream(AirbyteStreamState().withStreamDescriptor(STREAM_DESCRIPTOR1).withStreamState(JSON_BLOB)),
@@ -135,20 +136,19 @@ internal class StateHandlerTest {
                 .withStream(AirbyteStreamState().withStreamDescriptor(STREAM_DESCRIPTOR2).withStreamState(JSON_BLOB)),
             ),
           ),
-      ),
-    )
+      )
 
     val expected =
-      ConnectionState()
-        .connectionId(CONNECTION_ID)
-        .stateType(ConnectionStateType.STREAM)
-        .streamState(
-          List.of<@Valid StreamState?>(
-            StreamState().streamDescriptor(toApi(STREAM_DESCRIPTOR1)).streamState(JSON_BLOB),
-            StreamState().streamDescriptor(toApi(STREAM_DESCRIPTOR2)).streamState(JSON_BLOB),
+      ConnectionState(
+        connectionId = CONNECTION_ID,
+        stateType = ConnectionStateType.STREAM,
+        streamState =
+          listOf(
+            StreamState(streamDescriptor = toApi(STREAM_DESCRIPTOR1), streamState = JSON_BLOB),
+            StreamState(streamDescriptor = toApi(STREAM_DESCRIPTOR2), streamState = JSON_BLOB),
           ),
-        )
-    val actual = stateHandler.getState(ConnectionIdRequestBody().connectionId(CONNECTION_ID))
+      )
+    val actual = stateHandler.getState(ConnectionIdRequestBody(connectionId = CONNECTION_ID))
     Assertions.assertEquals(expected, actual)
   }
 
@@ -189,46 +189,63 @@ internal class StateHandlerTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateOrUpdateState() {
     val input =
-      ConnectionStateCreateOrUpdate()
-        .connectionId(CONNECTION_ID)
-        .connectionState(ConnectionState().stateType(ConnectionStateType.LEGACY).state(JSON_BLOB))
+      ConnectionStateCreateOrUpdate(
+        connectionId = CONNECTION_ID,
+        connectionState = ConnectionState(connectionId = CONNECTION_ID, stateType = ConnectionStateType.LEGACY, state = JSON_BLOB),
+      )
+    every { statePersistence.getCurrentState(CONNECTION_ID) } returns Optional.empty<StateWrapper>()
+    every { statePersistence.updateOrCreateState(any(), any()) } just Runs
     stateHandler.createOrUpdateState(input)
-    verify(statePersistence, times(1)).updateOrCreateState(
-      CONNECTION_ID,
-      StateWrapper().withStateType(StateType.LEGACY).withLegacyState(JSON_BLOB).withStateMessages(null),
-    )
+    verify(exactly = 1) {
+      statePersistence.updateOrCreateState(
+        CONNECTION_ID,
+        StateWrapper().withStateType(StateType.LEGACY).withLegacyState(JSON_BLOB).withStateMessages(null),
+      )
+    }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateOrUpdateStateSafe() {
     val input =
-      ConnectionStateCreateOrUpdate()
-        .connectionId(CONNECTION_ID)
-        .connectionState(ConnectionState().stateType(ConnectionStateType.LEGACY).state(JSON_BLOB))
-    whenever<Optional<JobRead>?>(jobHistoryHandler.getLatestRunningSyncJob(CONNECTION_ID)).thenReturn(Optional.empty<JobRead>())
+      ConnectionStateCreateOrUpdate(
+        connectionId = CONNECTION_ID,
+        connectionState = ConnectionState(connectionId = CONNECTION_ID, stateType = ConnectionStateType.LEGACY, state = JSON_BLOB),
+      )
+    every { jobHistoryHandler.getLatestRunningSyncJob(CONNECTION_ID) } returns Optional.empty<JobRead>()
+    every { statePersistence.getCurrentState(CONNECTION_ID) } returns Optional.empty<StateWrapper>()
+    every { statePersistence.updateOrCreateState(any(), any()) } just Runs
     stateHandler.createOrUpdateStateSafe(input)
-    verify(statePersistence, times(1)).updateOrCreateState(
-      CONNECTION_ID,
-      StateWrapper().withStateType(StateType.LEGACY).withLegacyState(JSON_BLOB).withStateMessages(null),
-    )
+    verify(exactly = 1) {
+      statePersistence.updateOrCreateState(
+        CONNECTION_ID,
+        StateWrapper().withStateType(StateType.LEGACY).withLegacyState(JSON_BLOB).withStateMessages(null),
+      )
+    }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testCreateOrUpdateStateSafeThrowsWhenSyncRunning() {
     val input =
-      ConnectionStateCreateOrUpdate()
-        .connectionId(CONNECTION_ID)
-        .connectionState(ConnectionState().stateType(ConnectionStateType.LEGACY).state(JSON_BLOB))
-    whenever<Optional<JobRead>?>(jobHistoryHandler.getLatestRunningSyncJob(CONNECTION_ID)).thenReturn(Optional.of<JobRead>(JobRead()))
+      ConnectionStateCreateOrUpdate(
+        connectionId = CONNECTION_ID,
+        connectionState = ConnectionState(connectionId = CONNECTION_ID, stateType = ConnectionStateType.LEGACY, state = JSON_BLOB),
+      )
+    every { jobHistoryHandler.getLatestRunningSyncJob(CONNECTION_ID) } returns
+      Optional.of<JobRead>(
+        JobRead(
+          id = 1L,
+          configType = JobConfigType.SYNC,
+          configId = CONNECTION_ID.toString(),
+          createdAt = 0L,
+          updatedAt = 0L,
+          status = JobStatus.RUNNING,
+        ),
+      )
     Assertions.assertThrows(
       SyncIsRunningException::class.java,
-      Executable { stateHandler.createOrUpdateStateSafe(input) },
-    )
+    ) { stateHandler.createOrUpdateStateSafe(input) }
   }
 
   companion object {
@@ -237,10 +254,8 @@ internal class StateHandlerTest {
     val STREAM_DESCRIPTOR1: StreamDescriptor = StreamDescriptor().withName("coffee")
     val STREAM_DESCRIPTOR2: StreamDescriptor = StreamDescriptor().withName("tea")
 
-    private fun toApi(protocolStreamDescriptor: StreamDescriptor): io.airbyte.api.model.generated.StreamDescriptor? =
-      io.airbyte.api.model.generated
-        .StreamDescriptor()
-        .name(protocolStreamDescriptor.getName())
-        .namespace(protocolStreamDescriptor.getNamespace())
+    private fun toApi(protocolStreamDescriptor: StreamDescriptor): io.airbyte.api.server.generated.models.StreamDescriptor =
+      io.airbyte.api.server.generated.models
+        .StreamDescriptor(name = protocolStreamDescriptor.name, namespace = protocolStreamDescriptor.namespace)
   }
 }

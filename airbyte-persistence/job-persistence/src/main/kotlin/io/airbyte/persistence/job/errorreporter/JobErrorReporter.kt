@@ -1,12 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.errorreporter
 
-import com.google.common.collect.ImmutableSet
 import io.airbyte.api.client.WebUrlHelper
-import io.airbyte.commons.lang.Exceptions
 import io.airbyte.config.ActorType
 import io.airbyte.config.AttemptFailureSummary
 import io.airbyte.config.Configs.AirbyteEdition
@@ -16,18 +14,16 @@ import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.DestinationService
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.metrics.lib.MetricTags
-import io.airbyte.validation.json.JsonValidationException
 import io.github.oshai.kotlinlogging.KotlinLogging
-import java.io.IOException
 import java.util.UUID
 
 /**
@@ -39,6 +35,7 @@ class JobErrorReporter(
   private val sourceService: SourceService,
   private val destinationService: DestinationService,
   private val workspaceService: WorkspaceService,
+  private val organizationService: OrganizationService,
   private val airbyteEdition: AirbyteEdition,
   private val airbyteVersion: String,
   private val webUrlHelper: WebUrlHelper,
@@ -58,87 +55,66 @@ class JobErrorReporter(
     jobContext: SyncJobReportingContext,
     attemptConfig: AttemptConfigReportingContext?,
   ) {
-    Exceptions.swallow {
-      try {
-        log.info(
-          "{} failures incoming for jobId '{}' connectionId '{}'",
-          if (failureSummary.failures == null) 0 else failureSummary.failures.size,
-          jobContext.jobId,
-          connectionId,
-        )
-        val traceMessageFailures =
-          failureSummary.failures
-            .stream()
-            .filter { failure: FailureReason ->
-              failure.metadata != null &&
-                failure.metadata.additionalProperties.containsKey(
-                  FROM_TRACE_MESSAGE,
-                )
-            }.toList()
-
-        val workspace = workspaceService.getStandardWorkspaceFromConnection(connectionId, true)
-        val commonMetadata = mutableMapOf<String?, String?>()
-        commonMetadata.putAll(java.util.Map.of(JOB_ID_KEY, jobContext.jobId.toString()))
-        commonMetadata.putAll(getConnectionMetadata(workspace.workspaceId, connectionId))
-
-        log.info(
-          "{} failures to report for jobId '{}' connectionId '{}'",
-          traceMessageFailures.size,
-          jobContext.jobId,
-          connectionId,
-        )
-        for (failureReason in traceMessageFailures) {
-          val failureOrigin = failureReason.failureOrigin
-          log.info(
-            "Reporting failure for jobId '{}' connectionId '{}' origin '{}'",
-            jobContext.jobId,
-            connectionId,
-            failureOrigin,
-          )
-
-          // We only care about the failure origins listed below, i.e. those that come from connectors.
-          // The rest are ignored.
-          if (failureOrigin == FailureReason.FailureOrigin.SOURCE) {
-            val sourceDefinition =
-              sourceService.getSourceDefinitionFromConnection(connectionId)
-            val sourceVersion =
-              actorDefinitionService.getActorDefinitionVersion(jobContext.sourceVersionId!!)
-            val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(sourceVersion)
-            if (sourceVersion.language != null) {
-              commonMetadata[SOURCE_TYPE_META_KEY] = sourceVersion.language
-            }
-            val metadata =
-              commonMetadata +
-                getSourceMetadata(sourceDefinition, dockerImage, sourceVersion.releaseStage, sourceVersion.internalSupportLevel)
-
-            reportJobFailureReason(workspace, failureReason, dockerImage, metadata, attemptConfig)
-          } else if (failureOrigin == FailureReason.FailureOrigin.DESTINATION) {
-            val destinationDefinition =
-              destinationService.getDestinationDefinitionFromConnection(connectionId)
-            val destinationVersion =
-              actorDefinitionService.getActorDefinitionVersion(jobContext.destinationVersionId!!)
-            val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(destinationVersion)
-            val metadata =
-              commonMetadata +
-                getDestinationMetadata(
-                  destinationDefinition,
-                  dockerImage,
-                  destinationVersion.releaseStage,
-                  destinationVersion.internalSupportLevel,
-                )
-
-            reportJobFailureReason(workspace, failureReason, dockerImage, metadata, attemptConfig)
-          }
-        }
-      } catch (e: Exception) {
-        log.error(
-          "Failed to report status for jobId '{}' connectionId '{}': {}",
-          jobContext.jobId,
-          connectionId,
-          e,
-        )
-        throw e
+    try {
+      log.info {
+        "${if (failureSummary.failures == null) 0 else failureSummary.failures.size} failures incoming for jobId '${jobContext.jobId}' connectionId '$connectionId'"
       }
+      val traceMessageFailures =
+        failureSummary.failures
+          .stream()
+          .filter { failure: FailureReason ->
+            failure.metadata != null &&
+              failure.metadata.additionalProperties.containsKey(
+                FROM_TRACE_MESSAGE,
+              )
+          }.toList()
+
+      val workspace = workspaceService.getStandardWorkspaceFromConnection(connectionId, true)
+      val commonMetadata = mutableMapOf<String?, String?>()
+      commonMetadata.putAll(mapOf(JOB_ID_KEY to jobContext.jobId.toString()))
+      commonMetadata.putAll(getConnectionMetadata(workspace.workspaceId, connectionId))
+
+      log.info { "${traceMessageFailures.size} failures to report for jobId '${jobContext.jobId}' connectionId '$connectionId'" }
+      for (failureReason in traceMessageFailures) {
+        val failureOrigin = failureReason.failureOrigin
+        log.info { "Reporting failure for jobId '${jobContext.jobId}' connectionId '$connectionId' origin '$failureOrigin'" }
+
+        // We only care about the failure origins listed below, i.e. those that come from connectors.
+        // The rest are ignored.
+        if (failureOrigin == FailureReason.FailureOrigin.SOURCE) {
+          val sourceDefinition =
+            sourceService.getSourceDefinitionFromConnection(connectionId)
+          val sourceVersion =
+            actorDefinitionService.getActorDefinitionVersion(jobContext.sourceVersionId!!)
+          val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(sourceVersion)
+          if (sourceVersion.language != null) {
+            commonMetadata[SOURCE_TYPE_META_KEY] = sourceVersion.language
+          }
+          val metadata =
+            commonMetadata +
+              getSourceMetadata(sourceDefinition, dockerImage, sourceVersion.releaseStage, sourceVersion.internalSupportLevel)
+
+          reportJobFailureReason(workspace, failureReason, dockerImage, metadata, attemptConfig)
+        } else if (failureOrigin == FailureReason.FailureOrigin.DESTINATION) {
+          val destinationDefinition =
+            destinationService.getDestinationDefinitionFromConnection(connectionId)
+          val destinationVersion =
+            actorDefinitionService.getActorDefinitionVersion(jobContext.destinationVersionId!!)
+          val dockerImage = ActorDefinitionVersionHelper.getDockerImageName(destinationVersion)
+          val metadata =
+            commonMetadata +
+              getDestinationMetadata(
+                destinationDefinition,
+                dockerImage,
+                destinationVersion.releaseStage,
+                destinationVersion.internalSupportLevel,
+              )
+
+          reportJobFailureReason(workspace, failureReason, dockerImage, metadata, attemptConfig)
+        }
+      }
+    } catch (e: Exception) {
+      log.error(e) { "Failed to report status for jobId '${jobContext.jobId}' connectionId '$connectionId'" }
     }
   }
 
@@ -149,7 +125,6 @@ class JobErrorReporter(
    * @param failureReason - failure reason from the check connection job
    * @param jobContext - connector job reporting context
    */
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun reportSourceCheckJobFailure(
     sourceDefinitionId: UUID,
     workspaceId: UUID?,
@@ -163,7 +138,7 @@ class JobErrorReporter(
     val sourceDefinition = sourceService.getStandardSourceDefinition(sourceDefinitionId)
     val metadata =
       getSourceMetadata(sourceDefinition, jobContext.dockerImage, jobContext.releaseStage, jobContext.internalSupportLevel) +
-        java.util.Map.of(JOB_ID_KEY, jobContext.jobId.toString())
+        mapOf(JOB_ID_KEY to jobContext.jobId.toString())
     reportJobFailureReason(workspace, failureReason.withFailureOrigin(FailureReason.FailureOrigin.SOURCE), jobContext.dockerImage, metadata, null)
   }
 
@@ -175,7 +150,6 @@ class JobErrorReporter(
    * @param failureReason - failure reason from the check connection job
    * @param jobContext - connector job reporting context
    */
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun reportDestinationCheckJobFailure(
     destinationDefinitionId: UUID,
     workspaceId: UUID?,
@@ -189,7 +163,7 @@ class JobErrorReporter(
     val destinationDefinition = destinationService.getStandardDestinationDefinition(destinationDefinitionId)
     val metadata =
       getDestinationMetadata(destinationDefinition, jobContext.dockerImage, jobContext.releaseStage, jobContext.internalSupportLevel) +
-        java.util.Map.of(JOB_ID_KEY, jobContext.jobId.toString())
+        mapOf(JOB_ID_KEY to jobContext.jobId.toString())
     reportJobFailureReason(
       workspace,
       failureReason.withFailureOrigin(FailureReason.FailureOrigin.DESTINATION),
@@ -206,7 +180,6 @@ class JobErrorReporter(
    * @param failureReason - failure reason from the Discover job
    * @param jobContext - connector job reporting context
    */
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun reportDiscoverJobFailure(
     actorDefinitionId: UUID,
     actorType: ActorType,
@@ -238,7 +211,7 @@ class JobErrorReporter(
       }
     val metadata =
       actorDefMetadata +
-        java.util.Map.of(JOB_ID_KEY, jobContext.jobId.toString())
+        mapOf(JOB_ID_KEY to jobContext.jobId.toString())
     reportJobFailureReason(workspace, failureReason, jobContext.dockerImage, metadata, null)
   }
 
@@ -260,11 +233,9 @@ class JobErrorReporter(
     val dockerImage = jobContext.dockerImage
     val connectorRepository = dockerImage.split(":".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0]
     val metadata =
-      java.util.Map.of(
-        JOB_ID_KEY,
-        jobContext.jobId.toString(),
-        CONNECTOR_REPOSITORY_META_KEY,
-        connectorRepository,
+      mapOf<String?, String?>(
+        JOB_ID_KEY to jobContext.jobId.toString(),
+        CONNECTOR_REPOSITORY_META_KEY to connectorRepository,
       )
     reportJobFailureReason(null, failureReason, dockerImage, metadata, null)
   }
@@ -274,9 +245,9 @@ class JobErrorReporter(
     connectionId: UUID,
   ): Map<String?, String?> {
     val connectionUrl = webUrlHelper.getConnectionUrl(workspaceId, connectionId)
-    return java.util.Map.ofEntries(
-      java.util.Map.entry(CONNECTION_ID_META_KEY, connectionId.toString()),
-      java.util.Map.entry(CONNECTION_URL_META_KEY, connectionUrl),
+    return mapOf(
+      CONNECTION_ID_META_KEY to connectionId.toString(),
+      CONNECTION_URL_META_KEY to connectionUrl,
     )
   }
 
@@ -288,20 +259,18 @@ class JobErrorReporter(
   ): Map<String?, String?> {
     val connectorRepository = dockerImage.split(":".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0]
 
-    val metadata: MutableMap<String?, String?> =
-      HashMap(
-        java.util.Map.ofEntries(
-          java.util.Map.entry(CONNECTOR_DEFINITION_ID_META_KEY, destinationDefinition.destinationDefinitionId.toString()),
-          java.util.Map.entry(CONNECTOR_NAME_META_KEY, destinationDefinition.name),
-          java.util.Map.entry(CONNECTOR_REPOSITORY_META_KEY, connectorRepository),
-        ),
-      )
-    if (releaseStage != null) {
-      metadata[CONNECTOR_RELEASE_STAGE_META_KEY] = releaseStage.value()
-    }
-    if (internalSupportLevel != null) {
-      metadata[CONNECTOR_INTERNAL_SUPPORT_LEVEL_META_KEY] = internalSupportLevel.toString()
-    }
+    val metadata: Map<String?, String?> =
+      buildMap {
+        put(CONNECTOR_DEFINITION_ID_META_KEY, destinationDefinition.destinationDefinitionId.toString())
+        put(CONNECTOR_NAME_META_KEY, destinationDefinition.name)
+        put(CONNECTOR_REPOSITORY_META_KEY, connectorRepository)
+        releaseStage?.let {
+          put(CONNECTOR_RELEASE_STAGE_META_KEY, releaseStage.value())
+        }
+        internalSupportLevel?.let {
+          put(CONNECTOR_INTERNAL_SUPPORT_LEVEL_META_KEY, internalSupportLevel.toString())
+        }
+      }
 
     return metadata
   }
@@ -313,52 +282,50 @@ class JobErrorReporter(
     internalSupportLevel: Long?,
   ): Map<String?, String?> {
     val connectorRepository = dockerImage.split(":".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0]
-    val metadata: MutableMap<String?, String?> =
-      HashMap(
-        java.util.Map.ofEntries(
-          java.util.Map.entry(CONNECTOR_DEFINITION_ID_META_KEY, sourceDefinition.sourceDefinitionId.toString()),
-          java.util.Map.entry(CONNECTOR_NAME_META_KEY, sourceDefinition.name),
-          java.util.Map.entry(CONNECTOR_REPOSITORY_META_KEY, connectorRepository),
-        ),
-      )
-    if (releaseStage != null) {
-      metadata[CONNECTOR_RELEASE_STAGE_META_KEY] = releaseStage.value()
-    }
-    if (internalSupportLevel != null) {
-      metadata[CONNECTOR_INTERNAL_SUPPORT_LEVEL_META_KEY] = internalSupportLevel.toString()
-    }
+    val metadata: Map<String?, String?> =
+      buildMap {
+        put(CONNECTOR_DEFINITION_ID_META_KEY, sourceDefinition.sourceDefinitionId.toString())
+        put(CONNECTOR_NAME_META_KEY, sourceDefinition.name)
+        put(CONNECTOR_REPOSITORY_META_KEY, connectorRepository)
+        releaseStage?.let {
+          put(CONNECTOR_RELEASE_STAGE_META_KEY, releaseStage.value())
+        }
+        internalSupportLevel?.let {
+          put(CONNECTOR_INTERNAL_SUPPORT_LEVEL_META_KEY, internalSupportLevel.toString())
+        }
+      }
 
     return metadata
   }
 
   private fun getFailureReasonMetadata(failureReason: FailureReason): Map<String?, String?> {
     val failureReasonAdditionalProps =
-      if (failureReason.metadata != null) failureReason.metadata.additionalProperties else java.util.Map.of()
-    val outMetadata: MutableMap<String?, String?> = HashMap()
+      if (failureReason.metadata != null) failureReason.metadata.additionalProperties else emptyMap()
+    val outMetadata: Map<String?, String?> =
+      buildMap {
+        if (failureReasonAdditionalProps.containsKey(CONNECTOR_COMMAND_META_KEY) &&
+          failureReasonAdditionalProps[CONNECTOR_COMMAND_META_KEY] != null
+        ) {
+          put(CONNECTOR_COMMAND_META_KEY, failureReasonAdditionalProps[CONNECTOR_COMMAND_META_KEY].toString())
+        }
 
-    if (failureReasonAdditionalProps.containsKey(CONNECTOR_COMMAND_META_KEY) &&
-      failureReasonAdditionalProps[CONNECTOR_COMMAND_META_KEY] != null
-    ) {
-      outMetadata[CONNECTOR_COMMAND_META_KEY] =
-        failureReasonAdditionalProps[CONNECTOR_COMMAND_META_KEY].toString()
-    }
+        if (failureReason.failureOrigin != null) {
+          put(FAILURE_ORIGIN_META_KEY, failureReason.failureOrigin.value())
+        }
 
-    if (failureReason.failureOrigin != null) {
-      outMetadata[FAILURE_ORIGIN_META_KEY] = failureReason.failureOrigin.value()
-    }
-
-    if (failureReason.failureType != null) {
-      outMetadata[FAILURE_TYPE_META_KEY] = failureReason.failureType.value()
-    }
+        if (failureReason.failureType != null) {
+          put(FAILURE_TYPE_META_KEY, failureReason.failureType.value())
+        }
+      }
 
     return outMetadata
   }
 
   private fun getWorkspaceMetadata(workspaceId: UUID): Map<String?, String?> {
     val workspaceUrl = webUrlHelper.getWorkspaceUrl(workspaceId)
-    return java.util.Map.ofEntries(
-      java.util.Map.entry(WORKSPACE_ID_META_KEY, workspaceId.toString()),
-      java.util.Map.entry(WORKSPACE_URL_META_KEY, workspaceUrl),
+    return mapOf(
+      WORKSPACE_ID_META_KEY to workspaceId.toString(),
+      WORKSPACE_URL_META_KEY to workspaceUrl,
     )
   }
 
@@ -380,17 +347,24 @@ class JobErrorReporter(
       return
     }
 
-    val commonMetadata: MutableMap<String?, String?> =
-      HashMap(
-        java.util.Map.ofEntries(
-          java.util.Map.entry(AIRBYTE_VERSION_META_KEY, airbyteVersion),
-          java.util.Map.entry(AIRBYTE_EDITION_META_KEY, airbyteEdition.name),
-        ),
-      )
+    val commonMetadata: Map<String?, String?> =
+      buildMap {
+        put(AIRBYTE_VERSION_META_KEY, airbyteVersion)
+        put(AIRBYTE_EDITION_META_KEY, airbyteEdition.name)
 
-    if (workspace != null) {
-      commonMetadata.putAll(getWorkspaceMetadata(workspace.workspaceId))
-    }
+        workspace?.let {
+          val maybeOrganizationId = workspaceService.getOrganizationIdFromWorkspaceId(workspace.workspaceId)
+          if (maybeOrganizationId.isPresent) {
+            val organizationId = maybeOrganizationId.get()
+            put(ORGANIZATION_ID_META_KEY, organizationId.toString())
+            val maybeOrganization = organizationService.getOrganization(organizationId)
+            if (maybeOrganization.isPresent && maybeOrganization.get().isAgentic) {
+              put(IS_AGENTIC_META_KEY, "true")
+            }
+          }
+          putAll(getWorkspaceMetadata(workspace.workspaceId))
+        }
+      }
 
     val allMetadata =
       commonMetadata +
@@ -435,9 +409,11 @@ class JobErrorReporter(
     private const val CONNECTOR_COMMAND_META_KEY = "connector_command"
     const val JOB_ID_KEY: String = "job_id"
     const val SOURCE_TYPE_META_KEY: String = "source_type"
+    const val ORGANIZATION_ID_META_KEY = "organization_id"
+    const val IS_AGENTIC_META_KEY = "is_agentic"
 
     private val UNSUPPORTED_FAILURETYPES: Set<FailureReason.FailureType> =
-      ImmutableSet.of(
+      setOf(
         FailureReason.FailureType.CONFIG_ERROR,
         FailureReason.FailureType.MANUAL_CANCELLATION,
         FailureReason.FailureType.TRANSIENT_ERROR,

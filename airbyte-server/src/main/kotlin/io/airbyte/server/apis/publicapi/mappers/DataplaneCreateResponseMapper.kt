@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.mappers
 
-import io.airbyte.api.model.generated.DataplaneCreateResponse
+import io.airbyte.api.server.generated.models.DataplaneCreateResponse
 import io.airbyte.publicApi.server.generated.models.DataplaneCreateResponseBody
 
 object DataplaneCreateResponseMapper {

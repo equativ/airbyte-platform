@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -15,7 +15,6 @@ import io.airbyte.db.instance.configs.jooq.generated.enums.PermissionType
 import org.jooq.DSLContext
 import org.jooq.Record
 import org.jooq.Record6
-import java.io.IOException
 import java.util.UUID
 import java.util.stream.Collectors
 
@@ -31,7 +30,6 @@ class PermissionPersistence(
 ) {
   private val database = ExceptionWrappingDatabase(database)
 
-  @Throws(IOException::class)
   fun listInstanceAdminUsers(): List<UserPermission> =
     database.query { ctx: DSLContext ->
       this.listInstanceAdminPermissions(
@@ -39,7 +37,6 @@ class PermissionPersistence(
       )
     }
 
-  @Throws(IOException::class)
   fun listUsersInOrganization(organizationId: UUID): List<UserPermission> =
     database.query { ctx: DSLContext ->
       listPermissionsForOrganization(
@@ -72,7 +69,6 @@ class PermissionPersistence(
       )
   }
 
-  @Throws(IOException::class)
   fun findPermissionTypeForUserAndWorkspace(
     workspaceId: UUID,
     authUserId: String,
@@ -90,17 +86,27 @@ class PermissionPersistence(
     workspaceId: UUID,
     authUserId: String,
   ): Permission.PermissionType? {
+    val owners =
+      ctx
+        .selectDistinct(Tables.AUTH_USER.USER_ID)
+        .from(Tables.AUTH_USER)
+        .where(Tables.AUTH_USER.AUTH_USER_ID.eq(authUserId))
+        .asTable("auth_user_owners")
+    val resolvedUserId = owners.field(Tables.AUTH_USER.USER_ID)!!
     val record =
       ctx
         .select(Tables.PERMISSION.PERMISSION_TYPE)
         .from(Tables.PERMISSION)
-        .join(Tables.USER)
-        .on(Tables.PERMISSION.USER_ID.eq(Tables.USER.ID))
-        .join(Tables.AUTH_USER)
-        .on(Tables.USER.ID.eq(Tables.AUTH_USER.USER_ID))
+        .join(owners)
+        .on(Tables.PERMISSION.USER_ID.eq(resolvedUserId))
         .where(Tables.PERMISSION.WORKSPACE_ID.eq(workspaceId))
-        .and(Tables.AUTH_USER.AUTH_USER_ID.eq(authUserId))
-        .fetchOne()
+        .andNotExists(
+          ctx
+            .selectOne()
+            .from(Tables.AUTH_USER)
+            .where(Tables.AUTH_USER.AUTH_USER_ID.eq(authUserId))
+            .and(Tables.AUTH_USER.USER_ID.ne(resolvedUserId)),
+        ).fetchOne()
     if (record == null) {
       return null
     }
@@ -114,7 +120,6 @@ class PermissionPersistence(
     return jooqPermissionType.literal.toEnum<Permission.PermissionType>()!!
   }
 
-  @Throws(IOException::class)
   fun findPermissionTypeForUserAndOrganization(
     organizationId: UUID,
     authUserId: String,
@@ -132,17 +137,27 @@ class PermissionPersistence(
     organizationId: UUID,
     authUserId: String,
   ): Permission.PermissionType? {
+    val owners =
+      ctx
+        .selectDistinct(Tables.AUTH_USER.USER_ID)
+        .from(Tables.AUTH_USER)
+        .where(Tables.AUTH_USER.AUTH_USER_ID.eq(authUserId))
+        .asTable("auth_user_owners")
+    val resolvedUserId = owners.field(Tables.AUTH_USER.USER_ID)!!
     val record =
       ctx
         .select(Tables.PERMISSION.PERMISSION_TYPE)
         .from(Tables.PERMISSION)
-        .join(Tables.USER)
-        .on(Tables.PERMISSION.USER_ID.eq(Tables.USER.ID))
-        .join(Tables.AUTH_USER)
-        .on(Tables.USER.ID.eq(Tables.AUTH_USER.USER_ID))
+        .join(owners)
+        .on(Tables.PERMISSION.USER_ID.eq(resolvedUserId))
         .where(Tables.PERMISSION.ORGANIZATION_ID.eq(organizationId))
-        .and(Tables.AUTH_USER.AUTH_USER_ID.eq(authUserId))
-        .fetchOne()
+        .andNotExists(
+          ctx
+            .selectOne()
+            .from(Tables.AUTH_USER)
+            .where(Tables.AUTH_USER.AUTH_USER_ID.eq(authUserId))
+            .and(Tables.AUTH_USER.USER_ID.ne(resolvedUserId)),
+        ).fetchOne()
 
     if (record == null) {
       return null
@@ -159,7 +174,6 @@ class PermissionPersistence(
   /**
    * List all organization-level permissions for an organization.
    */
-  @Throws(IOException::class)
   fun listPermissionsForOrganization(organizationId: UUID): List<UserPermission> =
     database.query { ctx: DSLContext ->
       listPermissionsForOrganization(

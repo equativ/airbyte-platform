@@ -1,22 +1,21 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ActorDefinitionIdWithScope
-import io.airbyte.api.model.generated.CustomSourceDefinitionCreate
-import io.airbyte.api.model.generated.JobTypeResourceLimit
-import io.airbyte.api.model.generated.PrivateSourceDefinitionRead
-import io.airbyte.api.model.generated.SourceDefinitionCreate
-import io.airbyte.api.model.generated.SourceDefinitionIdWithWorkspaceId
-import io.airbyte.api.model.generated.SourceDefinitionRead
-import io.airbyte.api.model.generated.SourceDefinitionUpdate
-import io.airbyte.api.model.generated.SourceRead
-import io.airbyte.api.model.generated.SourceReadList
-import io.airbyte.api.model.generated.WorkspaceIdActorDefinitionRequestBody
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
 import io.airbyte.api.problems.throwable.generated.BadRequestProblem
+import io.airbyte.api.server.generated.models.ActorDefinitionIdWithScope
+import io.airbyte.api.server.generated.models.CustomSourceDefinitionCreate
+import io.airbyte.api.server.generated.models.PrivateSourceDefinitionRead
+import io.airbyte.api.server.generated.models.SourceDefinitionCreate
+import io.airbyte.api.server.generated.models.SourceDefinitionIdWithWorkspaceId
+import io.airbyte.api.server.generated.models.SourceDefinitionRead
+import io.airbyte.api.server.generated.models.SourceDefinitionUpdate
+import io.airbyte.api.server.generated.models.SourceRead
+import io.airbyte.api.server.generated.models.SourceReadList
+import io.airbyte.api.server.generated.models.WorkspaceIdActorDefinitionRequestBody
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
 import io.airbyte.commons.entitlements.Entitlement
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
 import io.airbyte.commons.json.Jsons.clone
@@ -34,7 +33,6 @@ import io.airbyte.config.ActorType
 import io.airbyte.config.AllowedHosts
 import io.airbyte.config.ConnectorRegistryEntryMetrics
 import io.airbyte.config.ConnectorRegistrySourceDefinition
-import io.airbyte.config.MapperConfig
 import io.airbyte.config.ReleaseStage
 import io.airbyte.config.ResourceRequirements
 import io.airbyte.config.ScopeType
@@ -50,7 +48,6 @@ import io.airbyte.config.init.ConnectorPlatformCompatibilityValidationResult
 import io.airbyte.config.init.SupportStateUpdater
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.specs.RemoteDefinitionsProvider
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
@@ -60,31 +57,29 @@ import io.airbyte.featureflag.Multi
 import io.airbyte.featureflag.SourceDefinition
 import io.airbyte.featureflag.TestClient
 import io.airbyte.featureflag.Workspace
-import io.airbyte.mappers.transformations.Mapper
 import io.airbyte.protocol.models.v0.ConnectorSpecification
-import io.airbyte.validation.json.JsonValidationException
-import jakarta.validation.Valid
+import io.mockk.Runs
+import io.mockk.confirmVerified
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.verify
 import org.jooq.JSONB
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import org.mockito.kotlin.any
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoMoreInteractions
-import org.mockito.kotlin.whenever
-import java.io.IOException
 import java.net.URI
-import java.net.URISyntaxException
 import java.time.LocalDate
 import java.util.Date
-import java.util.Map
 import java.util.UUID
 import java.util.function.Supplier
+import io.airbyte.api.server.generated.models.ReleaseStage as KotlinReleaseStage
+import io.airbyte.api.server.generated.models.ResourceRequirements as KotlinResourceRequirements
+import io.airbyte.api.server.generated.models.ScopeType as KotlinScopeType
+import io.airbyte.api.server.generated.models.ScopedResourceRequirements as KotlinScopedResourceRequirements
+import io.airbyte.api.server.generated.models.SupportLevel as KotlinSupportLevel
 
 internal class SourceDefinitionsHandlerTest {
   private lateinit var actorDefinitionService: ActorDefinitionService
@@ -108,28 +103,28 @@ internal class SourceDefinitionsHandlerTest {
   private lateinit var sourceService: SourceService
   private lateinit var workspaceService: WorkspaceService
 
-  private val apiPojoConverters = ApiPojoConverters(CatalogConverter(FieldGenerator(), mutableListOf<Mapper<out MapperConfig>>()))
+  private val apiPojoConverters = ApiPojoConverters(CatalogConverter(FieldGenerator(), mutableListOf()))
 
   @BeforeEach
   fun setUp() {
-    actorDefinitionService = mock()
-    uuidSupplier = mock()
-    actorDefinitionHandlerHelper = mock()
-    remoteDefinitionsProvider = mock()
-    sourceHandler = mock()
-    supportStateUpdater = mock()
+    actorDefinitionService = mockk()
+    uuidSupplier = mockk()
+    actorDefinitionHandlerHelper = mockk()
+    remoteDefinitionsProvider = mockk()
+    sourceHandler = mockk()
+    supportStateUpdater = mockk()
     workspaceId = UUID.randomUUID()
     organizationId = UUID.randomUUID()
     sourceDefinition = generateSourceDefinition()
     sourceDefinitionVersion = generateVersionFromSourceDefinition(sourceDefinition)
     sourceDefinitionWithOptionals = generateSourceDefinitionWithOptionals()
     sourceDefinitionVersionWithOptionals = generateSourceDefinitionVersionWithOptionals(sourceDefinitionWithOptionals)
-    featureFlagClient = mock<TestClient>()
-    actorDefinitionVersionHelper = mock()
-    airbyteCompatibleConnectorsValidator = mock()
-    licenseEntitlementChecker = mock()
-    sourceService = mock()
-    workspaceService = mock()
+    featureFlagClient = mockk<TestClient>()
+    actorDefinitionVersionHelper = mockk()
+    airbyteCompatibleConnectorsValidator = mockk()
+    licenseEntitlementChecker = mockk()
+    sourceService = mockk()
+    workspaceService = mockk()
 
     sourceDefinitionsHandler =
       SourceDefinitionsHandler(
@@ -147,6 +142,15 @@ internal class SourceDefinitionsHandlerTest {
         licenseEntitlementChecker,
         apiPojoConverters,
       )
+
+    every { actorDefinitionService.writeActorDefinitionWorkspaceGrant(any(), any(), any()) } just Runs
+    every { actorDefinitionService.deleteActorDefinitionWorkspaceGrant(any(), any(), any()) } just Runs
+    every { actorDefinitionHandlerHelper.validateVersionSupport(any(), any(), any()) } just Runs
+    every { sourceService.writeCustomConnectorMetadata(any(), any(), any(), any()) } just Runs
+    every { sourceService.writeConnectorMetadata(any(), any(), any()) } just Runs
+    every { sourceService.updateStandardSourceDefinition(any()) } just Runs
+    every { sourceHandler.deleteSource(any<SourceRead>()) } just Runs
+    every { supportStateUpdater.updateSupportStatesForSourceDefinition(any()) } just Runs
   }
 
   private fun generateSourceDefinition(): StandardSourceDefinition =
@@ -218,112 +222,112 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("listSourceDefinition should return the right list")
-  @Throws(IOException::class, URISyntaxException::class)
   fun testListSourceDefinitions() {
     val sourceDefinition2 = generateSourceDefinition()
     val sourceDefinitionVersion2 = generateVersionFromSourceDefinition(sourceDefinition2)
 
-    whenever(sourceService.listStandardSourceDefinitions(false))
-      .thenReturn(listOf(sourceDefinition, sourceDefinition2, sourceDefinitionWithOptionals))
-    whenever(
+    every { sourceService.listStandardSourceDefinitions(false) } returns listOf(sourceDefinition, sourceDefinition2, sourceDefinitionWithOptionals)
+    every {
       actorDefinitionService.getActorDefinitionVersions(
         listOf(
           sourceDefinition.defaultVersionId,
           sourceDefinition2.defaultVersionId,
           sourceDefinitionWithOptionals.defaultVersionId,
         ),
-      ),
-    ).thenReturn(
+      )
+    } returns
       listOf(
         sourceDefinitionVersion,
         sourceDefinitionVersion2,
         sourceDefinitionVersionWithOptionals,
-      ),
-    )
+      )
 
     val expectedSourceDefinitionRead1 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .cdkVersion(null)
-        .lastPublished(null)
-        .metrics(null)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        cdkVersion = null,
+        lastPublished = null,
+        metrics = null,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val expectedSourceDefinitionRead2 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition2.sourceDefinitionId)
-        .name(sourceDefinition2.name)
-        .dockerRepository(sourceDefinitionVersion2.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion2.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion2.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion2.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion2.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion2.releaseDate))
-        .cdkVersion(null)
-        .lastPublished(null)
-        .metrics(null)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition2.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion2.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition2.sourceDefinitionId,
+        name = sourceDefinition2.name,
+        dockerRepository = sourceDefinitionVersion2.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion2.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion2.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion2.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion2.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion2.releaseDate),
+        cdkVersion = null,
+        lastPublished = null,
+        metrics = null,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition2.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion2.language,
+      )
 
     val expectedSourceDefinitionReadWithOpts =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinitionWithOptionals.sourceDefinitionId)
-        .name(sourceDefinitionWithOptionals.name)
-        .dockerRepository(sourceDefinitionVersionWithOptionals.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersionWithOptionals.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersionWithOptionals.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersionWithOptionals.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersionWithOptionals.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersionWithOptionals.releaseDate))
-        .cdkVersion(sourceDefinitionVersionWithOptionals.cdkVersion)
-        .lastPublished(apiPojoConverters.toOffsetDateTime(sourceDefinitionVersionWithOptionals.lastPublished))
-        .metrics(sourceDefinitionWithOptionals.metrics)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersionWithOptionals.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinitionWithOptionals.sourceDefinitionId,
+        name = sourceDefinitionWithOptionals.name,
+        dockerRepository = sourceDefinitionVersionWithOptionals.dockerRepository,
+        dockerImageTag = sourceDefinitionVersionWithOptionals.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersionWithOptionals.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersionWithOptionals.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersionWithOptionals.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersionWithOptionals.releaseDate),
+        cdkVersion = sourceDefinitionVersionWithOptionals.cdkVersion,
+        lastPublished = apiPojoConverters.toOffsetDateTime(sourceDefinitionVersionWithOptionals.lastPublished),
+        metrics = sourceDefinitionWithOptionals.metrics,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersionWithOptionals.language,
+      )
 
     val actualSourceDefinitionReadList = sourceDefinitionsHandler.listSourceDefinitions()
 
@@ -339,102 +343,97 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("listSourceDefinitionsForWorkspace should return the right list")
-  @Throws(IOException::class, URISyntaxException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testListSourceDefinitionsForWorkspace() {
     val sourceDefinition2 = generateSourceDefinition()
     val sourceDefinitionVersion2 = generateVersionFromSourceDefinition(sourceDefinition2)
 
-    whenever(
+    every {
       featureFlagClient.boolVariation(
-        eq(HideActorDefinitionFromList),
+        HideActorDefinitionFromList,
         any(),
-      ),
-    ).thenReturn(false)
-    whenever(sourceService.listPublicSourceDefinitions(false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition))
-    whenever(sourceService.listGrantedSourceDefinitions(workspaceId, false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition2))
-    whenever(
+      )
+    } returns false
+    every { sourceService.listPublicSourceDefinitions(false) } returns listOf(sourceDefinition)
+    every { sourceService.listGrantedSourceDefinitions(workspaceId, false) } returns listOf(sourceDefinition2)
+    every {
       actorDefinitionVersionHelper.getSourceVersions(
         listOf(
           sourceDefinition,
           sourceDefinition2,
         ),
         workspaceId,
-      ),
-    ).thenReturn(
-      Map.of<UUID, ActorDefinitionVersion?>(
-        sourceDefinitionVersion.actorDefinitionId,
-        sourceDefinitionVersion,
-        sourceDefinitionVersion2.actorDefinitionId,
-        sourceDefinitionVersion2,
-      ),
-    )
-    whenever(workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true)).thenReturn(
+      )
+    } returns
+      mapOf(
+        sourceDefinitionVersion.actorDefinitionId to sourceDefinitionVersion,
+        sourceDefinitionVersion2.actorDefinitionId to sourceDefinitionVersion2,
+      )
+    every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true) } returns
       StandardWorkspace().withOrganizationId(
         UUID.randomUUID(),
-      ),
-    )
-    whenever(
+      )
+    every {
       licenseEntitlementChecker.checkEntitlements(
         any(),
-        eq(Entitlement.SOURCE_CONNECTOR),
-        eq(listOf(sourceDefinition.sourceDefinitionId)),
-      ),
-    ).thenReturn(mapOf(sourceDefinition.sourceDefinitionId to true))
+        Entitlement.SOURCE_CONNECTOR,
+        listOf(sourceDefinition.sourceDefinitionId),
+      )
+    } returns mapOf(sourceDefinition.sourceDefinitionId to true)
 
     val expectedSourceDefinitionRead1 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val expectedSourceDefinitionRead2 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition2.sourceDefinitionId)
-        .name(sourceDefinition2.name)
-        .dockerRepository(sourceDefinitionVersion2.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion2.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion2.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion2.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion2.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion2.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition2.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion2.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition2.sourceDefinitionId,
+        name = sourceDefinition2.name,
+        dockerRepository = sourceDefinitionVersion2.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion2.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion2.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion2.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion2.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion2.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition2.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion2.language,
+      )
 
     val actualSourceDefinitionReadList =
-      sourceDefinitionsHandler.listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+      sourceDefinitionsHandler.listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
 
     Assertions.assertEquals(
       listOf<SourceDefinitionRead?>(expectedSourceDefinitionRead1, expectedSourceDefinitionRead2),
@@ -444,70 +443,60 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("listSourceDefinitionsForWorkspace should return the right list, filtering out hidden connectors")
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testListSourceDefinitionsForWorkspaceWithHiddenConnectors() {
     val hiddenSourceDefinition = generateSourceDefinition()
     val sourceDefinition2 = generateSourceDefinition()
     val sourceDefinitionVersion2 = generateVersionFromSourceDefinition(sourceDefinition2)
 
-    whenever(
+    every {
       featureFlagClient.boolVariation(
-        eq(HideActorDefinitionFromList),
+        HideActorDefinitionFromList,
         any(),
-      ),
-    ).thenReturn(false)
-    whenever(
+      )
+    } returns false
+    every {
       featureFlagClient.boolVariation(
         HideActorDefinitionFromList,
         Multi(listOf(SourceDefinition(hiddenSourceDefinition.sourceDefinitionId), Workspace(workspaceId))),
-      ),
-    ).thenReturn(true)
+      )
+    } returns true
 
-    whenever(sourceService.listPublicSourceDefinitions(false))
-      .thenReturn(listOf<StandardSourceDefinition>(hiddenSourceDefinition, sourceDefinition))
-    whenever(sourceService.listGrantedSourceDefinitions(workspaceId, false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition2))
-    whenever(
+    every { sourceService.listPublicSourceDefinitions(false) } returns listOf(hiddenSourceDefinition, sourceDefinition)
+    every { sourceService.listGrantedSourceDefinitions(workspaceId, false) } returns listOf(sourceDefinition2)
+    every {
       actorDefinitionVersionHelper.getSourceVersions(
         listOf(
           sourceDefinition,
           sourceDefinition2,
         ),
         workspaceId,
-      ),
-    ).thenReturn(
-      Map.of<UUID, ActorDefinitionVersion?>(
-        sourceDefinitionVersion.actorDefinitionId,
-        sourceDefinitionVersion,
-        sourceDefinitionVersion2.actorDefinitionId,
-        sourceDefinitionVersion2,
-      ),
-    )
-    whenever(workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true)).thenReturn(
+      )
+    } returns
+      mapOf(
+        sourceDefinitionVersion.actorDefinitionId to sourceDefinitionVersion,
+        sourceDefinitionVersion2.actorDefinitionId to sourceDefinitionVersion2,
+      )
+    every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true) } returns
       StandardWorkspace().withOrganizationId(
         UUID.randomUUID(),
-      ),
-    )
-    whenever(
+      )
+    every {
       licenseEntitlementChecker.checkEntitlements(
         any(),
-        eq(Entitlement.SOURCE_CONNECTOR),
-        eq(
-          listOf(
-            hiddenSourceDefinition.sourceDefinitionId,
-            sourceDefinition.sourceDefinitionId,
-          ),
+        Entitlement.SOURCE_CONNECTOR,
+        listOf(
+          hiddenSourceDefinition.sourceDefinitionId,
+          sourceDefinition.sourceDefinitionId,
         ),
-      ),
-    ).thenReturn(
+      )
+    } returns
       mapOf(
         sourceDefinition.sourceDefinitionId to true,
         hiddenSourceDefinition.sourceDefinitionId to true,
-      ),
-    )
+      )
 
     val actualSourceDefinitionReadList =
-      sourceDefinitionsHandler.listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+      sourceDefinitionsHandler.listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
 
     val expectedIds =
       listOf(sourceDefinition.sourceDefinitionId, sourceDefinition2.sourceDefinitionId)
@@ -515,73 +504,61 @@ internal class SourceDefinitionsHandlerTest {
     Assertions.assertTrue(
       expectedIds.containsAll(
         actualSourceDefinitionReadList.sourceDefinitions
-          .stream()
-          .map<UUID?> { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId }
-          .toList(),
+          .map { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId },
       ),
     )
   }
 
   @Test
   @DisplayName("listSourceDefinitionsForWorkspace should return the right list, filtering out unentitled connectors")
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testListSourceDefinitionsForWorkspaceWithUnentitledConnectors() {
     val unentitledSourceDefinition = generateSourceDefinition()
     val sourceDefinition2 = generateSourceDefinition()
     val sourceDefinitionVersion2 = generateVersionFromSourceDefinition(sourceDefinition2)
 
-    whenever(
+    every {
       featureFlagClient.boolVariation(
-        eq(HideActorDefinitionFromList),
+        HideActorDefinitionFromList,
         any(),
-      ),
-    ).thenReturn(false)
-    whenever(sourceService.listPublicSourceDefinitions(false))
-      .thenReturn(listOf<StandardSourceDefinition>(unentitledSourceDefinition, sourceDefinition))
-    whenever(sourceService.listGrantedSourceDefinitions(workspaceId, false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition2))
-    whenever(
+      )
+    } returns false
+    every { sourceService.listPublicSourceDefinitions(false) } returns listOf(unentitledSourceDefinition, sourceDefinition)
+    every { sourceService.listGrantedSourceDefinitions(workspaceId, false) } returns listOf(sourceDefinition2)
+    every {
       actorDefinitionVersionHelper.getSourceVersions(
         listOf(
           sourceDefinition,
           sourceDefinition2,
         ),
         workspaceId,
-      ),
-    ).thenReturn(
-      Map.of<UUID, ActorDefinitionVersion?>(
-        sourceDefinitionVersion.actorDefinitionId,
-        sourceDefinitionVersion,
-        sourceDefinitionVersion2.actorDefinitionId,
-        sourceDefinitionVersion2,
-      ),
-    )
-    whenever(workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true)).thenReturn(
+      )
+    } returns
+      mapOf(
+        sourceDefinitionVersion.actorDefinitionId to sourceDefinitionVersion,
+        sourceDefinitionVersion2.actorDefinitionId to sourceDefinitionVersion2,
+      )
+    every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true) } returns
       StandardWorkspace().withOrganizationId(
         UUID.randomUUID(),
-      ),
-    )
+      )
 
-    whenever(
+    every {
       licenseEntitlementChecker.checkEntitlements(
         any(),
-        eq(Entitlement.SOURCE_CONNECTOR),
-        eq(
-          listOf(
-            unentitledSourceDefinition.sourceDefinitionId,
-            sourceDefinition.sourceDefinitionId,
-          ),
+        Entitlement.SOURCE_CONNECTOR,
+        listOf(
+          unentitledSourceDefinition.sourceDefinitionId,
+          sourceDefinition.sourceDefinitionId,
         ),
-      ),
-    ).thenReturn(
+      )
+    } returns
       mapOf(
         sourceDefinition.sourceDefinitionId to true,
         unentitledSourceDefinition.sourceDefinitionId to false,
-      ),
-    )
+      )
 
     val actualSourceDefinitionReadList =
-      sourceDefinitionsHandler.listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId))
+      sourceDefinitionsHandler.listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId))
 
     val expectedIds =
       listOf(sourceDefinition.sourceDefinitionId, sourceDefinition2.sourceDefinitionId)
@@ -589,99 +566,97 @@ internal class SourceDefinitionsHandlerTest {
     Assertions.assertTrue(
       expectedIds.containsAll(
         actualSourceDefinitionReadList.sourceDefinitions
-          .stream()
-          .map<UUID?> { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId }
-          .toList(),
+          .map { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId },
       ),
     )
   }
 
   @Test
   @DisplayName("listPrivateSourceDefinitions should return the right list")
-  @Throws(IOException::class, URISyntaxException::class)
   fun testListPrivateSourceDefinitions() {
     val sourceDefinition2 = generateSourceDefinition()
     val sourceDefinitionVersion2 = generateVersionFromSourceDefinition(sourceDefinition2)
 
-    whenever(
+    every {
       sourceService.listGrantableSourceDefinitions(
         workspaceId,
         false,
-      ),
-    ).thenReturn(
-      listOf<MutableMap.MutableEntry<StandardSourceDefinition, Boolean>>(
-        Map.entry<StandardSourceDefinition, Boolean>(sourceDefinition, false),
-        Map.entry<StandardSourceDefinition, Boolean>(sourceDefinition2, true),
-      ),
-    )
-    whenever(
+      )
+    } returns
+      mapOf(
+        sourceDefinition to false,
+        sourceDefinition2 to true,
+      ).entries.toList()
+    every {
       actorDefinitionService.getActorDefinitionVersions(
         listOf(
           sourceDefinition.defaultVersionId,
           sourceDefinition2.defaultVersionId,
         ),
-      ),
-    ).thenReturn(listOf(sourceDefinitionVersion, sourceDefinitionVersion2))
+      )
+    } returns listOf(sourceDefinitionVersion, sourceDefinitionVersion2)
 
     val expectedSourceDefinitionRead1 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val expectedSourceDefinitionRead2 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition2.sourceDefinitionId)
-        .name(sourceDefinition2.name)
-        .dockerRepository(sourceDefinitionVersion2.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion2.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion2.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion2.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion2.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion2.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition2.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion2.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition2.sourceDefinitionId,
+        name = sourceDefinition2.name,
+        dockerRepository = sourceDefinitionVersion2.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion2.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion2.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion2.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion2.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion2.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition2.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion2.language,
+      )
 
     val expectedSourceDefinitionOptInRead1 =
-      PrivateSourceDefinitionRead().sourceDefinition(expectedSourceDefinitionRead1).granted(false)
+      PrivateSourceDefinitionRead(sourceDefinition = expectedSourceDefinitionRead1, granted = false)
 
     val expectedSourceDefinitionOptInRead2 =
-      PrivateSourceDefinitionRead().sourceDefinition(expectedSourceDefinitionRead2).granted(true)
+      PrivateSourceDefinitionRead(sourceDefinition = expectedSourceDefinitionRead2, granted = true)
 
     val actualSourceDefinitionOptInReadList =
       sourceDefinitionsHandler.listPrivateSourceDefinitions(
-        WorkspaceIdRequestBody().workspaceId(workspaceId),
+        WorkspaceIdRequestBody(workspaceId = workspaceId),
       )
 
     Assertions.assertEquals(
@@ -692,37 +667,35 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("getSourceDefinition should return the right source")
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, URISyntaxException::class)
   fun testGetSourceDefinition() {
-    whenever(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId, true))
-      .thenReturn(sourceDefinition)
-    whenever(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId, true) } returns sourceDefinition
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
 
     val expectedSourceDefinitionRead =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val actualSourceDefinitionRead =
       sourceDefinitionsHandler.getSourceDefinition(sourceDefinition.sourceDefinitionId, true)
@@ -732,15 +705,14 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("getSourceDefinitionForWorkspace should throw an exception for a missing grant")
-  @Throws(IOException::class)
   fun testGetDefinitionWithoutGrantForWorkspace() {
-    whenever(workspaceService.workspaceCanUseDefinition(sourceDefinition.sourceDefinitionId, workspaceId))
-      .thenReturn(false)
+    every { workspaceService.workspaceCanUseDefinition(sourceDefinition.sourceDefinitionId, workspaceId) } returns false
 
     val sourceDefinitionIdWithWorkspaceId =
-      SourceDefinitionIdWithWorkspaceId()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .workspaceId(workspaceId)
+      SourceDefinitionIdWithWorkspaceId(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        workspaceId = workspaceId,
+      )
 
     Assertions.assertThrows(
       IdNotFoundKnownException::class.java,
@@ -749,40 +721,37 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("getSourceDefinitionForScope should throw an exception for a missing grant")
-  @Throws(IOException::class)
   fun testGetDefinitionWithoutGrantForScope() {
-    whenever(
+    every {
       actorDefinitionService.scopeCanUseDefinition(
         sourceDefinition.sourceDefinitionId,
         workspaceId,
         ScopeType.WORKSPACE.value(),
-      ),
-    ).thenReturn(
-      false,
-    )
+      )
+    } returns false
     val actorDefinitionIdWithScopeForWorkspace =
-      ActorDefinitionIdWithScope()
-        .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-        .scopeId(workspaceId)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.WORKSPACE)
+      ActorDefinitionIdWithScope(
+        actorDefinitionId = sourceDefinition.sourceDefinitionId,
+        scopeId = workspaceId,
+        scopeType = KotlinScopeType.WORKSPACE,
+      )
     Assertions.assertThrows(
       IdNotFoundKnownException::class.java,
     ) { sourceDefinitionsHandler.getSourceDefinitionForScope(actorDefinitionIdWithScopeForWorkspace) }
 
-    whenever(
+    every {
       actorDefinitionService.scopeCanUseDefinition(
         sourceDefinition.sourceDefinitionId,
         organizationId,
         ScopeType.ORGANIZATION.value(),
-      ),
-    ).thenReturn(
-      false,
-    )
+      )
+    } returns false
     val actorDefinitionIdWithScopeForOrganization =
-      ActorDefinitionIdWithScope()
-        .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-        .scopeId(organizationId)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.ORGANIZATION)
+      ActorDefinitionIdWithScope(
+        actorDefinitionId = sourceDefinition.sourceDefinitionId,
+        scopeId = organizationId,
+        scopeType = KotlinScopeType.ORGANIZATION,
+      )
     Assertions.assertThrows(
       IdNotFoundKnownException::class.java,
     ) { sourceDefinitionsHandler.getSourceDefinitionForScope(actorDefinitionIdWithScopeForOrganization) }
@@ -790,44 +759,42 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("getSourceDefinitionForWorkspace should return the source definition if the grant exists")
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, URISyntaxException::class)
   fun testGetDefinitionWithGrantForWorkspace() {
-    whenever(workspaceService.workspaceCanUseDefinition(sourceDefinition.sourceDefinitionId, workspaceId))
-      .thenReturn(true)
-    whenever(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId, true))
-      .thenReturn(sourceDefinition)
-    whenever(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+    every { workspaceService.workspaceCanUseDefinition(sourceDefinition.sourceDefinitionId, workspaceId) } returns true
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId, true) } returns sourceDefinition
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
 
     val expectedSourceDefinitionRead =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val sourceDefinitionIdWithWorkspaceId =
-      SourceDefinitionIdWithWorkspaceId()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .workspaceId(workspaceId)
+      SourceDefinitionIdWithWorkspaceId(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        workspaceId = workspaceId,
+      )
 
     val actualSourceDefinitionRead =
       sourceDefinitionsHandler
@@ -838,65 +805,56 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("getSourceDefinitionForScope should return the source definition if the grant exists")
-  @Throws(
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-    IOException::class,
-    URISyntaxException::class,
-    ConfigNotFoundException::class,
-  )
   fun testGetDefinitionWithGrantForScope() {
-    whenever(
+    every {
       actorDefinitionService.scopeCanUseDefinition(
         sourceDefinition.sourceDefinitionId,
         workspaceId,
         ScopeType.WORKSPACE.value(),
-      ),
-    ).thenReturn(true)
-    whenever(
+      )
+    } returns true
+    every {
       actorDefinitionService.scopeCanUseDefinition(
         sourceDefinition.sourceDefinitionId,
         organizationId,
         ScopeType.ORGANIZATION.value(),
-      ),
-    ).thenReturn(
-      true,
-    )
-    whenever(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId, true))
-      .thenReturn(sourceDefinition)
-    whenever(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+      )
+    } returns true
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId, true) } returns sourceDefinition
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
 
     val expectedSourceDefinitionRead =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val actorDefinitionIdWithScopeForWorkspace =
-      ActorDefinitionIdWithScope()
-        .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-        .scopeId(workspaceId)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.WORKSPACE)
+      ActorDefinitionIdWithScope(
+        actorDefinitionId = sourceDefinition.sourceDefinitionId,
+        scopeId = workspaceId,
+        scopeType = KotlinScopeType.WORKSPACE,
+      )
 
     val actualSourceDefinitionReadForWorkspace =
       sourceDefinitionsHandler.getSourceDefinitionForScope(
@@ -905,10 +863,11 @@ internal class SourceDefinitionsHandlerTest {
     Assertions.assertEquals(expectedSourceDefinitionRead, actualSourceDefinitionReadForWorkspace)
 
     val actorDefinitionIdWithScopeForOrganization =
-      ActorDefinitionIdWithScope()
-        .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-        .scopeId(organizationId)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.ORGANIZATION)
+      ActorDefinitionIdWithScope(
+        actorDefinitionId = sourceDefinition.sourceDefinitionId,
+        scopeId = organizationId,
+        scopeType = KotlinScopeType.ORGANIZATION,
+      )
 
     val actualSourceDefinitionReadForOrganization =
       sourceDefinitionsHandler.getSourceDefinitionForScope(
@@ -919,171 +878,178 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("createCustomSourceDefinition should correctly create a sourceDefinition")
-  @Throws(URISyntaxException::class, IOException::class)
   fun testCreateCustomSourceDefinition() {
     val newSourceDefinition = generateSourceDefinition()
     val sourceDefinitionVersion = generateCustomVersionFromSourceDefinition(sourceDefinition)
 
-    whenever<UUID?>(uuidSupplier.get()).thenReturn(newSourceDefinition.sourceDefinitionId)
+    every { uuidSupplier.get() } returns newSourceDefinition.sourceDefinitionId
 
     val create =
-      SourceDefinitionCreate()
-        .name(newSourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(newSourceDefinition.icon)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(newSourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        )
+      SourceDefinitionCreate(
+        name = newSourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = newSourceDefinition.icon,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = newSourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+      )
 
     val customCreate =
-      CustomSourceDefinitionCreate()
-        .sourceDefinition(create)
-        .workspaceId(workspaceId)
+      CustomSourceDefinitionCreate(sourceDefinition = create, workspaceId = workspaceId)
 
-    whenever(
-      actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(
-        create.dockerRepository,
-        create.dockerImageTag,
-        create.documentationUrl,
-        customCreate.workspaceId,
-      ),
-    ).thenReturn(sourceDefinitionVersion)
-
-    val expectedRead =
-      SourceDefinitionRead()
-        .name(newSourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .sourceDefinitionId(newSourceDefinition.sourceDefinitionId)
-        .icon(null)
-        .protocolVersion(DEFAULT_PROTOCOL_VERSION)
-        .custom(true)
-        .supportLevel(io.airbyte.api.model.generated.SupportLevel.COMMUNITY)
-        .releaseStage(io.airbyte.api.model.generated.ReleaseStage.CUSTOM)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(newSourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
-
-    val actualRead = sourceDefinitionsHandler.createCustomSourceDefinition(customCreate)
-
-    Assertions.assertEquals(expectedRead, actualRead)
-    verify(actorDefinitionHandlerHelper).defaultDefinitionVersionFromCreate(
-      create.dockerRepository,
-      create.dockerImageTag,
-      create.documentationUrl,
-      customCreate.workspaceId,
-    )
-    verify(sourceService).writeCustomConnectorMetadata(
-      newSourceDefinition
-        .withCustom(true)
-        .withDefaultVersionId(null)
-        .withIconUrl(null),
-      sourceDefinitionVersion,
-      workspaceId,
-      ScopeType.WORKSPACE,
-    )
-
-    verifyNoMoreInteractions(actorDefinitionHandlerHelper)
-  }
-
-  @Test
-  @DisplayName("createCustomSourceDefinition should correctly create a sourceDefinition for a workspace and organization using scopes")
-  @Throws(URISyntaxException::class, IOException::class)
-  fun testCreateCustomSourceDefinitionUsingScopes() {
-    val newSourceDefinition = generateSourceDefinition()
-    val sourceDefinitionVersion = generateCustomVersionFromSourceDefinition(sourceDefinition)
-
-    whenever<UUID?>(uuidSupplier.get()).thenReturn(newSourceDefinition.sourceDefinitionId)
-
-    val create =
-      SourceDefinitionCreate()
-        .name(newSourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(newSourceDefinition.icon)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(newSourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        )
-
-    val customCreateForWorkspace =
-      CustomSourceDefinitionCreate()
-        .sourceDefinition(create)
-        .scopeId(workspaceId)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.WORKSPACE)
-        .workspaceId(null) // scopeType and scopeId should be sufficient to resolve to the expected workspaceId
-
-    whenever(
+    every {
       actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(
         create.dockerRepository,
         create.dockerImageTag,
         create.documentationUrl,
         workspaceId,
-      ),
-    ).thenReturn(sourceDefinitionVersion)
+      )
+    } returns sourceDefinitionVersion
 
     val expectedRead =
-      SourceDefinitionRead()
-        .name(newSourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .sourceDefinitionId(newSourceDefinition.sourceDefinitionId)
-        .icon(null)
-        .protocolVersion(DEFAULT_PROTOCOL_VERSION)
-        .custom(true)
-        .supportLevel(io.airbyte.api.model.generated.SupportLevel.COMMUNITY)
-        .releaseStage(io.airbyte.api.model.generated.ReleaseStage.CUSTOM)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(newSourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        name = newSourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        sourceDefinitionId = newSourceDefinition.sourceDefinitionId,
+        icon = null,
+        protocolVersion = DEFAULT_PROTOCOL_VERSION,
+        custom = true,
+        supportLevel = KotlinSupportLevel.COMMUNITY,
+        releaseStage = KotlinReleaseStage.CUSTOM,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = newSourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
+
+    val actualRead = sourceDefinitionsHandler.createCustomSourceDefinition(customCreate)
+
+    Assertions.assertEquals(expectedRead, actualRead)
+    verify(exactly = 1) {
+      actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(
+        create.dockerRepository,
+        create.dockerImageTag,
+        create.documentationUrl,
+        workspaceId,
+      )
+    }
+    verify(exactly = 1) {
+      sourceService.writeCustomConnectorMetadata(
+        newSourceDefinition
+          .withCustom(true)
+          .withDefaultVersionId(null)
+          .withIconUrl(null),
+        sourceDefinitionVersion,
+        workspaceId,
+        ScopeType.WORKSPACE,
+      )
+    }
+
+    confirmVerified(actorDefinitionHandlerHelper)
+  }
+
+  @Test
+  @DisplayName("createCustomSourceDefinition should correctly create a sourceDefinition for a workspace and organization using scopes")
+  fun testCreateCustomSourceDefinitionUsingScopes() {
+    val newSourceDefinition = generateSourceDefinition()
+    val sourceDefinitionVersion = generateCustomVersionFromSourceDefinition(sourceDefinition)
+
+    every { uuidSupplier.get() } returns newSourceDefinition.sourceDefinitionId
+
+    val create =
+      SourceDefinitionCreate(
+        name = newSourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = newSourceDefinition.icon,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = newSourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+      )
+
+    val customCreateForWorkspace =
+      CustomSourceDefinitionCreate(
+        sourceDefinition = create,
+        scopeId = workspaceId,
+        scopeType = KotlinScopeType.WORKSPACE,
+        workspaceId = null,
+      ) // scopeType and scopeId should be sufficient to resolve to the expected workspaceId
+
+    every {
+      actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(
+        create.dockerRepository,
+        create.dockerImageTag,
+        create.documentationUrl,
+        workspaceId,
+      )
+    } returns sourceDefinitionVersion
+
+    val expectedRead =
+      SourceDefinitionRead(
+        name = newSourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        sourceDefinitionId = newSourceDefinition.sourceDefinitionId,
+        icon = null,
+        protocolVersion = DEFAULT_PROTOCOL_VERSION,
+        custom = true,
+        supportLevel = KotlinSupportLevel.COMMUNITY,
+        releaseStage = KotlinReleaseStage.CUSTOM,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = newSourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val actualRead =
       sourceDefinitionsHandler.createCustomSourceDefinition(customCreateForWorkspace)
 
     Assertions.assertEquals(expectedRead, actualRead)
-    verify(actorDefinitionHandlerHelper).defaultDefinitionVersionFromCreate(
-      create.dockerRepository,
-      create.dockerImageTag,
-      create.documentationUrl,
-      workspaceId,
-    )
-    verify(sourceService).writeCustomConnectorMetadata(
-      newSourceDefinition
-        .withCustom(true)
-        .withDefaultVersionId(null)
-        .withIconUrl(null),
-      sourceDefinitionVersion,
-      workspaceId,
-      ScopeType.WORKSPACE,
-    )
+    verify(exactly = 1) {
+      actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(
+        create.dockerRepository,
+        create.dockerImageTag,
+        create.documentationUrl,
+        workspaceId,
+      )
+    }
+    verify(exactly = 1) {
+      sourceService.writeCustomConnectorMetadata(
+        newSourceDefinition
+          .withCustom(true)
+          .withDefaultVersionId(null)
+          .withIconUrl(null),
+        sourceDefinitionVersion,
+        workspaceId,
+        ScopeType.WORKSPACE,
+      )
+    }
 
     // TODO: custom connectors for organizations are not currently supported. Jobs currently require an
     // explicit workspace ID to resolve a dataplane group where the job should run. We can uncomment
@@ -1096,23 +1062,23 @@ internal class SourceDefinitionsHandlerTest {
     // CustomSourceDefinitionCreate()
     // .sourceDefinition(create)
     // .scopeId(organizationId)
-    // .scopeType(io.airbyte.api.model.generated.ScopeType.ORGANIZATION);
+    // .scopeType(KotlinScopeType.ORGANIZATION);
     //
-    // when(actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(create.getDockerRepository(),
-    // create.getDockerImageTag(),
-    // create.getDocumentationUrl(),
+    // when(actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(create.dockerRepository,
+    // create.dockerImageTag,
+    // create.documentationUrl,
     // null))
     // .thenReturn(sourceDefinitionVersion);
     //
     // sourceDefinitionsHandler.createCustomSourceDefinition(customCreateForOrganization);
     //
-    // verify(actorDefinitionHandlerHelper).defaultDefinitionVersionFromCreate(create.getDockerRepository(),
-    // create.getDockerImageTag(),
-    // create.getDocumentationUrl(),
+    // verify(actorDefinitionHandlerHelper).defaultDefinitionVersionFromCreate(create.dockerRepository,
+    // create.dockerImageTag,
+    // create.documentationUrl,
     // null);
     // verify(sourceService).writeCustomConnectorMetadata(newSourceDefinition.withCustom(true).withDefaultVersionId(null),
     // sourceDefinitionVersion, organizationId, ScopeType.ORGANIZATION);
-    verifyNoMoreInteractions(actorDefinitionHandlerHelper)
+    confirmVerified(actorDefinitionHandlerHelper)
   }
 
   @Test
@@ -1122,78 +1088,73 @@ internal class SourceDefinitionsHandlerTest {
         "if defaultDefinitionVersionFromCreate throws unsupported protocol version error"
     ),
   )
-  @Throws(URISyntaxException::class, IOException::class)
   fun testCreateCustomSourceDefinitionShouldCheckProtocolVersion() {
     val newSourceDefinition = generateSourceDefinition()
     val sourceDefinitionVersion = generateVersionFromSourceDefinition(newSourceDefinition)
 
     val create =
-      SourceDefinitionCreate()
-        .name(newSourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(newSourceDefinition.icon)
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(newSourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        )
+      SourceDefinitionCreate(
+        name = newSourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = newSourceDefinition.icon,
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = newSourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+      )
 
     val customCreate =
-      CustomSourceDefinitionCreate()
-        .sourceDefinition(create)
-        .workspaceId(workspaceId)
+      CustomSourceDefinitionCreate(sourceDefinition = create, workspaceId = workspaceId)
 
-    whenever<ActorDefinitionVersion?>(
+    every {
       actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(
         create.dockerRepository,
         create.dockerImageTag,
         create.documentationUrl,
-        customCreate.workspaceId,
-      ),
-    ).thenThrow(UnsupportedProtocolVersionException::class.java)
-    whenever<UUID?>(uuidSupplier.get()).thenReturn(UUID.randomUUID())
-    Assertions.assertThrows<UnsupportedProtocolVersionException?>(
+        workspaceId,
+      )
+    } throws UnsupportedProtocolVersionException(Version("1.0.0"), Version("1.0.0"), Version("1.0.0"))
+
+    every { uuidSupplier.get() } returns UUID.randomUUID()
+    Assertions.assertThrows(
       UnsupportedProtocolVersionException::class.java,
     ) { sourceDefinitionsHandler.createCustomSourceDefinition(customCreate) }
 
-    verify(actorDefinitionHandlerHelper).defaultDefinitionVersionFromCreate(
-      create.dockerRepository,
-      create.dockerImageTag,
-      create.documentationUrl,
-      customCreate.workspaceId,
-    )
-    verify(sourceService, never()).writeCustomConnectorMetadata(
-      any(),
-      any(),
-      any(),
-      any(),
-    )
+    verify(exactly = 1) {
+      actorDefinitionHandlerHelper.defaultDefinitionVersionFromCreate(
+        create.dockerRepository,
+        create.dockerImageTag,
+        create.documentationUrl,
+        workspaceId,
+      )
+    }
+    verify(exactly = 0) {
+      sourceService.writeCustomConnectorMetadata(
+        any(),
+        any(),
+        any(),
+        any(),
+      )
+    }
 
-    verifyNoMoreInteractions(actorDefinitionHandlerHelper)
+    confirmVerified(actorDefinitionHandlerHelper)
   }
 
   @Test
   @DisplayName("updateSourceDefinition should correctly update a sourceDefinition")
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    URISyntaxException::class,
-    ConfigNotFoundException::class,
-  )
   fun testUpdateSource() {
-    whenever(
+    every {
       airbyteCompatibleConnectorsValidator.validate(
         any(),
         any(),
-      ),
-    ).thenReturn(ConnectorPlatformCompatibilityValidationResult(true, ""))
+      )
+    } returns ConnectorPlatformCompatibilityValidationResult(true, "")
 
     val newDockerImageTag = "averydifferenttag"
     val updatedSource =
@@ -1206,76 +1167,82 @@ internal class SourceDefinitionsHandlerTest {
     val persistedUpdatedSource =
       clone<StandardSourceDefinition>(updatedSource).withDefaultVersionId(updatedSourceDefVersion.versionId)
 
-    whenever(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId))
-      .thenReturn(sourceDefinition) // Call at the beginning of the method
-      .thenReturn(persistedUpdatedSource) // Call after we've persisted
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId) } returnsMany
+      listOf(
+        sourceDefinition, // Call at the beginning of the method
+        persistedUpdatedSource, // Call after we've persisted
+      )
 
-    whenever(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
 
-    whenever(
+    every {
       actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
         sourceDefinitionVersion,
         ActorType.SOURCE,
         newDockerImageTag,
         sourceDefinition.custom,
         workspaceId,
-      ),
-    ).thenReturn(updatedSourceDefVersion)
+      )
+    } returns updatedSourceDefVersion
 
     val breakingChanges = generateBreakingChangesFromSourceDefinition(updatedSource)
-    whenever(
+    every {
       actorDefinitionHandlerHelper.getBreakingChanges(
         updatedSourceDefVersion,
         ActorType.SOURCE,
-      ),
-    ).thenReturn(breakingChanges)
+      )
+    } returns breakingChanges
 
     val sourceRead =
       sourceDefinitionsHandler.updateSourceDefinition(
-        SourceDefinitionUpdate()
-          .sourceDefinitionId(this.sourceDefinition.sourceDefinitionId)
-          .dockerImageTag(newDockerImageTag)
-          .workspaceId(workspaceId),
+        SourceDefinitionUpdate(
+          sourceDefinitionId = this.sourceDefinition.sourceDefinitionId,
+          dockerImageTag = newDockerImageTag,
+          workspaceId = workspaceId,
+        ),
       )
 
     val expectedSourceDefinitionRead =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(newDockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = newDockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     Assertions.assertEquals(expectedSourceDefinitionRead, sourceRead)
-    verify(actorDefinitionHandlerHelper).defaultDefinitionVersionFromUpdate(
-      sourceDefinitionVersion,
-      ActorType.SOURCE,
-      newDockerImageTag,
-      sourceDefinition.custom,
-      workspaceId,
-    )
-    verify(actorDefinitionHandlerHelper).getBreakingChanges(updatedSourceDefVersion, ActorType.SOURCE)
-    verify(sourceService).writeConnectorMetadata(updatedSource, updatedSourceDefVersion, breakingChanges)
-    verify(supportStateUpdater).updateSupportStatesForSourceDefinition(persistedUpdatedSource)
-    verifyNoMoreInteractions(actorDefinitionHandlerHelper, supportStateUpdater)
+    verify(exactly = 1) {
+      actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
+        sourceDefinitionVersion,
+        ActorType.SOURCE,
+        newDockerImageTag,
+        sourceDefinition.custom,
+        workspaceId,
+      )
+    }
+    verify(exactly = 1) { actorDefinitionHandlerHelper.getBreakingChanges(updatedSourceDefVersion, ActorType.SOURCE) }
+    verify(exactly = 1) { sourceService.writeConnectorMetadata(updatedSource, updatedSourceDefVersion, breakingChanges) }
+    verify(exactly = 1) { supportStateUpdater.updateSupportStatesForSourceDefinition(persistedUpdatedSource) }
+    verify(exactly = 1) { actorDefinitionHandlerHelper.validateVersionSupport(any(), any(), any()) }
+    confirmVerified(actorDefinitionHandlerHelper, supportStateUpdater)
   }
 
   @Test
@@ -1283,13 +1250,12 @@ internal class SourceDefinitionsHandlerTest {
   fun testBuildSourceDefinitionUpdateNameNonCustom() {
     val existingSourceDefinition = sourceDefinition
 
-    val sourceDefinitionUpdate =
-      SourceDefinitionUpdate()
-        .sourceDefinitionId(existingSourceDefinition.sourceDefinitionId)
-        .name("Some name that gets ignored")
-
     val newSourceDefinition =
-      sourceDefinitionsHandler.buildSourceDefinitionUpdate(existingSourceDefinition, sourceDefinitionUpdate)
+      sourceDefinitionsHandler.buildSourceDefinitionUpdate(
+        currentSourceDefinition = existingSourceDefinition,
+        name = "Some name that gets ignored",
+        resourceRequirements = null,
+      )
 
     Assertions.assertEquals(newSourceDefinition.name, existingSourceDefinition.name)
   }
@@ -1300,13 +1266,12 @@ internal class SourceDefinitionsHandlerTest {
     val newName = "My new connector name"
     val existingCustomSourceDefinition = generateSourceDefinition().withCustom(true)
 
-    val sourceDefinitionUpdate =
-      SourceDefinitionUpdate()
-        .sourceDefinitionId(existingCustomSourceDefinition.sourceDefinitionId)
-        .name(newName)
-
     val newSourceDefinition =
-      sourceDefinitionsHandler.buildSourceDefinitionUpdate(existingCustomSourceDefinition, sourceDefinitionUpdate)
+      sourceDefinitionsHandler.buildSourceDefinitionUpdate(
+        currentSourceDefinition = existingCustomSourceDefinition,
+        name = newName,
+        resourceRequirements = null,
+      )
 
     Assertions.assertEquals(newSourceDefinition.name, newName)
   }
@@ -1318,21 +1283,16 @@ internal class SourceDefinitionsHandlerTest {
         "if defaultDefinitionVersionFromUpdate throws unsupported protocol version error"
     ),
   )
-  @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testOutOfProtocolRangeUpdateSource() {
-    whenever<ConnectorPlatformCompatibilityValidationResult?>(
-      airbyteCompatibleConnectorsValidator.validate(any(), any()),
-    ).thenReturn(ConnectorPlatformCompatibilityValidationResult(true, ""))
-    whenever<StandardSourceDefinition?>(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId))
-      .thenReturn(sourceDefinition)
-    whenever<StandardSourceDefinition?>(
+    every { airbyteCompatibleConnectorsValidator.validate(any(), any()) } returns ConnectorPlatformCompatibilityValidationResult(true, "")
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId) } returns sourceDefinition
+    every {
       sourceService.getStandardSourceDefinition(
         sourceDefinition.sourceDefinitionId,
         true,
-      ),
-    ).thenReturn(sourceDefinition)
-    whenever<ActorDefinitionVersion?>(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+      )
+    } returns sourceDefinition
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
     val currentSource =
       sourceDefinitionsHandler
         .getSourceDefinition(sourceDefinition.sourceDefinitionId, true)
@@ -1340,41 +1300,47 @@ internal class SourceDefinitionsHandlerTest {
     val newDockerImageTag = "averydifferenttagforprotocolversion"
     Assertions.assertNotEquals(newDockerImageTag, currentTag)
 
-    whenever<ActorDefinitionVersion?>(
+    every {
       actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
         sourceDefinitionVersion,
         ActorType.SOURCE,
         newDockerImageTag,
         sourceDefinition.custom,
         workspaceId,
-      ),
-    ).thenThrow(UnsupportedProtocolVersionException::class.java)
+      )
+    } throws UnsupportedProtocolVersionException(Version("1.0.0"), Version("1.0.0"), Version("1.0.0"))
 
-    Assertions.assertThrows<UnsupportedProtocolVersionException?>(
+    Assertions.assertThrows(
       UnsupportedProtocolVersionException::class.java,
     ) {
       sourceDefinitionsHandler.updateSourceDefinition(
-        SourceDefinitionUpdate()
-          .sourceDefinitionId(this.sourceDefinition.sourceDefinitionId)
-          .dockerImageTag(newDockerImageTag)
-          .workspaceId(workspaceId),
+        SourceDefinitionUpdate(
+          sourceDefinitionId = this.sourceDefinition.sourceDefinitionId,
+          dockerImageTag = newDockerImageTag,
+          workspaceId = workspaceId,
+        ),
       )
     }
 
-    verify(actorDefinitionHandlerHelper).defaultDefinitionVersionFromUpdate(
-      sourceDefinitionVersion,
-      ActorType.SOURCE,
-      newDockerImageTag,
-      sourceDefinition.custom,
-      workspaceId,
-    )
-    verify(sourceService, never()).writeConnectorMetadata(
-      any(),
-      any(),
-      any(),
-    )
+    verify(exactly = 1) {
+      actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
+        sourceDefinitionVersion,
+        ActorType.SOURCE,
+        newDockerImageTag,
+        sourceDefinition.custom,
+        workspaceId,
+      )
+    }
+    verify(exactly = 0) {
+      sourceService.writeConnectorMetadata(
+        any(),
+        any(),
+        any(),
+      )
+    }
 
-    verifyNoMoreInteractions(actorDefinitionHandlerHelper)
+    verify(exactly = 1) { actorDefinitionHandlerHelper.validateVersionSupport(any(), any(), any()) }
+    confirmVerified(actorDefinitionHandlerHelper)
   }
 
   @Test
@@ -1384,195 +1350,206 @@ internal class SourceDefinitionsHandlerTest {
         "if Airbyte version is unsupported"
     ),
   )
-  @Throws(ConfigNotFoundException::class, IOException::class, JsonValidationException::class)
   fun testUnsupportedAirbyteVersionUpdateSource() {
-    whenever(
-      airbyteCompatibleConnectorsValidator.validate(
+    every {
+      actorDefinitionHandlerHelper.validateVersionSupport(
         any(),
-        eq("12.4.0"),
-      ),
-    ).thenReturn(ConnectorPlatformCompatibilityValidationResult(false, ""))
-    whenever(
+        "12.4.0",
+        ActorType.SOURCE,
+      )
+    } throws BadRequestProblem()
+    every {
       sourceService.getStandardSourceDefinition(
         sourceDefinition.sourceDefinitionId,
         true,
-      ),
-    ).thenReturn(sourceDefinition)
-    whenever(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+      )
+    } returns sourceDefinition
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
     val currentSource = sourceDefinitionsHandler.getSourceDefinition(sourceDefinition.sourceDefinitionId, true)
     val currentTag = currentSource.dockerImageTag
     val newDockerImageTag = "12.4.0"
     Assertions.assertNotEquals(newDockerImageTag, currentTag)
 
-    Assertions.assertThrows<BadRequestProblem?>(BadRequestProblem::class.java) {
+    Assertions.assertThrows(BadRequestProblem::class.java) {
       sourceDefinitionsHandler.updateSourceDefinition(
-        SourceDefinitionUpdate()
-          .sourceDefinitionId(this.sourceDefinition.sourceDefinitionId)
-          .dockerImageTag(newDockerImageTag),
+        SourceDefinitionUpdate(
+          sourceDefinitionId = this.sourceDefinition.sourceDefinitionId,
+          dockerImageTag = newDockerImageTag,
+          workspaceId = UUID.randomUUID(),
+        ),
       )
     }
-    verify(sourceService, never()).writeConnectorMetadata(
-      any(),
-      any(),
-      any(),
-    )
+    verify(exactly = 0) {
+      sourceService.writeConnectorMetadata(
+        any(),
+        any(),
+        any(),
+      )
+    }
 
-    verifyNoMoreInteractions(actorDefinitionHandlerHelper)
+    verify(exactly = 1) { actorDefinitionHandlerHelper.validateVersionSupport(any(), any(), any()) }
+    confirmVerified(actorDefinitionHandlerHelper)
   }
 
   @Test
   @DisplayName("deleteSourceDefinition should correctly delete a sourceDefinition")
-  @Throws(
-    ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-  )
   fun testDeleteSourceDefinition() {
     val updatedSourceDefinition = clone<StandardSourceDefinition>(this.sourceDefinition).withTombstone(true)
-    val newSourceDefinition = SourceRead()
+    val newSourceDefinition =
+      SourceRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        sourceId = UUID.randomUUID(),
+        workspaceId = UUID.randomUUID(),
+        connectionConfiguration = jsonNode(emptyMap<String, Any>()),
+        name = "source",
+        sourceName = sourceDefinition.name,
+        createdAt = 1L,
+      )
 
-    whenever(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId))
-      .thenReturn(sourceDefinition)
-    whenever(sourceHandler.listSourcesForSourceDefinition(sourceDefinition.sourceDefinitionId))
-      .thenReturn(SourceReadList().sources(mutableListOf<@Valid SourceRead?>(newSourceDefinition)))
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId) } returns sourceDefinition
+    every { sourceHandler.listSourcesForSourceDefinition(sourceDefinition.sourceDefinitionId) } returns
+      SourceReadList(sources = listOf(newSourceDefinition))
 
     Assertions.assertFalse(sourceDefinition.tombstone)
 
     sourceDefinitionsHandler.deleteSourceDefinition(sourceDefinition.sourceDefinitionId)
 
-    verify(sourceHandler).deleteSource(newSourceDefinition)
-    verify(sourceService).updateStandardSourceDefinition(updatedSourceDefinition)
+    verify(exactly = 1) { sourceHandler.deleteSource(newSourceDefinition) }
+    verify(exactly = 1) { sourceService.updateStandardSourceDefinition(updatedSourceDefinition) }
   }
 
   @Test
   @DisplayName("grantSourceDefinitionToWorkspace should correctly create a workspace grant")
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, URISyntaxException::class)
   fun testGrantSourceDefinitionToWorkspace() {
-    whenever(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId))
-      .thenReturn(sourceDefinition)
-    whenever(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId) } returns sourceDefinition
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
 
     val expectedSourceDefinitionRead =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val expectedPrivateSourceDefinitionRead =
-      PrivateSourceDefinitionRead().sourceDefinition(expectedSourceDefinitionRead).granted(true)
+      PrivateSourceDefinitionRead(sourceDefinition = expectedSourceDefinitionRead, granted = true)
 
     val actualPrivateSourceDefinitionRead =
       sourceDefinitionsHandler.grantSourceDefinitionToWorkspaceOrOrganization(
-        ActorDefinitionIdWithScope()
-          .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-          .scopeId(workspaceId)
-          .scopeType(io.airbyte.api.model.generated.ScopeType.WORKSPACE),
+        ActorDefinitionIdWithScope(
+          actorDefinitionId = sourceDefinition.sourceDefinitionId,
+          scopeId = workspaceId,
+          scopeType = KotlinScopeType.WORKSPACE,
+        ),
       )
 
     Assertions.assertEquals(expectedPrivateSourceDefinitionRead, actualPrivateSourceDefinitionRead)
-    verify(actorDefinitionService)
-      .writeActorDefinitionWorkspaceGrant(sourceDefinition.sourceDefinitionId, workspaceId, ScopeType.WORKSPACE)
+    verify(exactly = 1) {
+      actorDefinitionService.writeActorDefinitionWorkspaceGrant(sourceDefinition.sourceDefinitionId, workspaceId, ScopeType.WORKSPACE)
+    }
   }
 
   @Test
   @DisplayName("grantSourceDefinitionToWorkspace should correctly create an organization grant")
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, URISyntaxException::class)
   fun testGrantSourceDefinitionToOrganization() {
-    whenever(sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId))
-      .thenReturn(sourceDefinition)
-    whenever(actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId))
-      .thenReturn(sourceDefinitionVersion)
+    every { sourceService.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId) } returns sourceDefinition
+    every { actorDefinitionService.getActorDefinitionVersion(sourceDefinition.defaultVersionId) } returns sourceDefinitionVersion
 
     val expectedSourceDefinitionRead =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val expectedPrivateSourceDefinitionRead =
-      PrivateSourceDefinitionRead().sourceDefinition(expectedSourceDefinitionRead).granted(true)
+      PrivateSourceDefinitionRead(sourceDefinition = expectedSourceDefinitionRead, granted = true)
 
     val actualPrivateSourceDefinitionRead =
       sourceDefinitionsHandler.grantSourceDefinitionToWorkspaceOrOrganization(
-        ActorDefinitionIdWithScope()
-          .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-          .scopeId(organizationId)
-          .scopeType(io.airbyte.api.model.generated.ScopeType.ORGANIZATION),
+        ActorDefinitionIdWithScope(
+          actorDefinitionId = sourceDefinition.sourceDefinitionId,
+          scopeId = organizationId,
+          scopeType = KotlinScopeType.ORGANIZATION,
+        ),
       )
 
     Assertions.assertEquals(expectedPrivateSourceDefinitionRead, actualPrivateSourceDefinitionRead)
-    verify(actorDefinitionService).writeActorDefinitionWorkspaceGrant(
-      sourceDefinition.sourceDefinitionId,
-      organizationId,
-      ScopeType.ORGANIZATION,
-    )
+    verify(exactly = 1) {
+      actorDefinitionService.writeActorDefinitionWorkspaceGrant(
+        sourceDefinition.sourceDefinitionId,
+        organizationId,
+        ScopeType.ORGANIZATION,
+      )
+    }
   }
 
   @Test
   @DisplayName("revokeSourceDefinition should correctly delete a workspace grant and organization grant")
-  @Throws(IOException::class)
   fun testRevokeSourceDefinition() {
     sourceDefinitionsHandler.revokeSourceDefinition(
-      ActorDefinitionIdWithScope()
-        .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-        .scopeId(workspaceId)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.WORKSPACE),
+      ActorDefinitionIdWithScope(
+        actorDefinitionId = sourceDefinition.sourceDefinitionId,
+        scopeId = workspaceId,
+        scopeType = KotlinScopeType.WORKSPACE,
+      ),
     )
-    verify(actorDefinitionService)
-      .deleteActorDefinitionWorkspaceGrant(sourceDefinition.sourceDefinitionId, workspaceId, ScopeType.WORKSPACE)
+    verify(exactly = 1) {
+      actorDefinitionService.deleteActorDefinitionWorkspaceGrant(sourceDefinition.sourceDefinitionId, workspaceId, ScopeType.WORKSPACE)
+    }
 
     sourceDefinitionsHandler.revokeSourceDefinition(
-      ActorDefinitionIdWithScope()
-        .actorDefinitionId(sourceDefinition.sourceDefinitionId)
-        .scopeId(organizationId)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.ORGANIZATION),
+      ActorDefinitionIdWithScope(
+        actorDefinitionId = sourceDefinition.sourceDefinitionId,
+        scopeId = organizationId,
+        scopeType = KotlinScopeType.ORGANIZATION,
+      ),
     )
-    verify(actorDefinitionService).deleteActorDefinitionWorkspaceGrant(
-      sourceDefinition.sourceDefinitionId,
-      organizationId,
-      ScopeType.ORGANIZATION,
-    )
+    verify(exactly = 1) {
+      actorDefinitionService.deleteActorDefinitionWorkspaceGrant(
+        sourceDefinition.sourceDefinitionId,
+        organizationId,
+        ScopeType.ORGANIZATION,
+      )
+    }
   }
 
   @Test
@@ -1597,11 +1574,10 @@ internal class SourceDefinitionsHandlerTest {
         .withReleaseDate(todayDateString)
         .withResourceRequirements(ScopedResourceRequirements().withDefault(ResourceRequirements().withCpuRequest("2")))
         .withLanguage("python")
-    whenever(remoteDefinitionsProvider.getSourceDefinitions()).thenReturn(
-      mutableListOf<ConnectorRegistrySourceDefinition>(
+    every { remoteDefinitionsProvider.getSourceDefinitions() } returns
+      mutableListOf(
         registrySourceDefinition!!,
-      ),
-    )
+      )
 
     val expectedRead =
       sourceDefinitionsHandler.buildSourceDefinitionRead(
@@ -1609,7 +1585,7 @@ internal class SourceDefinitionsHandlerTest {
         ConnectorRegistryConverters.toActorDefinitionVersion(registrySourceDefinition),
       )
 
-    Assertions.assertEquals(expectedRead.supportLevel, io.airbyte.api.model.generated.SupportLevel.NONE)
+    Assertions.assertEquals(expectedRead.supportLevel, KotlinSupportLevel.NONE)
   }
 
   @Nested
@@ -1637,14 +1613,12 @@ internal class SourceDefinitionsHandlerTest {
           .withReleaseDate(todayDateString)
           .withResourceRequirements(ScopedResourceRequirements().withDefault(ResourceRequirements().withCpuRequest("2")))
           .withLanguage("python")
-      whenever(remoteDefinitionsProvider.getSourceDefinitions()).thenReturn(
-        mutableListOf<ConnectorRegistrySourceDefinition>(registrySourceDefinition!!),
-      )
+      every { remoteDefinitionsProvider.getSourceDefinitions() } returns mutableListOf(registrySourceDefinition!!)
 
       val sourceDefinitionReadList = sourceDefinitionsHandler.listLatestSourceDefinitions().sourceDefinitions
       Assertions.assertEquals(1, sourceDefinitionReadList.size)
 
-      val sourceDefinitionRead = sourceDefinitionReadList.get(0)
+      val sourceDefinitionRead = sourceDefinitionReadList[0]
       val expectedRead =
         sourceDefinitionsHandler.buildSourceDefinitionRead(
           ConnectorRegistryConverters.toStandardSourceDefinition(registrySourceDefinition),
@@ -1657,112 +1631,105 @@ internal class SourceDefinitionsHandlerTest {
     @Test
     @DisplayName("returns empty collection if cannot find latest definitions")
     fun testHttpTimeout() {
-      whenever(remoteDefinitionsProvider.getSourceDefinitions()).thenThrow(
-        RuntimeException(),
-      )
+      every { remoteDefinitionsProvider.getSourceDefinitions() } throws RuntimeException()
       Assertions.assertEquals(0, sourceDefinitionsHandler.listLatestSourceDefinitions().sourceDefinitions.size)
     }
   }
 
   @Test
   @DisplayName("listSourceDefinitionsUsedByWorkspace should return the right list")
-  @Throws(IOException::class, URISyntaxException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testListSourceDefinitionsUsedByWorkspace() {
     val sourceDefinition2 = generateSourceDefinition()
     val sourceDefinitionVersion2 = generateVersionFromSourceDefinition(sourceDefinition2)
 
-    whenever(
+    every {
       featureFlagClient.boolVariation(
-        eq(HideActorDefinitionFromList),
+        HideActorDefinitionFromList,
         any(),
-      ),
-    ).thenReturn(false)
-    whenever(sourceService.listPublicSourceDefinitions(false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition))
-    whenever(sourceService.listGrantedSourceDefinitions(workspaceId, false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition2))
-    whenever(
+      )
+    } returns false
+    every { sourceService.listPublicSourceDefinitions(false) } returns listOf(sourceDefinition)
+    every { sourceService.listGrantedSourceDefinitions(workspaceId, false) } returns listOf(sourceDefinition2)
+    every {
       actorDefinitionVersionHelper.getSourceVersions(
         listOf(
           sourceDefinition,
           sourceDefinition2,
         ),
         workspaceId,
-      ),
-    ).thenReturn(
-      Map.of<UUID, ActorDefinitionVersion?>(
-        sourceDefinitionVersion.actorDefinitionId,
-        sourceDefinitionVersion,
-        sourceDefinitionVersion2.actorDefinitionId,
-        sourceDefinitionVersion2,
-      ),
-    )
-    whenever(workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true)).thenReturn(
+      )
+    } returns
+      mapOf(
+        sourceDefinitionVersion.actorDefinitionId to sourceDefinitionVersion,
+        sourceDefinitionVersion2.actorDefinitionId to sourceDefinitionVersion2,
+      )
+    every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true) } returns
       StandardWorkspace().withOrganizationId(
         UUID.randomUUID(),
-      ),
-    )
-    whenever(
+      )
+    every {
       licenseEntitlementChecker.checkEntitlements(
         any(),
-        eq(Entitlement.SOURCE_CONNECTOR),
-        eq(listOf(sourceDefinition.sourceDefinitionId)),
-      ),
-    ).thenReturn(mapOf(sourceDefinition.sourceDefinitionId to true))
+        Entitlement.SOURCE_CONNECTOR,
+        listOf(sourceDefinition.sourceDefinitionId),
+      )
+    } returns mapOf(sourceDefinition.sourceDefinitionId to true)
 
     val expectedSourceDefinitionRead1 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition.sourceDefinitionId)
-        .name(sourceDefinition.name)
-        .dockerRepository(sourceDefinitionVersion.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition.sourceDefinitionId,
+        name = sourceDefinition.name,
+        dockerRepository = sourceDefinitionVersion.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion.language,
+      )
 
     val expectedSourceDefinitionRead2 =
-      SourceDefinitionRead()
-        .sourceDefinitionId(sourceDefinition2.sourceDefinitionId)
-        .name(sourceDefinition2.name)
-        .dockerRepository(sourceDefinitionVersion2.dockerRepository)
-        .dockerImageTag(sourceDefinitionVersion2.dockerImageTag)
-        .documentationUrl(URI(sourceDefinitionVersion2.documentationUrl))
-        .icon(ICON_URL)
-        .supportLevel(
-          io.airbyte.api.model.generated.SupportLevel
-            .fromValue(sourceDefinitionVersion2.supportLevel.value()),
-        ).releaseStage(
-          io.airbyte.api.model.generated.ReleaseStage
-            .fromValue(sourceDefinitionVersion2.releaseStage.value()),
-        ).releaseDate(LocalDate.parse(sourceDefinitionVersion2.releaseDate))
-        .resourceRequirements(
-          io.airbyte.api.model.generated
-            .ScopedResourceRequirements()
-            ._default(
-              io.airbyte.api.model.generated
-                .ResourceRequirements()
-                .cpuRequest(sourceDefinition2.resourceRequirements.default.cpuRequest),
-            ).jobSpecific(mutableListOf<@Valid JobTypeResourceLimit?>()),
-        ).language(sourceDefinitionVersion2.language)
+      SourceDefinitionRead(
+        sourceDefinitionId = sourceDefinition2.sourceDefinitionId,
+        name = sourceDefinition2.name,
+        dockerRepository = sourceDefinitionVersion2.dockerRepository,
+        dockerImageTag = sourceDefinitionVersion2.dockerImageTag,
+        documentationUrl = URI(sourceDefinitionVersion2.documentationUrl),
+        icon = ICON_URL,
+        supportLevel =
+          KotlinSupportLevel
+            .decode(sourceDefinitionVersion2.supportLevel.value()),
+        releaseStage =
+          KotlinReleaseStage
+            .decode(sourceDefinitionVersion2.releaseStage.value()),
+        releaseDate = LocalDate.parse(sourceDefinitionVersion2.releaseDate),
+        resourceRequirements =
+          KotlinScopedResourceRequirements(
+            default =
+              KotlinResourceRequirements(
+                cpuRequest = sourceDefinition2.resourceRequirements.default.cpuRequest,
+              ),
+            jobSpecific = emptyList(),
+          ),
+        language = sourceDefinitionVersion2.language,
+      )
 
     val actualSourceDefinitionReadList =
       sourceDefinitionsHandler
-        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId).filterByUsed(false))
+        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId, filterByUsed = false))
 
     Assertions.assertEquals(
       listOf<SourceDefinitionRead?>(expectedSourceDefinitionRead1, expectedSourceDefinitionRead2),
@@ -1772,88 +1739,76 @@ internal class SourceDefinitionsHandlerTest {
 
   @Test
   @DisplayName("listSourceDefinitionsUsedByWorkspace should return only used definitions when filterByUsed is true")
-  @Throws(IOException::class, ConfigNotFoundException::class, JsonValidationException::class)
   fun testListSourceDefinitionsUsedByWorkspaceWithFilterByUsedTrue() {
     val usedSourceDefinition = generateSourceDefinition()
     val usedSourceDefinitionVersion = generateVersionFromSourceDefinition(usedSourceDefinition)
 
-    whenever(sourceService.listSourceDefinitionsForWorkspace(workspaceId, false)).thenReturn(
-      listOf(usedSourceDefinition),
-    )
-    whenever(
+    every { sourceService.listSourceDefinitionsForWorkspace(workspaceId, false) } returns listOf(usedSourceDefinition)
+    every {
       actorDefinitionVersionHelper.getSourceVersions(
         listOf(
           usedSourceDefinition,
         ),
         workspaceId,
-      ),
-    ).thenReturn(Map.of<UUID, ActorDefinitionVersion?>(usedSourceDefinitionVersion.actorDefinitionId, usedSourceDefinitionVersion))
+      )
+    } returns mapOf(usedSourceDefinitionVersion.actorDefinitionId to usedSourceDefinitionVersion)
 
     val actualSourceDefinitionReadList =
       sourceDefinitionsHandler
-        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId).filterByUsed(true))
+        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId, filterByUsed = true))
 
     val expectedIds = listOf(usedSourceDefinition.sourceDefinitionId)
     Assertions.assertEquals(expectedIds.size, actualSourceDefinitionReadList.sourceDefinitions.size)
     Assertions.assertTrue(
       expectedIds.containsAll(
         actualSourceDefinitionReadList.sourceDefinitions
-          .stream()
-          .map<UUID?> { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId }
-          .toList(),
+          .map { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId },
       ),
     )
   }
 
   @Test
   @DisplayName("listSourceDefinitionsUsedByWorkspace should return all definitions when filterByUsed is false")
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testListSourceDefinitionsUsedByWorkspaceWithFilterByUsedFalse() {
     val sourceDefinition2 = generateSourceDefinition()
     val sourceDefinitionVersion2 = generateVersionFromSourceDefinition(sourceDefinition2)
 
-    whenever(
+    every {
       featureFlagClient.boolVariation(
-        eq(HideActorDefinitionFromList),
+        HideActorDefinitionFromList,
         any(),
-      ),
-    ).thenReturn(false)
-    whenever(sourceService.listPublicSourceDefinitions(false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition))
-    whenever(sourceService.listGrantedSourceDefinitions(workspaceId, false))
-      .thenReturn(listOf<StandardSourceDefinition>(sourceDefinition2))
-    whenever(
+      )
+    } returns false
+    every { sourceService.listPublicSourceDefinitions(false) } returns listOf(sourceDefinition)
+    every { sourceService.listGrantedSourceDefinitions(workspaceId, false) } returns listOf(sourceDefinition2)
+    every {
       actorDefinitionVersionHelper.getSourceVersions(
         listOf(
           sourceDefinition,
           sourceDefinition2,
         ),
         workspaceId,
-      ),
-    ).thenReturn(
-      Map.of<UUID, ActorDefinitionVersion?>(
-        sourceDefinitionVersion.actorDefinitionId,
-        sourceDefinitionVersion,
-        sourceDefinitionVersion2.actorDefinitionId,
-        sourceDefinitionVersion2,
-      ),
-    )
-    whenever(workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true)).thenReturn(
+      )
+    } returns
+      mapOf(
+        sourceDefinitionVersion.actorDefinitionId to sourceDefinitionVersion,
+        sourceDefinitionVersion2.actorDefinitionId to sourceDefinitionVersion2,
+      )
+    every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true) } returns
       StandardWorkspace().withOrganizationId(
         UUID.randomUUID(),
-      ),
-    )
-    whenever(
+      )
+    every {
       licenseEntitlementChecker.checkEntitlements(
         any(),
-        eq(Entitlement.SOURCE_CONNECTOR),
-        eq(listOf(sourceDefinition.sourceDefinitionId)),
-      ),
-    ).thenReturn(mapOf(sourceDefinition.sourceDefinitionId to true))
+        Entitlement.SOURCE_CONNECTOR,
+        listOf(sourceDefinition.sourceDefinitionId),
+      )
+    } returns mapOf(sourceDefinition.sourceDefinitionId to true)
 
     val actualSourceDefinitionReadList =
       sourceDefinitionsHandler
-        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody().workspaceId(workspaceId).filterByUsed(false))
+        .listSourceDefinitionsForWorkspace(WorkspaceIdActorDefinitionRequestBody(workspaceId = workspaceId, filterByUsed = false))
 
     val expectedIds =
       listOf(sourceDefinition.sourceDefinitionId, sourceDefinition2.sourceDefinitionId)
@@ -1861,9 +1816,7 @@ internal class SourceDefinitionsHandlerTest {
     Assertions.assertTrue(
       expectedIds.containsAll(
         actualSourceDefinitionReadList.sourceDefinitions
-          .stream()
-          .map<UUID?> { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId }
-          .toList(),
+          .map { obj: SourceDefinitionRead? -> obj!!.sourceDefinitionId },
       ),
     )
   }

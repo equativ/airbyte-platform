@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.protocol
@@ -14,13 +14,10 @@ import io.airbyte.config.SyncMode
 import io.airbyte.config.helpers.CatalogTransforms
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
-import java.io.IOException
-import java.util.List
 import java.util.function.Function
 
 internal class CatalogTransformsTest {
   @Test
-  @Throws(IOException::class)
   fun testResetCatalogSyncModeReplacement() {
     val catalog = Resources.read("catalogs/simple_catalog.json")
     val configuredAirbyteCatalog =
@@ -29,7 +26,7 @@ internal class CatalogTransformsTest {
         ConfiguredAirbyteCatalog::class.java,
       )
     val streamDescriptor = StreamDescriptor().withName("pokemon")
-    val streamsToReset = List.of(streamDescriptor)
+    val streamsToReset = listOf(streamDescriptor)
 
     CatalogTransforms.updateCatalogForReset(streamsToReset, configuredAirbyteCatalog)
 
@@ -52,7 +49,6 @@ internal class CatalogTransformsTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testResetCatalogSyncModeReplacementMultipleStreams() {
     val catalog = Resources.read("catalogs/multiple_stream_catalog.json")
     val configuredAirbyteCatalog =
@@ -63,7 +59,7 @@ internal class CatalogTransformsTest {
     val streamDescriptor = StreamDescriptor().withName("pokemon")
     val otherStreamDescriptor = StreamDescriptor().withName("other")
     val otherStreamDescriptor2 = StreamDescriptor().withName("other2").withNamespace("namespace")
-    val streamsToReset = List.of(streamDescriptor)
+    val streamsToReset = listOf(streamDescriptor)
 
     CatalogTransforms.updateCatalogForReset(streamsToReset, configuredAirbyteCatalog)
 

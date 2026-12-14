@@ -82,6 +82,42 @@ Renders the temporal.prometheus.endpoint environment variable
 {{- end }}
 
 {{/*
+Renders the temporal.bindOnIp value
+*/}}
+{{- define "airbyte.temporal.bindOnIp" }}
+    {{- .Values.temporal.bindOnIp | default "0.0.0.0" }}
+{{- end }}
+
+{{/*
+Renders the temporal.bindOnIp environment variable
+*/}}
+{{- define "airbyte.temporal.bindOnIp.env" }}
+- name: BIND_ON_IP
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: BIND_ON_IP
+{{- end }}
+
+{{/*
+Renders the temporal.temporalBroadcastAddress value
+*/}}
+{{- define "airbyte.temporal.temporalBroadcastAddress" }}
+    {{- .Values.temporal.temporalBroadcastAddress | default "0.0.0.0" }}
+{{- end }}
+
+{{/*
+Renders the temporal.temporalBroadcastAddress environment variable
+*/}}
+{{- define "airbyte.temporal.temporalBroadcastAddress.env" }}
+- name: TEMPORAL_BROADCAST_ADDRESS
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: TEMPORAL_BROADCAST_ADDRESS
+{{- end }}
+
+{{/*
 Renders the set of all temporal environment variables
 */}}
 {{- define "airbyte.temporal.envs" }}
@@ -89,6 +125,8 @@ Renders the set of all temporal environment variables
 {{- include "airbyte.temporal.host.env" . }}
 {{- include "airbyte.temporal.configFilePath.env" . }}
 {{- include "airbyte.temporal.prometheus.endpoint.env" . }}
+{{- include "airbyte.temporal.bindOnIp.env" . }}
+{{- include "airbyte.temporal.temporalBroadcastAddress.env" . }}
 {{- end }}
 
 {{/*
@@ -99,6 +137,8 @@ AUTO_SETUP: {{ include "airbyte.temporal.autoSetup" . | quote }}
 TEMPORAL_HOST: {{ include "airbyte.temporal.host" . | quote }}
 DYNAMIC_CONFIG_FILE_PATH: {{ include "airbyte.temporal.configFilePath" . | quote }}
 PROMETHEUS_ENDPOINT: {{ include "airbyte.temporal.prometheus.endpoint" . | quote }}
+BIND_ON_IP: {{ include "airbyte.temporal.bindOnIp" . | quote }}
+TEMPORAL_BROADCAST_ADDRESS: {{ include "airbyte.temporal.temporalBroadcastAddress" . | quote }}
 {{- end }}
 
 {{/*
@@ -512,6 +552,69 @@ Renders the set of all temporal.cloud.credentials secret variables
 {{- define "airbyte.temporal.cloud.credentials.secrets" }}
 TEMPORAL_CLOUD_CLIENT_CERT: {{ include "airbyte.temporal.cloud.credentials.clientCert" . | quote }}
 TEMPORAL_CLOUD_CLIENT_KEY: {{ include "airbyte.temporal.cloud.credentials.clientKey" . | quote }}
+{{- end }}
+
+{{/*
+Renders the temporal.cloud.infra secret name
+*/}}
+{{- define "airbyte.temporal.cloud.infra.secretName" }}
+{{- if .Values.global.temporal.secretName }}
+    {{- .Values.global.temporal.secretName }}
+{{- else }}
+    {{- .Values.global.secretName | default (printf "%s-airbyte-secrets" .Release.Name) }}
+{{- end }}
+{{- end }}
+
+{{/*
+Renders the global.temporal.cloud.infra.host value
+*/}}
+{{- define "airbyte.temporal.cloud.infra.host" }}
+    {{- .Values.global.temporal.cloud.infra.host }}
+{{- end }}
+
+{{/*
+Renders the temporal.cloud.infra.host environment variable
+*/}}
+{{- define "airbyte.temporal.cloud.infra.host.env" }}
+- name: TEMPORAL_CLOUD_INFRA_HOST
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: TEMPORAL_CLOUD_INFRA_HOST
+{{- end }}
+
+{{/*
+Renders the global.temporal.cloud.infra.namespace value
+*/}}
+{{- define "airbyte.temporal.cloud.infra.namespace" }}
+    {{- .Values.global.temporal.cloud.infra.namespace }}
+{{- end }}
+
+{{/*
+Renders the temporal.cloud.infra.namespace environment variable
+*/}}
+{{- define "airbyte.temporal.cloud.infra.namespace.env" }}
+- name: TEMPORAL_CLOUD_INFRA_NAMESPACE
+  valueFrom:
+    configMapKeyRef:
+      name: {{ .Release.Name }}-airbyte-env
+      key: TEMPORAL_CLOUD_INFRA_NAMESPACE
+{{- end }}
+
+{{/*
+Renders the set of all temporal.cloud.infra environment variables
+*/}}
+{{- define "airbyte.temporal.cloud.infra.envs" }}
+{{- include "airbyte.temporal.cloud.infra.host.env" . }}
+{{- include "airbyte.temporal.cloud.infra.namespace.env" . }}
+{{- end }}
+
+{{/*
+Renders the set of all temporal.cloud.infra config map variables
+*/}}
+{{- define "airbyte.temporal.cloud.infra.configVars" }}
+TEMPORAL_CLOUD_INFRA_HOST: {{ include "airbyte.temporal.cloud.infra.host" . | quote }}
+TEMPORAL_CLOUD_INFRA_NAMESPACE: {{ include "airbyte.temporal.cloud.infra.namespace" . | quote }}
 {{- end }}
 
 {{/*

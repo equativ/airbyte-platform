@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods
@@ -15,12 +15,11 @@ import org.junit.jupiter.params.provider.CsvSource
 const val RANDOM_SUFFIX_PATTERN = "[a-z]{5}"
 
 internal class PodNameGeneratorTest {
-  private val namespace = "namespace"
   private lateinit var podNameGenerator: PodNameGenerator
 
   @BeforeEach
   fun setUp() {
-    podNameGenerator = PodNameGenerator(namespace = namespace)
+    podNameGenerator = PodNameGenerator()
   }
 
   @Test

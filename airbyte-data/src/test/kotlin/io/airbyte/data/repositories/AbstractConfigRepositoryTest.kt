@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.repositories
@@ -97,9 +97,14 @@ abstract class AbstractConfigRepositoryTest {
   val organizationRepository = context.getBean(OrganizationRepository::class.java)!!
   val workspaceRepository = context.getBean(WorkspaceRepository::class.java)!!
   val organizationPaymentConfigRepository = context.getBean(OrganizationPaymentConfigRepository::class.java)!!
+  val billingNotificationSettingsRepository = context.getBean(BillingNotificationSettingsRepository::class.java)!!
   val tagRepository = context.getBean(TagRepository::class.java)!!
   val dataplaneGroupRepository = context.getBean(DataplaneGroupRepository::class.java)!!
   val dataplaneRepository = context.getBean(DataplaneRepository::class.java)!!
+  val dataplaneHeartbeatLogRepository = context.getBean(DataplaneHeartbeatLogRepository::class.java)!!
+  val dataplaneDiagnosticRepository = context.getBean(DataplaneDiagnosticRepository::class.java)!!
+  val dataWorkerUsageReservationRepository = context.getBean(DataWorkerUsageReservationRepository::class.java)!!
+  val dataWorkerAllocatedCapacityRepository = context.getBean(DataWorkerAllocatedCapacityRepository::class.java)!!
   val secretConfigRepository = context.getBean(SecretConfigRepository::class.java)!!
   val secretStorageRepository = context.getBean(SecretStorageRepository::class.java)!!
   val secretReferenceRepository = context.getBean(SecretReferenceRepository::class.java)!!
@@ -107,4 +112,7 @@ abstract class AbstractConfigRepositoryTest {
   val actorRepository = context.getBean(ActorRepository::class.java)!!
   val actorDefinitionRepository = context.getBean(ActorDefinitionRepository::class.java)!!
   val ssoConfigRepository = context.getBean(SsoConfigRepository::class.java)!!
+  val organizationDomainVerificationRepository = context.getBean(OrganizationDomainVerificationRepository::class.java)!!
+  val privateLinkRepository = context.getBean(PrivateLinkRepository::class.java)!!
+  val dataplaneNetworkConfigRepository = context.getBean(DataplaneNetworkConfigRepository::class.java)!!
 }

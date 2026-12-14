@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pods.factories
@@ -7,7 +7,7 @@ package io.airbyte.workload.launcher.pods.factories
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.PlatformInitContainerImage
 import io.airbyte.featureflag.Workspace
-import io.airbyte.workers.pod.FileConstants
+import io.airbyte.micronaut.runtime.AirbyteConnectorConfig
 import io.airbyte.workload.launcher.constants.ContainerConstants
 import io.airbyte.workload.launcher.context.WorkloadSecurityContextProvider
 import io.airbyte.workload.launcher.pods.KubeContainerInfo
@@ -29,6 +29,7 @@ class InitContainerFactory(
   @Named("initEnvVars") private val envVars: List<EnvVar>,
   @Named("initContainerInfo") private val initContainerInfo: KubeContainerInfo,
   private val featureFlagClient: FeatureFlagClient,
+  private val airbyteConnectorConfig: AirbyteConnectorConfig,
 ) {
   internal fun create(
     resourceReqs: ResourceRequirements?,
@@ -45,7 +46,7 @@ class InitContainerFactory(
       .withName(ContainerConstants.INIT_CONTAINER_NAME)
       .withImage(resolvedImage)
       .withImagePullPolicy(initContainerInfo.pullPolicy)
-      .withWorkingDir(FileConstants.CONFIG_DIR)
+      .withWorkingDir(airbyteConnectorConfig.configDir)
       .withResources(resourceReqs)
       .withVolumeMounts(volumeMounts)
       .withSecurityContext(workloadSecurityContextProvider.rootlessContainerSecurityContext())

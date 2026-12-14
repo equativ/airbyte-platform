@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -7,26 +7,24 @@ package io.airbyte.config.persistence
 import io.airbyte.config.StreamDescriptor
 import io.airbyte.db.ContextQueryFunction
 import io.airbyte.test.utils.BaseConfigDatabaseTest
+import io.mockk.spyk
 import org.jooq.DSLContext
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.util.UUID
 
 internal class StreamResetPersistenceTest : BaseConfigDatabaseTest() {
   @BeforeEach
-  @Throws(Exception::class)
   fun setup() {
     truncateAllTables()
 
-    streamResetPersistence = Mockito.spy<StreamResetPersistence>(StreamResetPersistence(database))
+    streamResetPersistence = spyk(StreamResetPersistence(database))
   }
 
   @Test
-  @Throws(Exception::class)
   fun testCreateSameResetTwiceOnlyCreateItOnce() {
     val connectionId = UUID.randomUUID()
     val streamDescriptor1 = StreamDescriptor().withName("n1").withNamespace("ns2")
@@ -48,7 +46,6 @@ internal class StreamResetPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testCreateAndGetAndDeleteStreamResets() {
     val streamResetList: MutableList<StreamDescriptor> = ArrayList<StreamDescriptor>()
     val streamDescriptor1 = StreamDescriptor().withName("stream_name_1").withNamespace("stream_namespace_1")

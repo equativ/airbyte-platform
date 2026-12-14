@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.support
@@ -35,6 +35,11 @@ object AuthenticationHttpHeaders {
    * HTTP header that contains the job ID for authorization purposes.
    */
   const val JOB_ID_HEADER: String = AIRBYTE_HEADER_PREFIX + "Job-Id"
+
+  /**
+   * HTTP header that contains the job ID from a body field named `jobId`.
+   */
+  const val JOB_ID_ALT_HEADER: String = AIRBYTE_HEADER_PREFIX + "Job-Id-Alt"
 
   /**
    * HTTP header that contains the operation ID for authorization purposes.
@@ -75,6 +80,7 @@ object AuthenticationHttpHeaders {
   const val CONFIG_ID_HEADER: String = AIRBYTE_HEADER_PREFIX + "Config-Id"
 
   const val ORGANIZATION_ID_HEADER: String = AIRBYTE_HEADER_PREFIX + "Organization-Id"
+  const val ORGANIZATION_ID_SNAKE_CASE_HEADER: String = AIRBYTE_HEADER_PREFIX + "Organization-Id-Snake-Case"
   const val PERMISSION_ID_HEADER: String = AIRBYTE_HEADER_PREFIX + "Permission-Id"
   const val IS_PUBLIC_API_HEADER: String = AIRBYTE_HEADER_PREFIX + "Is-Public-Api"
 
@@ -88,4 +94,14 @@ object AuthenticationHttpHeaders {
    * HTTP header that contains the scope ID for authorization purposes.
    */
   const val SCOPE_ID_HEADER: String = AIRBYTE_HEADER_PREFIX + "Scope-Id"
+
+  /**
+   * HTTP header that contains the dataplane group ID for authorization purposes.
+   */
+  const val DATAPLANE_GROUP_ID_HEADER: String = AIRBYTE_HEADER_PREFIX + "Dataplane-Group-Id"
+
+  /**
+   * HTTP header that contains the dataplane ID for authorization purposes.
+   */
+  const val DATAPLANE_ID_HEADER: String = AIRBYTE_HEADER_PREFIX + "Dataplane-Id"
 }

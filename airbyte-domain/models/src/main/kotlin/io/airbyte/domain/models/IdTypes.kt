@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.domain.models
@@ -63,5 +63,20 @@ value class ActorId(
 
 @JvmInline
 value class DestinationCatalogId(
+  val value: UUID,
+)
+
+@JvmInline
+value class DataplaneId(
+  val value: UUID,
+)
+
+@JvmInline
+value class DataplaneGroupId(
+  val value: UUID,
+)
+
+@JvmInline
+value class GroupId(
   val value: UUID,
 )

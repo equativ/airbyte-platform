@@ -6,11 +6,16 @@ import { Button } from "components/ui/Button";
 import { DropdownMenu, DropdownMenuOptionType } from "components/ui/DropdownMenu";
 import { Icon } from "components/ui/Icon";
 
+import { useCurrentOrganizationId } from "area/organization/utils";
 import { useCurrentWorkspaceId } from "area/workspace/utils";
-import { useCreateDestinationDefinition, useCreateSourceDefinition } from "core/api";
+import {
+  useCreateDestinationDefinitionCommand,
+  useCreateSourceDefinitionCommand,
+  useDefaultWorkspaceInOrganization,
+} from "core/api";
 import { FeatureItem, useFeature } from "core/services/features";
+import { useModalService } from "core/services/Modal";
 import { Intent, useGeneratedIntent } from "core/utils/rbac";
-import { useModalService } from "hooks/services/Modal";
 import { ConnectorBuilderRoutePaths } from "pages/connectorBuilder/ConnectorBuilderRoutes";
 import { DestinationPaths, RoutePaths, SourcePaths } from "pages/routePaths";
 
@@ -33,11 +38,13 @@ export const AddNewConnectorButton: React.FC<AddNewConnectorButtonProps> = ({ ty
   const allowUploadCustomDockerImage =
     useFeature(FeatureItem.AllowUploadCustomImage) && hasUploadCustomConnectorPermissions;
   const navigate = useNavigate();
-  const workspaceId = useCurrentWorkspaceId();
+  const currentWorkspaceId = useCurrentWorkspaceId();
+  const defaultWorkspace = useDefaultWorkspaceInOrganization(useCurrentOrganizationId());
+  const workspaceId = currentWorkspaceId || defaultWorkspace?.workspaceId;
   const { openModal } = useModalService();
 
-  const { mutateAsync: createSourceDefinition } = useCreateSourceDefinition();
-  const { mutateAsync: createDestinationDefinition } = useCreateDestinationDefinition();
+  const { mutateAsync: createSourceDefinition } = useCreateSourceDefinitionCommand();
+  const { mutateAsync: createDestinationDefinition } = useCreateDestinationDefinitionCommand();
 
   const onSubmitSource = async (sourceDefinition: ConnectorDefinitionProps) => {
     const result = await createSourceDefinition(sourceDefinition);
@@ -88,7 +95,7 @@ export const AddNewConnectorButton: React.FC<AddNewConnectorButtonProps> = ({ ty
           options={[
             {
               as: "a",
-              href: `../../${RoutePaths.ConnectorBuilder}/${ConnectorBuilderRoutePaths.Create}`,
+              href: `/${RoutePaths.Workspaces}/${workspaceId}/${RoutePaths.ConnectorBuilder}/${ConnectorBuilderRoutePaths.Create}`,
               icon: <Icon type="wrench" />,
               displayName: formatMessage({ id: "admin.newConnector.build" }),
               internal: true,

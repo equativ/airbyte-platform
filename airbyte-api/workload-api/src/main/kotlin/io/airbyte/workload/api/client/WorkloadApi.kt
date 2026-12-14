@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.api.client
 
 import io.airbyte.workload.api.domain.ClaimResponse
+import io.airbyte.workload.api.domain.DataplaneLogUploadAuthorizationRequest
 import io.airbyte.workload.api.domain.ExpiredDeadlineWorkloadListRequest
+import io.airbyte.workload.api.domain.LogUploadAuthorization
 import io.airbyte.workload.api.domain.LongRunningWorkloadRequest
 import io.airbyte.workload.api.domain.Workload
 import io.airbyte.workload.api.domain.WorkloadCancelRequest
@@ -15,6 +17,8 @@ import io.airbyte.workload.api.domain.WorkloadDepthResponse
 import io.airbyte.workload.api.domain.WorkloadFailureRequest
 import io.airbyte.workload.api.domain.WorkloadHeartbeatRequest
 import io.airbyte.workload.api.domain.WorkloadLaunchedRequest
+import io.airbyte.workload.api.domain.WorkloadListActiveRequest
+import io.airbyte.workload.api.domain.WorkloadListActiveResponse
 import io.airbyte.workload.api.domain.WorkloadListRequest
 import io.airbyte.workload.api.domain.WorkloadListResponse
 import io.airbyte.workload.api.domain.WorkloadQueueCleanLimit
@@ -76,6 +80,16 @@ interface WorkloadApi {
     @Path("workloadId") workloadId: String,
   ): Call<Workload>
 
+  @POST("{workloadId}/log-upload-authorization")
+  fun workloadLogUploadAuthorization(
+    @Path("workloadId") workloadId: String,
+  ): Call<LogUploadAuthorization>
+
+  @POST("dataplane/log-upload-authorization")
+  fun dataplaneLogUploadAuthorization(
+    @Body dataplaneLogUploadAuthorizationRequest: DataplaneLogUploadAuthorizationRequest,
+  ): Call<LogUploadAuthorization>
+
   @PUT("heartbeat")
   fun workloadHeartbeat(
     @Body workloadHeartbeatRequest: WorkloadHeartbeatRequest,
@@ -85,6 +99,11 @@ interface WorkloadApi {
   fun workloadList(
     @Body workloadListRequest: WorkloadListRequest,
   ): Call<WorkloadListResponse>
+
+  @POST("list_active")
+  fun workloadListActive(
+    @Body workloadListActiveRequest: WorkloadListActiveRequest,
+  ): Call<WorkloadListActiveResponse>
 
   @POST("expired_deadline_list")
   fun workloadListWithExpiredDeadline(

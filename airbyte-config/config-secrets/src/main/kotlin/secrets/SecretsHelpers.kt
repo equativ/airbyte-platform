@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets
@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.databind.node.TextNode
-import com.google.common.annotations.VisibleForTesting
 import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.constants.AirbyteSecretConstants
 import io.airbyte.commons.json.JsonPaths
@@ -21,13 +20,9 @@ import io.airbyte.config.secrets.persistence.ReadOnlySecretPersistence
 import io.airbyte.config.secrets.persistence.SecretPersistence
 import io.airbyte.domain.models.SecretReferenceId
 import io.airbyte.domain.models.SecretStorageId
-import io.github.oshai.kotlinlogging.KotlinLogging
 import secrets.persistence.SecretCoordinateException
 import java.util.UUID
 import java.util.function.Supplier
-import kotlin.collections.set
-
-private val logger = KotlinLogging.logger {}
 
 /**
  * Contains most of the core logic surrounding secret coordinate extraction and insertion.
@@ -169,7 +164,7 @@ object SecretsHelpers {
    * Identical to [SecretsHelpers.splitAndUpdateConfig] with UUID supplier for testing.
    */
   @Deprecated("Use splitAndUpdateConfig() that takes in ConfigWithSecretReferences instead.")
-  @VisibleForTesting
+  @InternalForTesting
   fun splitAndUpdateConfig(
     uuidSupplier: Supplier<UUID>,
     secretBaseId: UUID,
@@ -252,7 +247,7 @@ object SecretsHelpers {
    * This returns all the unique path to the airbyte secrets based on a schema spec. The path will be
    * return in an ascending alphabetical order.
    */
-  @VisibleForTesting
+  @InternalForTesting
   fun getSortedSecretPaths(spec: JsonNode): List<String> =
     JsonSchemas
       .collectPathsThatMeetCondition(
@@ -346,11 +341,18 @@ object SecretsHelpers {
     secretBasePrefix: String,
   ): Map<String, AirbyteManagedCoordinateAndRawValue> =
     buildMap {
+      val retainedCoordinates =
+        newFullConfig.processedSecrets.values
+          .mapNotNull { it.secretCoordinate }
+          .toSet()
       newFullConfig.processedSecrets.forEach { (path, processedSecretNode) ->
         processedSecretNode.rawValue?.let { rawValue ->
           // If there is an existing secret reference, attempt to extract its AirbyteManagedSecretCoordinate.
           val persistedNode = persistedPartialConfig?.referencedSecrets?.get(path)
-          val existingCoordinate = persistedNode?.secretCoordinate as? AirbyteManagedSecretCoordinate
+          // The old secret may still be referenced at another array position. Give the replacement
+          // its own base, so a later rotation cannot overwrite that secret's next version.
+          val existingCoordinate =
+            (persistedNode?.secretCoordinate as? AirbyteManagedSecretCoordinate)?.takeUnless { it in retainedCoordinates }
 
           // Create a new coordinate.
           val coordinate =
@@ -418,7 +420,6 @@ object SecretsHelpers {
    * @return a json string containing the secret value or a JSON
    * @throws SecretCoordinateException when a secret at that coordinate is not available in the persistence
    */
-  @Throws(SecretCoordinateException::class)
   private fun getOrThrowSecretValue(
     secretPersistence: ReadOnlySecretPersistence,
     coordinate: SecretCoordinate,
@@ -455,7 +456,7 @@ object SecretsHelpers {
    * previous config
    * @return a coordinate (versioned reference to where the secret is stored in the persistence)
    */
-  @VisibleForTesting
+  @InternalForTesting
   fun createNewAirbyteManagedSecretCoordinate(
     secretBasePrefix: String,
     secretReader: ReadOnlySecretPersistence,
@@ -565,12 +566,18 @@ object SecretsHelpers {
       return secretRefConfigs
     }
 
+    /**
+     * Recursively searches a config for any secret reference IDs and returns them as a set.
+     * This will not return secret reference IDs that are already inlined (i.e. those that have a
+     * secret storage ID field).
+     */
     fun getSecretReferenceIdsFromConfig(config: JsonNode): Set<UUID> {
       val secretRefIds = mutableSetOf<UUID>()
       config.fields().forEach { (key, value) ->
         if (key == SECRET_REF_ID_FIELD) {
           secretRefIds.add(UUID.fromString(value.asText()))
-        } else if (value.isObject) {
+        } else if (value.isObject && !value.has(SECRET_STORAGE_ID_FIELD)) {
+          // Only recurse into objects that aren't already inlined
           secretRefIds.addAll(getSecretReferenceIdsFromConfig(value))
         }
       }
@@ -730,6 +737,69 @@ object SecretsHelpers {
     }
 
     /**
+     * The two ways a config value can name a secret coordinate: a [SECRET_REF_PREFIX]-prefixed
+     * string, or the object form a persisted config uses.
+     */
+    enum class CoordinateInputShape {
+      PREFIXED_STRING,
+      COORDINATE_NODE,
+    }
+
+    data class CoordinateInput(
+      val coordinate: SecretCoordinate,
+      val shape: CoordinateInputShape,
+    )
+
+    /**
+     * Given a config and spec, find every path whose value names a coordinate, mapped to that
+     * coordinate and the shape it arrived in.
+     *
+     * A prefixed string only names a coordinate at a path the spec declares secret, since that is
+     * where [processConfigSecrets] reads it. Coordinate objects are collected from anywhere in the
+     * config, matching [getReferenceMapFromConfig], which hydration uses and which is spec-agnostic:
+     * a spec permitting additional properties would otherwise carry a coordinate object at an
+     * undeclared path all the way to hydration.
+     *
+     * A coordinate is reported even alongside a [SECRET_REF_ID_FIELD], because hydration falls back
+     * to the coordinate when the reference id does not resolve.
+     */
+    fun getSecretCoordinateInputs(
+      config: JsonNode,
+      spec: JsonNode,
+    ): Map<String, CoordinateInput> =
+      buildMap {
+        putAll(
+          getReferenceMapFromConfig(InlinedConfigWithSecretRefs(config))
+            .mapValues { (_, refConfig) -> CoordinateInput(refConfig.secretCoordinate, CoordinateInputShape.COORDINATE_NODE) },
+        )
+        getSortedSecretPaths(spec).forEach { pathTemplate ->
+          getExpandedPaths(config, pathTemplate).forEach { path ->
+            JsonPaths.getSingleValue(config, path).ifPresent { node ->
+              when {
+                node.isTextual && node.asText().startsWith(SECRET_REF_PREFIX) ->
+                  put(
+                    path,
+                    CoordinateInput(
+                      SecretCoordinate.fromFullCoordinate(node.asText().removePrefix(SECRET_REF_PREFIX)),
+                      CoordinateInputShape.PREFIXED_STRING,
+                    ),
+                  )
+
+                node.get(COORDINATE_FIELD)?.isTextual == true ->
+                  put(
+                    path,
+                    CoordinateInput(
+                      SecretCoordinate.fromFullCoordinate(node.get(COORDINATE_FIELD).asText()),
+                      CoordinateInputShape.COORDINATE_NODE,
+                    ),
+                  )
+              }
+            }
+          }
+        }
+      }
+
+    /**
      * Given a config and spec, replace all secret nodes with a placeholder text value.
      * This is useful for preparing a config with secret nodes for validation against a spec
      * that expects string values instead of object nodes at each secret path.
@@ -778,6 +848,15 @@ object SecretsHelpers {
     }
     return mainNode
   }
+
+  /**
+   * Checks if the given JsonNode represents a secret reference.
+   * Secret references have the structure {"_secret": "coordinate"} or {"_secret_reference_id": "id"}.
+   *
+   * @param node the JsonNode to check
+   * @return true if the node is a secret reference, false otherwise
+   */
+  fun isSecretReference(node: JsonNode): Boolean = node.isObject && (node.has(COORDINATE_FIELD) || node.has(SECRET_REF_ID_FIELD))
 
   /**
    * Checks if the given JsonNode is a regular object. If it's a secret node, returns false.

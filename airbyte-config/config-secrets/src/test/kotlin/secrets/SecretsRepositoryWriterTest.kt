@@ -1,10 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.DestinationConnection
 import io.airbyte.config.SourceConnection
@@ -15,6 +16,7 @@ import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.protocol.models.v0.ConnectorSpecification
+import io.airbyte.validation.json.JsonValidationException
 import io.micrometer.core.instrument.Counter
 import io.mockk.every
 import io.mockk.mockk
@@ -72,6 +74,100 @@ internal class SecretsRepositoryWriterTest {
     fun setup() {
       every { metricClient.count(metric = any(), value = any()) } returns mockk<Counter>()
       every { metricClient.count(metric = any(), value = any(), attributes = anyVararg()) } returns mockk<Counter>()
+    }
+
+    @Test
+    fun `draft update permits missing required fields`() {
+      val spec =
+        Jsons.deserialize(
+          """
+          {
+            "type": "object",
+            "required": ["host", "username"],
+            "additionalProperties": false,
+            "properties": {
+              "host": { "type": "string" },
+              "username": { "type": "string" }
+            }
+          }
+          """.trimIndent(),
+        )
+      val partialConfig = Jsons.deserialize("""{ "host": "localhost" }""")
+
+      val persistedConfig =
+        secretsRepositoryWriter.updateFromConfig(
+          WORKSPACE_ID,
+          buildConfigWithSecretRefsJava(Jsons.emptyObject()),
+          ConfigWithProcessedSecrets(partialConfig, emptyMap()),
+          spec,
+          secretPersistence,
+          validateAsPartial = true,
+        )
+
+      assertEquals(partialConfig, persistedConfig)
+    }
+
+    @Test
+    fun `ready update still requires all required fields`() {
+      val spec =
+        Jsons.deserialize(
+          """
+          {
+            "type": "object",
+            "required": ["host", "username"],
+            "properties": {
+              "host": { "type": "string" },
+              "username": { "type": "string" }
+            }
+          }
+          """.trimIndent(),
+        )
+      val partialConfig = Jsons.deserialize("""{ "host": "localhost" }""")
+
+      Assertions.assertThrows(JsonValidationException::class.java) {
+        secretsRepositoryWriter.updateFromConfig(
+          WORKSPACE_ID,
+          buildConfigWithSecretRefsJava(Jsons.emptyObject()),
+          ConfigWithProcessedSecrets(partialConfig, emptyMap()),
+          spec,
+          secretPersistence,
+        )
+      }
+    }
+
+    @Test
+    fun `reordering webhook configs while rotating a token preserves both secrets`() {
+      val spec =
+        Jsons.deserialize(
+          """
+          {"type":"object","properties":{"webhookConfigs":{"type":"array","items":{
+            "type":"object","properties":{"id":{"type":"string"},"authToken":{"type":"string","airbyte_secret":true}}
+          }}}}
+          """.trimIndent(),
+        )
+      val original =
+        Jsons.deserialize("""{"webhookConfigs":[{"id":"A","authToken":"token-A"},{"id":"B","authToken":"token-B"}]}""")
+      val persisted = secretsRepositoryWriter.createFromConfigLegacy(WORKSPACE_ID, original, spec)
+      val updated =
+        Jsons.deserialize("""{"webhookConfigs":[{"id":"B"},{"id":"A","authToken":"replacement-A"}]}""")
+      (updated["webhookConfigs"][0] as ObjectNode)
+        .set<JsonNode>("authToken", persisted["webhookConfigs"][1]["authToken"])
+
+      val saved = secretsRepositoryWriter.updateFromConfigLegacy(WORKSPACE_ID, persisted, updated, spec)
+      val hydrated = secretsRepositoryReader.hydrateConfigFromDefaultSecretPersistence(saved)
+
+      assertEquals("B", hydrated!!["webhookConfigs"][0]["id"].asText())
+      assertEquals("token-B", hydrated["webhookConfigs"][0]["authToken"].asText())
+      assertEquals("A", hydrated["webhookConfigs"][1]["id"].asText())
+      assertEquals("replacement-A", hydrated["webhookConfigs"][1]["authToken"].asText())
+
+      val nextUpdate = Jsons.clone(saved)
+      (nextUpdate["webhookConfigs"][0] as ObjectNode).put("authToken", "replacement-B")
+      val savedAgain = secretsRepositoryWriter.updateFromConfigLegacy(WORKSPACE_ID, saved, nextUpdate, spec)
+      val hydratedAgain = secretsRepositoryReader.hydrateConfigFromDefaultSecretPersistence(savedAgain)
+
+      assertEquals("replacement-B", hydratedAgain!!["webhookConfigs"][0]["authToken"].asText())
+      assertEquals("replacement-A", hydratedAgain["webhookConfigs"][1]["authToken"].asText())
     }
 
     @Test
@@ -286,7 +382,7 @@ internal class SecretsRepositoryWriterTest {
 
   // TODO - port this to source service test
 //  @Test
-//  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+//
 //  fun testWriteSourceConnection() {
 //    every { configRepository.getSourceConnection(UUID1) } throws ConfigNotFoundException("test", UUID1.toString())
 //    every { configRepository.writeSourceConnectionNoSecrets(any()) } returns Unit
@@ -312,7 +408,7 @@ internal class SecretsRepositoryWriterTest {
 
   // TODO -port this to destinationservicetest
 //  @Test
-//  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+//
 //  fun testWriteDestinationConnection() {
 //    every { configRepository.getDestinationConnection(UUID1) } throws ConfigNotFoundException("test", UUID1.toString())
 //    every { configRepository.writeDestinationConnectionNoSecrets(any()) } returns Unit
@@ -341,7 +437,7 @@ internal class SecretsRepositoryWriterTest {
 
   // TODO - port this to source service test
 //  @Test
-//  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+//
 //  fun testWriteSourceConnectionWithTombstone() {
 //    every { configRepository.getSourceConnection(UUID1) } throws ConfigNotFoundException("test", UUID1.toString())
 //    every { configRepository.writeSourceConnectionNoSecrets(any()) } returns Unit
@@ -375,7 +471,7 @@ internal class SecretsRepositoryWriterTest {
 
   // TODO - port this to destination service test
 //  @Test
-//  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
+//
 //  fun testWriteDestinationConnectionWithTombstone() {
 //    every { configRepository.getDestinationConnection(UUID1) } throws ConfigNotFoundException("test", UUID1.toString())
 //    every { configRepository.writeDestinationConnectionNoSecrets(any()) } returns Unit
@@ -412,7 +508,7 @@ internal class SecretsRepositoryWriterTest {
   private fun getCoordinateFromSecretsStore(secretPersistence: MemorySecretPersistence): SecretCoordinate = secretPersistence.map.keys.first()
 
 //  @Test
-//  @Throws(JsonValidationException::class, IOException::class)
+//
 //  fun `writeWorkspace should ensure that secret fields are replaced`() {
 //    val configRepository: ConfigRepository = mockk()
 //    val secretPersistence: SecretPersistence = mockk()

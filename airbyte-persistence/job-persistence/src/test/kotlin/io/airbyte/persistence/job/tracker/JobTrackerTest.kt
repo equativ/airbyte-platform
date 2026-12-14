@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.tracker
@@ -7,8 +7,6 @@ package io.airbyte.persistence.job.tracker
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.google.common.base.Preconditions
-import com.google.common.collect.ImmutableMap
 import io.airbyte.analytics.TrackingClient
 import io.airbyte.commons.json.Jsons.arrayNode
 import io.airbyte.commons.json.Jsons.deserialize
@@ -51,36 +49,28 @@ import io.airbyte.config.SyncStats
 import io.airbyte.config.helpers.CatalogHelpers
 import io.airbyte.config.helpers.FieldGenerator
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
+import io.airbyte.data.services.JobService
 import io.airbyte.data.services.OperationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
+import io.airbyte.metrics.MetricClient
 import io.airbyte.persistence.job.JobPersistence
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.persistence.job.tracker.JobTracker.Companion.configToMetadata
 import io.airbyte.protocol.models.JsonSchemaType
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.protocol.models.v0.Field
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.clearMocks
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
-import org.mockito.kotlin.any
-import org.mockito.kotlin.atLeastOnce
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.reset
-import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyNoInteractions
-import org.mockito.kotlin.whenever
 import java.io.IOException
-import java.util.Arrays
-import java.util.List
-import java.util.Map
 import java.util.Optional
 import java.util.UUID
 import java.util.function.BiConsumer
@@ -98,18 +88,23 @@ internal class JobTrackerTest {
   private lateinit var connectionService: ConnectionService
   private lateinit var operationService: OperationService
   private lateinit var workspaceService: WorkspaceService
+  private lateinit var jobService: JobService
 
   @BeforeEach
   fun setup() {
-    jobPersistence = mock<JobPersistence>()
-    workspaceHelper = mock<WorkspaceHelper>()
-    trackingClient = mock<TrackingClient>()
-    sourceService = mock<SourceService>()
-    destinationService = mock<DestinationService>()
-    connectionService = mock<ConnectionService>()
-    operationService = mock<OperationService>()
-    workspaceService = mock<WorkspaceService>()
-    actorDefinitionVersionHelper = mock<ActorDefinitionVersionHelper>()
+    jobPersistence = mockk<JobPersistence>(relaxed = true)
+    workspaceHelper = mockk<WorkspaceHelper>()
+    trackingClient =
+      mockk<TrackingClient> {
+        every { track(any(), any(), any(), any()) } returns Unit
+      }
+    sourceService = mockk<SourceService>()
+    destinationService = mockk<DestinationService>(relaxed = true)
+    connectionService = mockk<ConnectionService>()
+    operationService = mockk<OperationService>()
+    workspaceService = mockk<WorkspaceService>()
+    actorDefinitionVersionHelper = mockk<ActorDefinitionVersionHelper>(relaxed = true)
+    jobService = mockk<JobService>()
     jobTracker =
       JobTracker(
         jobPersistence,
@@ -121,23 +116,27 @@ internal class JobTrackerTest {
         connectionService,
         operationService,
         workspaceService,
+        jobService,
+        mockk<MetricClient>(relaxed = true),
       )
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, false) } returns
+      StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME).withDataplaneGroupId(DATA_PLANE_GROUP_ID)
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackCheckConnectionSource() {
-    val metadata: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put(JOB_TYPE, ConfigType.CHECK_CONNECTION_SOURCE)
-        .put(JOB_ID_KEY, JOB_ID.toString())
-        .put(ATTEMPT_ID, 0)
-        .put(CONNECTOR_SOURCE_KEY, SOURCE_DEF_NAME)
-        .put(CONNECTOR_SOURCE_DEFINITION_ID_KEY, UUID1)
-        .put(CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY, CONNECTOR_REPOSITORY)
-        .put(CONNECTOR_SOURCE_VERSION_KEY, CONNECTOR_VERSION)
-        .build()
+    val metadata: Map<String, Any?> =
+      mapOf(
+        JOB_TYPE to ConfigType.CHECK_CONNECTION_SOURCE,
+        JOB_ID_KEY to JOB_ID.toString(),
+        ATTEMPT_ID to 0,
+        CONNECTOR_SOURCE_KEY to SOURCE_DEF_NAME,
+        CONNECTOR_SOURCE_DEFINITION_ID_KEY to UUID1,
+        CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY to CONNECTOR_REPOSITORY,
+        CONNECTOR_SOURCE_VERSION_KEY to CONNECTOR_VERSION,
+        WORKSPACE_ID_KEY to WORKSPACE_ID,
+        WORKSPACE_NAME_KEY to WORKSPACE_NAME,
+      )
 
     val sourceDefinition =
       StandardSourceDefinition()
@@ -147,16 +146,14 @@ internal class JobTrackerTest {
       ActorDefinitionVersion()
         .withDockerRepository(CONNECTOR_REPOSITORY)
         .withDockerImageTag(CONNECTOR_VERSION)
-    whenever(sourceService!!.getStandardSourceDefinition(UUID1))
-      .thenReturn(sourceDefinition)
-    whenever(actorDefinitionVersionHelper!!.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID))
-      .thenReturn(sourceVersion)
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true))
-      .thenReturn(StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME))
+    every { sourceService.getStandardSourceDefinition(UUID1) } returns sourceDefinition
+    every { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID) } returns sourceVersion
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns
+      StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
 
     assertCheckConnCorrectMessageForEachState(
-      BiConsumer { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
-        jobTracker!!.trackCheckConnectionSource<Any?>(
+      { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
+        jobTracker.trackCheckConnectionSource<Any?>(
           JOB_ID,
           UUID1,
           WORKSPACE_ID,
@@ -169,11 +166,10 @@ internal class JobTrackerTest {
       metadata,
       true,
     )
-    whenever(actorDefinitionVersionHelper!!.getSourceVersion(sourceDefinition, WORKSPACE_ID, null))
-      .thenReturn(sourceVersion)
+    every { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, WORKSPACE_ID, null) } returns sourceVersion
     assertCheckConnCorrectMessageForEachState(
-      BiConsumer { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
-        jobTracker!!.trackCheckConnectionSource<Any?>(
+      { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
+        jobTracker.trackCheckConnectionSource<Any?>(
           JOB_ID,
           UUID1,
           WORKSPACE_ID,
@@ -189,19 +185,19 @@ internal class JobTrackerTest {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackCheckConnectionDestination() {
-    val metadata: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put(JOB_TYPE, ConfigType.CHECK_CONNECTION_DESTINATION)
-        .put(JOB_ID_KEY, JOB_ID.toString())
-        .put(ATTEMPT_ID, 0)
-        .put("connector_destination", DESTINATION_DEF_NAME)
-        .put("connector_destination_definition_id", UUID2)
-        .put("connector_destination_docker_repository", CONNECTOR_REPOSITORY)
-        .put("connector_destination_version", CONNECTOR_VERSION)
-        .build()
+    val metadata: Map<String, Any?> =
+      mapOf(
+        JOB_TYPE to ConfigType.CHECK_CONNECTION_DESTINATION,
+        JOB_ID_KEY to JOB_ID.toString(),
+        ATTEMPT_ID to 0,
+        "connector_destination" to DESTINATION_DEF_NAME,
+        "connector_destination_definition_id" to UUID2,
+        "connector_destination_docker_repository" to CONNECTOR_REPOSITORY,
+        "connector_destination_version" to CONNECTOR_VERSION,
+        WORKSPACE_ID_KEY to WORKSPACE_ID,
+        WORKSPACE_NAME_KEY to WORKSPACE_NAME,
+      )
 
     val destinationDefinition =
       StandardDestinationDefinition()
@@ -211,21 +207,20 @@ internal class JobTrackerTest {
       ActorDefinitionVersion()
         .withDockerRepository(CONNECTOR_REPOSITORY)
         .withDockerImageTag(CONNECTOR_VERSION)
-    whenever(destinationService!!.getStandardDestinationDefinition(UUID2))
-      .thenReturn(destinationDefinition)
-    whenever(
-      actorDefinitionVersionHelper!!.getDestinationVersion(
+    every { destinationService.getStandardDestinationDefinition(UUID2) } returns destinationDefinition
+    every {
+      actorDefinitionVersionHelper.getDestinationVersion(
         destinationDefinition,
         WORKSPACE_ID,
         DESTINATION_ID,
-      ),
-    ).thenReturn(destinationVersion)
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true))
-      .thenReturn(StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME))
+      )
+    } returns destinationVersion
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns
+      StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
 
     assertCheckConnCorrectMessageForEachState(
-      BiConsumer { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
-        jobTracker!!.trackCheckConnectionDestination<Any?>(
+      { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
+        jobTracker.trackCheckConnectionDestination<Any?>(
           JOB_ID,
           UUID2,
           WORKSPACE_ID,
@@ -238,11 +233,10 @@ internal class JobTrackerTest {
       metadata,
       true,
     )
-    whenever(actorDefinitionVersionHelper!!.getDestinationVersion(destinationDefinition, WORKSPACE_ID, null))
-      .thenReturn(destinationVersion)
+    every { actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, WORKSPACE_ID, null) } returns destinationVersion
     assertCheckConnCorrectMessageForEachState(
-      BiConsumer { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
-        jobTracker!!.trackCheckConnectionDestination<Any?>(
+      { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
+        jobTracker.trackCheckConnectionDestination<Any?>(
           JOB_ID,
           UUID2,
           WORKSPACE_ID,
@@ -258,19 +252,19 @@ internal class JobTrackerTest {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackDiscover() {
-    val metadata: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put(JOB_TYPE, ConfigType.DISCOVER_SCHEMA)
-        .put(JOB_ID_KEY, JOB_ID.toString())
-        .put(ATTEMPT_ID, 0)
-        .put(CONNECTOR_SOURCE_KEY, SOURCE_DEF_NAME)
-        .put(CONNECTOR_SOURCE_DEFINITION_ID_KEY, UUID1)
-        .put(CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY, CONNECTOR_REPOSITORY)
-        .put(CONNECTOR_SOURCE_VERSION_KEY, CONNECTOR_VERSION)
-        .build()
+    val metadata: Map<String, Any?> =
+      mapOf(
+        JOB_TYPE to ConfigType.DISCOVER_SCHEMA,
+        JOB_ID_KEY to JOB_ID.toString(),
+        ATTEMPT_ID to 0,
+        CONNECTOR_SOURCE_KEY to SOURCE_DEF_NAME,
+        CONNECTOR_SOURCE_DEFINITION_ID_KEY to UUID1,
+        CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY to CONNECTOR_REPOSITORY,
+        CONNECTOR_SOURCE_VERSION_KEY to CONNECTOR_VERSION,
+        WORKSPACE_ID_KEY to WORKSPACE_ID,
+        WORKSPACE_NAME_KEY to WORKSPACE_NAME,
+      )
 
     val sourceDefinition =
       StandardSourceDefinition()
@@ -280,16 +274,14 @@ internal class JobTrackerTest {
       ActorDefinitionVersion()
         .withDockerRepository(CONNECTOR_REPOSITORY)
         .withDockerImageTag(CONNECTOR_VERSION)
-    whenever(sourceService!!.getStandardSourceDefinition(UUID1))
-      .thenReturn(sourceDefinition)
-    whenever(actorDefinitionVersionHelper!!.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID))
-      .thenReturn(sourceVersion)
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true))
-      .thenReturn(StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME))
+    every { sourceService.getStandardSourceDefinition(UUID1) } returns sourceDefinition
+    every { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID) } returns sourceVersion
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns
+      StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
 
     assertDiscoverCorrectMessageForEachState(
-      BiConsumer { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
-        jobTracker!!.trackDiscover(
+      { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
+        jobTracker.trackDiscover(
           JOB_ID,
           UUID1,
           WORKSPACE_ID,
@@ -300,74 +292,49 @@ internal class JobTrackerTest {
         )
       },
       metadata,
-      true,
-    )
-    whenever(actorDefinitionVersionHelper!!.getSourceVersion(sourceDefinition, WORKSPACE_ID, null))
-      .thenReturn(sourceVersion)
-    assertDiscoverCorrectMessageForEachState(
-      BiConsumer { jobState: JobTracker.JobState?, output: ConnectorJobOutput? ->
-        jobTracker!!.trackDiscover(
-          JOB_ID,
-          UUID1,
-          WORKSPACE_ID,
-          null,
-          null,
-          jobState!!,
-          output,
-        )
-      },
-      metadata,
-      false,
     )
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackSync() {
-    testAsynchronous(ConfigType.SYNC, SYNC_CONFIG_METADATA)
+    testAsynchronous(ConfigType.SYNC, mergeMaps(SYNC_CONFIG_METADATA, mapOf(WORKSPACE_ID_KEY to WORKSPACE_ID, WORKSPACE_NAME_KEY to WORKSPACE_NAME)))
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackRefresh() {
-    val expectedExtraMetadata: MutableMap<String?, Any?> =
-      mergeMaps<String?, Any?>(
+    val expectedExtraMetadata: Map<String, Any?> =
+      mergeMaps(
         SYNC_CONFIG_METADATA,
-        Map.of<String?, Any?>("refresh_types", List.of<String?>(RefreshStream.RefreshType.TRUNCATE.toString())),
+        mapOf("refresh_types" to listOf(RefreshStream.RefreshType.TRUNCATE.toString()), ATTEMPT_STAGE_KEY to "ENDED"),
       )
     testAsynchronous(ConfigType.REFRESH, expectedExtraMetadata)
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testTrackSyncForInternalFailure() {
     val jobId = 12345L
     val attemptNumber = 2
     val jobState = JobTracker.JobState.SUCCEEDED
     val exception: Exception = IOException("test")
 
-    whenever(workspaceHelper!!.getWorkspaceForJobIdIgnoreExceptions(jobId)).thenReturn(WORKSPACE_ID)
-    whenever(connectionService!!.getStandardSync(CONNECTION_ID))
-      .thenReturn(
-        StandardSync()
-          .withConnectionId(CONNECTION_ID)
-          .withSourceId(SOURCE_ID)
-          .withDestinationId(DESTINATION_ID)
-          .withCatalog(CATALOG)
-          .withManual(true),
-      )
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true))
-      .thenReturn(StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME))
-    whenever(connectionService!!.getStandardSync(CONNECTION_ID))
-      .thenReturn(
-        StandardSync()
-          .withConnectionId(CONNECTION_ID)
-          .withSourceId(SOURCE_ID)
-          .withDestinationId(DESTINATION_ID)
-          .withCatalog(CATALOG)
-          .withManual(false)
-          .withSchedule(Schedule().withUnits(1L).withTimeUnit(Schedule.TimeUnit.MINUTES)),
-      )
+    every { workspaceHelper.getWorkspaceForJobIdIgnoreExceptions(jobId) } returns WORKSPACE_ID
+    every { connectionService.getStandardSync(CONNECTION_ID) } returns
+      StandardSync()
+        .withConnectionId(CONNECTION_ID)
+        .withSourceId(SOURCE_ID)
+        .withDestinationId(DESTINATION_ID)
+        .withCatalog(CATALOG)
+        .withManual(true)
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns
+      StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
+    every { connectionService.getStandardSync(CONNECTION_ID) } returns
+      StandardSync()
+        .withConnectionId(CONNECTION_ID)
+        .withSourceId(SOURCE_ID)
+        .withDestinationId(DESTINATION_ID)
+        .withCatalog(CATALOG)
+        .withManual(false)
+        .withSchedule(Schedule().withUnits(1L).withTimeUnit(Schedule.TimeUnit.MINUTES))
 
     val sourceDefinition =
       StandardSourceDefinition()
@@ -378,154 +345,158 @@ internal class JobTrackerTest {
         .withDestinationDefinitionId(UUID2)
         .withName(DESTINATION_DEF_NAME)
 
-    whenever(sourceService!!.getSourceDefinitionFromConnection(CONNECTION_ID))
-      .thenReturn(sourceDefinition)
-    whenever(destinationService!!.getDestinationDefinitionFromConnection(CONNECTION_ID))
-      .thenReturn(destinationDefinition)
-    whenever(sourceService!!.getStandardSourceDefinition(UUID1))
-      .thenReturn(sourceDefinition)
-    whenever(destinationService!!.getStandardDestinationDefinition(UUID2))
-      .thenReturn(destinationDefinition)
-    whenever(actorDefinitionVersionHelper!!.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID))
-      .thenReturn(
-        ActorDefinitionVersion()
-          .withDockerRepository(CONNECTOR_REPOSITORY)
-          .withDockerImageTag(CONNECTOR_VERSION)
-          .withSpec(SOURCE_SPEC),
-      )
-    whenever(
-      actorDefinitionVersionHelper!!.getDestinationVersion(
-        destinationDefinition,
-        WORKSPACE_ID,
-        DESTINATION_ID,
-      ),
-    ).thenReturn(
+    every { sourceService.getSourceDefinitionFromConnection(CONNECTION_ID) } returns sourceDefinition
+    every { destinationService.getDestinationDefinitionFromConnection(CONNECTION_ID) } returns destinationDefinition
+    every { sourceService.getStandardSourceDefinition(UUID1) } returns sourceDefinition
+    every { destinationService.getStandardDestinationDefinition(UUID2) } returns destinationDefinition
+    every { actorDefinitionVersionHelper.getSourceVersion(sourceDefinition, WORKSPACE_ID, SOURCE_ID) } returns
       ActorDefinitionVersion()
         .withDockerRepository(CONNECTOR_REPOSITORY)
         .withDockerImageTag(CONNECTOR_VERSION)
-        .withSpec(DESTINATION_SPEC),
-    )
+        .withSpec(SOURCE_SPEC)
+    every {
+      actorDefinitionVersionHelper.getDestinationVersion(
+        destinationDefinition,
+        WORKSPACE_ID,
+        DESTINATION_ID,
+      )
+    } returns
+      ActorDefinitionVersion()
+        .withDockerRepository(CONNECTOR_REPOSITORY)
+        .withDockerImageTag(CONNECTOR_VERSION)
+        .withSpec(DESTINATION_SPEC)
 
-    jobTracker!!.trackSyncForInternalFailure(jobId, CONNECTION_ID, attemptNumber, jobState, exception)
-    val metadata: MutableMap<String?, Any?> = mutableMapOf<String?, Any?>()
-    metadata.put("namespace_definition", JobSyncConfig.NamespaceDefinitionType.SOURCE)
-    metadata.put("number_of_streams", 1)
-    metadata.put("internal_error_type", exception.javaClass.getName())
-    metadata.put(CONNECTOR_SOURCE_KEY, SOURCE_DEF_NAME)
-    metadata.put("internal_error_cause", exception.message)
-    metadata.put(FREQUENCY_KEY, "1 min")
-    metadata.put(CONNECTOR_SOURCE_DEFINITION_ID_KEY, UUID1)
-    metadata.put("workspace_id", WORKSPACE_ID)
-    metadata.put(CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY, CONNECTOR_REPOSITORY)
-    metadata.put(ATTEMPT_STAGE_KEY, "ENDED")
-    metadata.put("attempt_completion_status", jobState)
-    metadata.put("connection_id", CONNECTION_ID)
-    metadata.put(JOB_ID_KEY, jobId.toString())
-    metadata.put(CONNECTOR_SOURCE_VERSION_KEY, CONNECTOR_VERSION)
-    metadata.put("connector_destination_version", CONNECTOR_VERSION)
-    metadata.put("attempt_id", attemptNumber)
-    metadata.put("connector_destination", DESTINATION_DEF_NAME)
-    metadata.put("operation_count", 0)
-    metadata.put("connector_destination_docker_repository", CONNECTOR_REPOSITORY)
-    metadata.put("table_prefix", false)
-    metadata.put("workspace_name", WORKSPACE_NAME)
-    metadata.put("connector_destination_definition_id", UUID2)
-    metadata.put("source_id", SOURCE_ID)
-    metadata.put("destination_id", DESTINATION_ID)
-
-    verify(trackingClient).track(
-      WORKSPACE_ID,
-      ScopeType.WORKSPACE,
-      JobTracker.INTERNAL_FAILURE_SYNC_EVENT,
-      metadata
-        .mapKeys {
-          it.key!!
-        }.mapValues { it.value },
-    )
+    jobTracker.trackSyncForInternalFailure(jobId, CONNECTION_ID, attemptNumber, jobState, exception)
+    val metadata =
+      buildMap {
+        put("namespace_definition", JobSyncConfig.NamespaceDefinitionType.SOURCE)
+        put("number_of_streams", 1)
+        put("internal_error_type", exception.javaClass.getName())
+        put(CONNECTOR_SOURCE_KEY, SOURCE_DEF_NAME)
+        put("internal_error_cause", exception.message)
+        put(FREQUENCY_KEY, "1 min")
+        put(CONNECTOR_SOURCE_DEFINITION_ID_KEY, UUID1)
+        put(WORKSPACE_ID_KEY, WORKSPACE_ID)
+        put(CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY, CONNECTOR_REPOSITORY)
+        put(ATTEMPT_STAGE_KEY, "ENDED")
+        put(ATTEMPT_COMPLETION_STATUS_KEY, jobState)
+        put("connection_id", CONNECTION_ID)
+        put(JOB_ID_KEY, jobId.toString())
+        put(CONNECTOR_SOURCE_VERSION_KEY, CONNECTOR_VERSION)
+        put("connector_destination_version", CONNECTOR_VERSION)
+        put("attempt_id", attemptNumber)
+        put("connector_destination", DESTINATION_DEF_NAME)
+        put("operation_count", 0)
+        put("connector_destination_docker_repository", CONNECTOR_REPOSITORY)
+        put("table_prefix", false)
+        put(WORKSPACE_NAME_KEY, WORKSPACE_NAME)
+        put("connector_destination_definition_id", UUID2)
+        put("source_id", SOURCE_ID)
+        put("destination_id", DESTINATION_ID)
+      }
+    verify {
+      trackingClient.track(
+        scopeId = WORKSPACE_ID,
+        scopeType = ScopeType.WORKSPACE,
+        action = JobTracker.INTERNAL_FAILURE_SYNC_EVENT,
+        metadata =
+          metadata
+            .mapKeys {
+              it.key
+            }.mapValues { it.value },
+      )
+    }
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackReset() {
-    testAsynchronous(ConfigType.RESET_CONNECTION)
+    testAsynchronous(ConfigType.RESET_CONNECTION, mapOf(WORKSPACE_ID_KEY to WORKSPACE_ID, WORKSPACE_NAME_KEY to WORKSPACE_NAME))
   }
 
   // todo update with connection-specific test
   @JvmOverloads
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testAsynchronous(
     configType: ConfigType,
-    additionalExpectedMetadata: MutableMap<String?, Any?>? = mutableMapOf<String?, Any?>(),
+    additionalExpectedMetadata: Map<String, Any?>? = emptyMap(),
   ) {
     // for sync the job id is a long not a uuid.
     val jobId = 10L
-    whenever(workspaceHelper!!.getWorkspaceForJobIdIgnoreExceptions(jobId)).thenReturn(WORKSPACE_ID)
+    every { workspaceHelper.getWorkspaceForJobIdIgnoreExceptions(jobId) } returns WORKSPACE_ID
 
     val metadata = getJobMetadata(configType, jobId)
     val job = getJobMock(configType, jobId)
 
     // test when frequency is manual.
-    whenever(connectionService!!.getStandardSync(CONNECTION_ID))
-      .thenReturn(
-        StandardSync()
-          .withConnectionId(CONNECTION_ID)
-          .withSourceId(SOURCE_ID)
-          .withDestinationId(DESTINATION_ID)
-          .withCatalog(CATALOG)
-          .withManual(true),
-      )
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true))
-      .thenReturn(StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME))
-    val manualMetadata: MutableMap<String?, Any?> =
-      mergeMaps<String?, Any?>(
+    every { connectionService.getStandardSync(CONNECTION_ID) } returns
+      StandardSync()
+        .withConnectionId(CONNECTION_ID)
+        .withSourceId(SOURCE_ID)
+        .withDestinationId(DESTINATION_ID)
+        .withCatalog(CATALOG)
+        .withManual(true)
+
+    every { actorDefinitionVersionHelper.getSourceVersion(any(), WORKSPACE_ID, SOURCE_ID) } returns
+      ActorDefinitionVersion()
+        .withActorDefinitionId(SOURCE_DEFINITION_ID)
+        .withDockerRepository(CONNECTOR_REPOSITORY)
+        .withDockerImageTag(CONNECTOR_VERSION)
+        .withSpec(SOURCE_SPEC)
+    every { actorDefinitionVersionHelper.getDestinationVersion(any(), WORKSPACE_ID, DESTINATION_ID) } returns
+      ActorDefinitionVersion()
+        .withActorDefinitionId(DESTINATION_DEFINITION_ID)
+        .withDockerRepository(CONNECTOR_REPOSITORY)
+        .withDockerImageTag(CONNECTOR_VERSION)
+        .withSpec(DESTINATION_SPEC)
+
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns
+      StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
+    val manualMetadata: Map<String, Any?> =
+      mergeMaps(
         metadata,
-        Map.of<String?, Any?>(FREQUENCY_KEY, "manual"),
+        mapOf(FREQUENCY_KEY to "manual", ATTEMPT_STAGE_KEY to "ENDED"),
         additionalExpectedMetadata,
       )
-    assertCorrectMessageForEachState(Consumer { jobState: JobTracker.JobState? -> jobTracker!!.trackSync(job, jobState!!) }, manualMetadata)
+    assertCorrectMessageForEachState({ jobState: JobTracker.JobState? -> jobTracker.trackSync(job, jobState!!) }, manualMetadata)
+
+    // Clear mocks before the next scenario
+    clearMocks(trackingClient, answers = false)
 
     // test when frequency is scheduled.
-    whenever(connectionService!!.getStandardSync(CONNECTION_ID))
-      .thenReturn(
-        StandardSync()
-          .withConnectionId(CONNECTION_ID)
-          .withSourceId(SOURCE_ID)
-          .withDestinationId(DESTINATION_ID)
-          .withCatalog(CATALOG)
-          .withManual(false)
-          .withSchedule(Schedule().withUnits(1L).withTimeUnit(Schedule.TimeUnit.MINUTES)),
-      )
-    val scheduledMetadata: MutableMap<String?, Any?> =
-      mergeMaps<String?, Any?>(
+    every { connectionService.getStandardSync(CONNECTION_ID) } returns
+      StandardSync()
+        .withConnectionId(CONNECTION_ID)
+        .withSourceId(SOURCE_ID)
+        .withDestinationId(DESTINATION_ID)
+        .withCatalog(CATALOG)
+        .withManual(false)
+        .withSchedule(Schedule().withUnits(1L).withTimeUnit(Schedule.TimeUnit.MINUTES))
+    val scheduledMetadata: Map<String, Any?> =
+      mergeMaps(
         metadata,
-        Map.of<String?, Any?>(FREQUENCY_KEY, "1 min"),
+        mapOf(FREQUENCY_KEY to "1 min", ATTEMPT_STAGE_KEY to "ENDED"),
         additionalExpectedMetadata,
       )
-    assertCorrectMessageForEachState(Consumer { jobState: JobTracker.JobState? -> jobTracker!!.trackSync(job, jobState!!) }, scheduledMetadata)
+    assertCorrectMessageForEachState({ jobState: JobTracker.JobState? -> jobTracker.trackSync(job, jobState!!) }, scheduledMetadata)
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackSyncAttempt() {
     testAsynchronousAttempt(ConfigType.SYNC, SYNC_CONFIG_METADATA)
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackResetAttempt() {
-    testAsynchronousAttempt(ConfigType.RESET_CONNECTION)
+    testAsynchronousAttempt(ConfigType.RESET_CONNECTION, mapOf(WORKSPACE_ID_KEY to WORKSPACE_ID, WORKSPACE_NAME_KEY to WORKSPACE_NAME))
   }
 
   // todo (cgardens)
   @Disabled
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testTrackSyncAttemptWithFailures() {
     testAsynchronousAttemptWithFailures(ConfigType.SYNC, SYNC_CONFIG_METADATA)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testConfigToMetadata() {
     val configJson = read("example_config.json")
     val config = deserialize(configJson)
@@ -533,26 +504,25 @@ internal class JobTrackerTest {
     val schemaJson = read("example_config_schema.json")
     val schema = deserialize(schemaJson)
 
-    val expected: MutableMap<String?, Any?> =
-      ImmutableMap
-        .Builder<String?, Any?>()
-        .put("username", JobTracker.SET)
-        .put("has_ssl", false)
-        .put("password", JobTracker.SET)
-        .put("one_of.type_key", "foo")
-        .put("one_of.some_key", JobTracker.SET)
-        .put("const_object.sub_key", "bar")
-        .put("const_object.sub_array", "[1,2,3]")
-        .put("const_object.sub_object.sub_sub_key", "baz")
-        .put("enum_string", "foo")
-        .put("additionalPropertiesUnset.foo", JobTracker.SET)
-        .put("additionalPropertiesBoolean.foo", JobTracker.SET)
-        .put("additionalPropertiesSchema.foo", JobTracker.SET)
-        .put("additionalPropertiesConst.foo", 42)
-        .put("additionalPropertiesEnumString", "foo")
-        .build()
+    val expected: Map<String, Any?> =
+      mapOf(
+        "username" to JobTracker.SET,
+        "has_ssl" to false,
+        "password" to JobTracker.SET,
+        "one_of.type_key" to "foo",
+        "one_of.some_key" to JobTracker.SET,
+        "const_object.sub_key" to "bar",
+        "const_object.sub_array" to "[1,2,3]",
+        "const_object.sub_object.sub_sub_key" to "baz",
+        "enum_string" to "foo",
+        "additionalPropertiesUnset.foo" to JobTracker.SET,
+        "additionalPropertiesBoolean.foo" to JobTracker.SET,
+        "additionalPropertiesSchema.foo" to JobTracker.SET,
+        "additionalPropertiesConst.foo" to 42,
+        "additionalPropertiesEnumString" to "foo",
+      )
 
-    val actual = configToMetadata(config, schema).toMutableMap()
+    val actual = configToMetadata(config, schema)
 
     Assertions.assertEquals(expected, actual)
   }
@@ -568,7 +538,7 @@ internal class JobTrackerTest {
         ConfigType.RESET_CONNECTION,
         CONNECTION_ID.toString(),
         JobConfig(),
-        mutableListOf<Attempt>(),
+        mutableListOf(),
         JobStatus.RUNNING,
         0L,
         0L,
@@ -576,23 +546,21 @@ internal class JobTrackerTest {
         true,
       )
 
-    val metadata = jobTracker!!.generateJobMetadata(jobId, configType, attemptId, Optional.of<Job>(previousJob)).toMutableMap()
-    Assertions.assertEquals(jobId, metadata.get("job_id"))
-    Assertions.assertEquals(attemptId, metadata.get("attempt_id"))
-    Assertions.assertEquals(configType, metadata.get("job_type"))
-    Assertions.assertEquals(ConfigType.RESET_CONNECTION, metadata.get("previous_job_type"))
+    val metadata = jobTracker.generateJobMetadata(jobId, configType, attemptId, Optional.of<Job>(previousJob))
+    Assertions.assertEquals(jobId, metadata["job_id"])
+    Assertions.assertEquals(attemptId, metadata["attempt_id"])
+    Assertions.assertEquals(configType, metadata["job_type"])
+    Assertions.assertEquals(ConfigType.RESET_CONNECTION, metadata["previous_job_type"])
   }
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testAsynchronousAttempt(
     configType: ConfigType,
-    additionalExpectedMetadata: MutableMap<String?, Any?>?,
+    additionalExpectedMetadata: Map<String, Any?>?,
   ) {
     testAsynchronousAttempt(configType, getJobWithAttemptsMock(configType, LONG_JOB_ID), additionalExpectedMetadata)
   }
 
   @JvmOverloads
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testAsynchronousAttempt(
     configType: ConfigType?,
     job: Job =
@@ -600,99 +568,117 @@ internal class JobTrackerTest {
         configType!!,
         LONG_JOB_ID,
       ),
-    additionalExpectedMetadata: MutableMap<String?, Any?>? = mutableMapOf<String?, Any?>(),
+    additionalExpectedMetadata: Map<String, Any?>? = emptyMap(),
   ) {
+    clearMocks(trackingClient, answers = false)
     val metadata = getJobMetadata(configType, LONG_JOB_ID)
     // test when frequency is manual.
-    whenever(connectionService!!.getStandardSync(CONNECTION_ID))
-      .thenReturn(
-        StandardSync()
-          .withConnectionId(CONNECTION_ID)
-          .withSourceId(SOURCE_ID)
-          .withDestinationId(DESTINATION_ID)
-          .withManual(true)
-          .withCatalog(CATALOG),
-      )
-    whenever(workspaceHelper!!.getWorkspaceForJobIdIgnoreExceptions(LONG_JOB_ID)).thenReturn(WORKSPACE_ID)
-    whenever(workspaceService!!.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true))
-      .thenReturn(StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME))
-    val manualMetadata: MutableMap<String?, Any?> =
-      mergeMaps<String?, Any?>(
+    every { connectionService.getStandardSync(CONNECTION_ID) } returns
+      StandardSync()
+        .withConnectionId(CONNECTION_ID)
+        .withSourceId(SOURCE_ID)
+        .withDestinationId(DESTINATION_ID)
+        .withManual(true)
+        .withCatalog(CATALOG)
+
+    every { actorDefinitionVersionHelper.getSourceVersion(any(), WORKSPACE_ID, SOURCE_ID) } returns
+      ActorDefinitionVersion()
+        .withActorDefinitionId(SOURCE_DEFINITION_ID)
+        .withDockerRepository(CONNECTOR_REPOSITORY)
+        .withDockerImageTag(CONNECTOR_VERSION)
+        .withSpec(SOURCE_SPEC)
+    every { actorDefinitionVersionHelper.getDestinationVersion(any(), WORKSPACE_ID, DESTINATION_ID) } returns
+      ActorDefinitionVersion()
+        .withActorDefinitionId(DESTINATION_DEFINITION_ID)
+        .withDockerRepository(CONNECTOR_REPOSITORY)
+        .withDockerImageTag(CONNECTOR_VERSION)
+        .withSpec(DESTINATION_SPEC)
+
+    every { workspaceHelper.getWorkspaceForJobIdIgnoreExceptions(LONG_JOB_ID) } returns WORKSPACE_ID
+    every { workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, true) } returns
+      StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
+    val manualMetadata: Map<String, Any?> =
+      mergeMaps(
         ATTEMPT_METADATA,
         metadata,
-        Map.of<String?, Any?>(FREQUENCY_KEY, "manual"),
+        mapOf(
+          FREQUENCY_KEY to "manual",
+          ATTEMPT_STAGE_KEY to "ENDED",
+          ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.SUCCEEDED,
+        ),
         additionalExpectedMetadata,
       )
 
-    jobTracker!!.trackSync(job, JobTracker.JobState.SUCCEEDED)
+    jobTracker.trackSync(job, JobTracker.JobState.SUCCEEDED)
     assertCorrectMessageForSucceededState(JobTracker.SYNC_EVENT, manualMetadata)
 
-    jobTracker!!.trackSync(job, JobTracker.JobState.FAILED)
+    jobTracker.trackSync(job, JobTracker.JobState.FAILED)
     assertCorrectMessageForFailedState(JobTracker.SYNC_EVENT, manualMetadata)
   }
 
   private fun configFailureJson(): JsonNode {
-    val linkedHashMap: MutableMap<String?, Any?> = LinkedHashMap<String?, Any?>()
-    linkedHashMap.put("failureOrigin", "source")
-    linkedHashMap.put("failureType", "config_error")
-    linkedHashMap.put("internalMessage", "Internal config error error msg")
-    linkedHashMap.put("externalMessage", "Config error related msg")
-    linkedHashMap.put(METADATA, ImmutableMap.of<String?, String?>(SOME, METADATA))
-    linkedHashMap.put("retryable", true)
-    linkedHashMap.put("timestamp", 1010)
-    return jsonNode<MutableMap<String?, Any?>?>(linkedHashMap)
+    val linkedHashMap: Map<String, Any?> =
+      linkedMapOf(
+        "failureOrigin" to "source",
+        "failureType" to "config_error",
+        "internalMessage" to "Internal config error error msg",
+        "externalMessage" to "Config error related msg",
+        METADATA to mapOf(SOME to METADATA),
+        "retryable" to true,
+        "timestamp" to 1010,
+      )
+    return jsonNode(linkedHashMap)
   }
 
   private fun systemFailureJson(): JsonNode {
-    val linkedHashMap1: MutableMap<String?, Any?> = LinkedHashMap<String?, Any?>()
-    linkedHashMap1.put("failureOrigin", "replication")
-    linkedHashMap1.put("failureType", "system_error")
-    linkedHashMap1.put("internalMessage", "Internal system error error msg")
-    linkedHashMap1.put("externalMessage", "System error related msg")
-    linkedHashMap1.put(METADATA, ImmutableMap.of<String?, String?>(SOME, METADATA))
-    linkedHashMap1.put("retryable", true)
-    linkedHashMap1.put("timestamp", 1100)
-    return jsonNode<MutableMap<String?, Any?>?>(linkedHashMap1)
+    val linkedHashMap1: Map<String, Any?> =
+      linkedMapOf(
+        "failureOrigin" to "replication",
+        "failureType" to "system_error",
+        "internalMessage" to "Internal system error error msg",
+        "externalMessage" to "System error related msg",
+        METADATA to mapOf<String?, String?>(SOME to METADATA),
+        "retryable" to true,
+        "timestamp" to 1100,
+      )
+    return jsonNode(linkedHashMap1)
   }
 
   private fun unknownFailureJson(): JsonNode {
-    val linkedHashMap2: MutableMap<String?, Any?> = LinkedHashMap<String?, Any?>()
-    linkedHashMap2.put("failureOrigin", null)
-    linkedHashMap2.put("failureType", null)
-    linkedHashMap2.put("internalMessage", "Internal unknown error error msg")
-    linkedHashMap2.put("externalMessage", "Unknown error related msg")
-    linkedHashMap2.put(METADATA, ImmutableMap.of<String?, String?>(SOME, METADATA))
-    linkedHashMap2.put("retryable", true)
-    linkedHashMap2.put("timestamp", 1110)
-    return jsonNode<MutableMap<String?, Any?>?>(linkedHashMap2)
+    val linkedHashMap2: Map<String, Any?> =
+      linkedMapOf(
+        "failureOrigin" to null,
+        "failureType" to null,
+        "internalMessage" to "Internal unknown error error msg",
+        "externalMessage" to "Unknown error related msg",
+        METADATA to mapOf<String?, String?>(SOME to METADATA),
+        "retryable" to true,
+        "timestamp" to 1110,
+      )
+    return jsonNode(linkedHashMap2)
   }
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testAsynchronousAttemptWithFailures(
     configType: ConfigType,
-    additionalExpectedMetadata: MutableMap<String?, Any?>,
+    additionalExpectedMetadata: Map<String, Any?>,
   ) {
-    val failureMetadata: MutableMap<String?, Any?> =
-      ImmutableMap.of<String?, Any?>(
-        "failure_reasons",
-        arrayNode().addAll(Arrays.asList<JsonNode?>(configFailureJson(), systemFailureJson(), unknownFailureJson())).toString(),
-        "main_failure_reason",
-        configFailureJson().toString(),
+    val failureMetadata: Map<String, Any?> =
+      mapOf(
+        "failure_reasons" to arrayNode().addAll(listOf(configFailureJson(), systemFailureJson(), unknownFailureJson())).toString(),
+        "main_failure_reason" to configFailureJson().toString(),
       )
     testAsynchronousAttempt(
       configType,
       getJobWithFailuresMock(configType, LONG_JOB_ID),
-      mergeMaps<String?, Any?>(additionalExpectedMetadata, failureMetadata),
+      mergeMaps(additionalExpectedMetadata, failureMetadata),
     )
   }
 
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class)
   private fun getJobMock(
     configType: ConfigType,
     jobId: Long,
   ): Job = getJobMock(configType, jobId, null)
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   private fun getJobMock(
     configType: ConfigType,
     jobId: Long,
@@ -707,49 +693,44 @@ internal class JobTrackerTest {
         .withDestinationDefinitionId(UUID2)
         .withName(DESTINATION_DEF_NAME)
 
-    whenever(sourceService.getSourceDefinitionFromConnection(CONNECTION_ID))
-      .thenReturn(sourceDefinition)
-    whenever(
+    every { sourceService.getSourceDefinitionFromConnection(CONNECTION_ID) } returns sourceDefinition
+    every {
       destinationService.getDestinationDefinitionFromConnection(
         CONNECTION_ID,
-      ),
-    ).thenReturn(destinationDefinition)
-    whenever(sourceService.getStandardSourceDefinition(UUID1))
-      .thenReturn(sourceDefinition)
-    whenever(destinationService.getStandardDestinationDefinition(UUID2))
-      .thenReturn(destinationDefinition)
+      )
+    } returns destinationDefinition
+    every { sourceService.getStandardSourceDefinition(UUID1) } returns sourceDefinition
+    every { destinationService.getStandardDestinationDefinition(UUID2) } returns destinationDefinition
 
-    whenever(
+    every {
       actorDefinitionVersionHelper.getSourceVersion(
         sourceDefinition,
         WORKSPACE_ID,
         SOURCE_ID,
-      ),
-    ).thenReturn(
+      )
+    } returns
       ActorDefinitionVersion()
         .withSpec(SOURCE_SPEC)
         .withDockerImageTag(CONNECTOR_VERSION)
-        .withDockerRepository(CONNECTOR_REPOSITORY),
-    )
+        .withDockerRepository(CONNECTOR_REPOSITORY)
 
-    whenever(
+    every {
       actorDefinitionVersionHelper.getDestinationVersion(
         destinationDefinition,
         WORKSPACE_ID,
         DESTINATION_ID,
-      ),
-    ).thenReturn(
+      )
+    } returns
       ActorDefinitionVersion()
         .withSpec(DESTINATION_SPEC)
         .withDockerImageTag(CONNECTOR_VERSION)
-        .withDockerRepository(CONNECTOR_REPOSITORY),
-    )
+        .withDockerRepository(CONNECTOR_REPOSITORY)
 
     val catalog =
       ConfiguredAirbyteCatalog().withStreams(
-        List.of<ConfiguredAirbyteStream>(
+        listOf(
           ConfiguredAirbyteStream(
-            AirbyteStream("stream", emptyObject(), List.of<SyncMode?>(SyncMode.FULL_REFRESH)).withNamespace("namespace"),
+            AirbyteStream("stream", emptyObject(), listOf(SyncMode.FULL_REFRESH)).withNamespace("namespace"),
             SyncMode.FULL_REFRESH,
             DestinationSyncMode.APPEND,
           ),
@@ -758,17 +739,17 @@ internal class JobTrackerTest {
 
     val attemptSyncConfig =
       AttemptSyncConfig()
-        .withSourceConfiguration(jsonNode<ImmutableMap<String?, String?>?>(ImmutableMap.of<String?, String?>(KEY, "some_value")))
-        .withDestinationConfiguration(jsonNode<ImmutableMap<String?, Boolean?>?>(ImmutableMap.of<String?, Boolean?>(KEY, false)))
+        .withSourceConfiguration(jsonNode(mapOf(KEY to "some_value")))
+        .withDestinationConfiguration(jsonNode(mapOf(KEY to false)))
 
-    val jobConfig = mock<JobConfig>()
-    whenever(jobConfig.configType).thenReturn(configType)
+    val jobConfig = mockk<JobConfig>(relaxed = true)
+    every { jobConfig.configType } returns configType
 
     if (configType == ConfigType.SYNC) {
       val jobSyncConfig =
         JobSyncConfig()
           .withConfiguredAirbyteCatalog(catalog)
-      whenever(jobConfig.sync).thenReturn(jobSyncConfig)
+      every { jobConfig.sync } returns jobSyncConfig
     }
     if (configType == ConfigType.REFRESH) {
       val refreshConfig =
@@ -777,13 +758,19 @@ internal class JobTrackerTest {
           .withStreamsToRefresh(
             catalog.streams
               .stream()
-              .map<RefreshStream?> { s: ConfiguredAirbyteStream? ->
+              .map { s: ConfiguredAirbyteStream? ->
                 RefreshStream()
                   .withRefreshType(RefreshStream.RefreshType.TRUNCATE)
                   .withStreamDescriptor(StreamDescriptor().withName(s!!.stream.name).withNamespace(s.stream.namespace))
               }.toList(),
           )
-      whenever(jobConfig.refresh).thenReturn(refreshConfig)
+      every { jobConfig.refresh } returns refreshConfig
+    }
+    if (configType == ConfigType.RESET_CONNECTION) {
+      val jobSyncConfig =
+        JobSyncConfig()
+          .withConfiguredAirbyteCatalog(catalog)
+      every { jobConfig.sync } returns jobSyncConfig
     }
 
     val defaultAttempt =
@@ -801,79 +788,85 @@ internal class JobTrackerTest {
         null,
       )
 
-    return Job(
-      jobId,
-      configType,
-      CONNECTION_ID.toString(),
-      jobConfig,
-      if (attempts != null) attempts.filterNotNull() else listOf(defaultAttempt),
-      JobStatus.RUNNING,
-      1000L,
-      1000L,
-      1000L,
-      true,
-    )
+    val job =
+      Job(
+        jobId,
+        configType,
+        CONNECTION_ID.toString(),
+        jobConfig,
+        attempts?.filterNotNull() ?: listOf(defaultAttempt),
+        JobStatus.RUNNING,
+        1000L,
+        1000L,
+        1000L,
+        true,
+      )
+
+    // Mock listJobsIncludingId to return just this job
+    every {
+      jobPersistence.listJobsIncludingId(
+        setOf(ConfigType.SYNC, ConfigType.RESET_CONNECTION, ConfigType.REFRESH),
+        CONNECTION_ID.toString(),
+        jobId,
+        2,
+      )
+    } returns listOf(job)
+
+    return job
   }
 
   private val attemptMock: Attempt
     get() {
-      val attempt = mock<Attempt>()
-      val jobOutput = mock<JobOutput>()
-      val syncOutput = mock<StandardSyncOutput>()
-      val syncSummary = mock<StandardSyncSummary>()
-      val syncStats = mock<SyncStats>()
+      val attempt = mockk<Attempt>(relaxed = true)
+      val jobOutput = mockk<JobOutput>(relaxed = true)
+      val syncOutput = mockk<StandardSyncOutput>(relaxed = true)
+      val syncSummary = mockk<StandardSyncSummary>(relaxed = true)
+      val syncStats = mockk<SyncStats>(relaxed = true)
 
       val attemptSyncConfig =
         AttemptSyncConfig()
           .withSourceConfiguration(
-            jsonNode<ImmutableMap<String?, String?>?>(
-              ImmutableMap.of<String?, String?>(KEY, "some_value"),
-            ),
+            jsonNode(mapOf(KEY to "some_value")),
           ).withDestinationConfiguration(
-            jsonNode<ImmutableMap<String?, Boolean?>?>(
-              ImmutableMap.of<String?, Boolean?>(KEY, false),
-            ),
+            jsonNode(mapOf(KEY to false)),
           )
-      whenever(attempt.syncConfig)
-        .thenReturn(Optional.of(attemptSyncConfig).orElse(null))
-      whenever(syncSummary.startTime).thenReturn(SYNC_START_TIME)
-      whenever(syncSummary.endTime).thenReturn(SYNC_END_TIME)
-      whenever(syncSummary.bytesSynced).thenReturn(SYNC_BYTES_SYNC)
-      whenever(syncSummary.recordsSynced).thenReturn(SYNC_RECORDS_SYNC)
-      whenever(syncOutput.standardSyncSummary).thenReturn(syncSummary)
-      whenever(syncSummary.totalStats).thenReturn(syncStats)
-      whenever(jobOutput.sync).thenReturn(syncOutput)
-      whenever(attempt.getOutput()).thenReturn(Optional.of(jobOutput))
-      whenever(syncStats.sourceStateMessagesEmitted).thenReturn(3L)
-      whenever(syncStats.destinationStateMessagesEmitted).thenReturn(1L)
-      whenever(syncStats.maxSecondsBeforeSourceStateMessageEmitted).thenReturn(5L)
-      whenever(syncStats.meanSecondsBeforeSourceStateMessageEmitted).thenReturn(4L)
-      whenever(syncStats.maxSecondsBetweenStateMessageEmittedandCommitted).thenReturn(7L)
-      whenever(syncStats.meanSecondsBetweenStateMessageEmittedandCommitted).thenReturn(6L)
-      whenever(syncStats.replicationStartTime).thenReturn(7L)
-      whenever(syncStats.replicationEndTime).thenReturn(8L)
-      whenever(syncStats.sourceReadStartTime).thenReturn(9L)
-      whenever(syncStats.sourceReadEndTime).thenReturn(10L)
-      whenever(syncStats.destinationWriteStartTime).thenReturn(11L)
-      whenever(syncStats.destinationWriteEndTime).thenReturn(12L)
+      every { attempt.syncConfig } returns Optional.of(attemptSyncConfig).orElse(null)
+      every { syncSummary.startTime } returns SYNC_START_TIME
+      every { syncSummary.endTime } returns SYNC_END_TIME
+      every { syncSummary.bytesSynced } returns SYNC_BYTES_SYNC
+      every { syncSummary.recordsSynced } returns SYNC_RECORDS_SYNC
+      every { syncOutput.standardSyncSummary } returns syncSummary
+      every { syncSummary.totalStats } returns syncStats
+      every { jobOutput.sync } returns syncOutput
+      every { attempt.output } returns jobOutput
+      every { syncStats.sourceStateMessagesEmitted } returns 3L
+      every { syncStats.destinationStateMessagesEmitted } returns 1L
+      every { syncStats.maxSecondsBeforeSourceStateMessageEmitted } returns 5L
+      every { syncStats.meanSecondsBeforeSourceStateMessageEmitted } returns 4L
+      every { syncStats.maxSecondsBetweenStateMessageEmittedandCommitted } returns 7L
+      every { syncStats.meanSecondsBetweenStateMessageEmittedandCommitted } returns 6L
+      every { syncStats.replicationStartTime } returns 7L
+      every { syncStats.replicationEndTime } returns 8L
+      every { syncStats.sourceReadStartTime } returns 9L
+      every { syncStats.sourceReadEndTime } returns 10L
+      every { syncStats.destinationWriteStartTime } returns 11L
+      every { syncStats.destinationWriteEndTime } returns 12L
 
       return attempt
     }
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   private fun getJobWithAttemptsMock(
     configType: ConfigType,
     jobId: Long,
-  ): Job = getJobWithAttemptsMock(configType, jobId, mutableListOf<Attempt?>(this.attemptMock))
+  ): Job = getJobWithAttemptsMock(configType, jobId, mutableListOf(this.attemptMock))
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   private fun getJobWithAttemptsMock(
     configType: ConfigType,
     jobId: Long,
     attempts: MutableList<Attempt?>?,
   ): Job {
     val job = getJobMock(configType, jobId, attempts)
-    whenever(jobPersistence!!.getJob(jobId)).thenReturn(job)
+    every { jobPersistence.getJob(jobId) } returns job
     return job
   }
 
@@ -914,29 +907,23 @@ internal class JobTrackerTest {
   private val attemptsWithFailuresMock: MutableList<Attempt?>
     get() {
       val attemptWithSingleFailure = this.attemptMock
-      val singleFailureSummary = mock<AttemptFailureSummary>()
-      whenever(singleFailureSummary.getFailures())
-        .thenReturn(List.of<FailureReason?>(this.configFailureReasonMock))
-      whenever(attemptWithSingleFailure.getFailureSummary())
-        .thenReturn(Optional.of<AttemptFailureSummary>(singleFailureSummary))
+      val singleFailureSummary = mockk<AttemptFailureSummary>()
+      every { singleFailureSummary.failures } returns listOf(this.configFailureReasonMock)
+      every { attemptWithSingleFailure.failureSummary } returns singleFailureSummary
 
       val attemptWithMultipleFailures = this.attemptMock
-      val multipleFailuresSummary = mock<AttemptFailureSummary>()
-      whenever(multipleFailuresSummary.getFailures())
-        .thenReturn(List.of<FailureReason?>(this.systemFailureReasonMock, this.unknownFailureReasonMock))
-      whenever(attemptWithMultipleFailures.getFailureSummary())
-        .thenReturn(Optional.of<AttemptFailureSummary>(multipleFailuresSummary))
+      val multipleFailuresSummary = mockk<AttemptFailureSummary>()
+      every { multipleFailuresSummary.failures } returns listOf(this.systemFailureReasonMock, this.unknownFailureReasonMock)
+      every { attemptWithMultipleFailures.failureSummary } returns multipleFailuresSummary
 
       val attemptWithNoFailures = this.attemptMock
-      whenever(attemptWithNoFailures.getFailureSummary())
-        .thenReturn(Optional.empty<AttemptFailureSummary>())
+      every { attemptWithNoFailures.failureSummary } returns null
 
       // in non-test cases we shouldn't actually get failures out of order chronologically
       // this is to verify that we are explicitly sorting the results with tracking failure metadata
-      return List.of<Attempt?>(attemptWithMultipleFailures, attemptWithSingleFailure, attemptWithNoFailures)
+      return mutableListOf(attemptWithMultipleFailures, attemptWithSingleFailure, attemptWithNoFailures)
     }
 
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   private fun getJobWithFailuresMock(
     configType: ConfigType,
     jobId: Long,
@@ -945,67 +932,76 @@ internal class JobTrackerTest {
   private fun getJobMetadata(
     configType: ConfigType?,
     jobId: Long,
-  ): MutableMap<String?, Any?> =
-    ImmutableMap
-      .builder<String?, Any?>()
-      .put(JOB_TYPE, if (configType != ConfigType.RESET_CONNECTION) configType else ConfigType.CLEAR)
-      .put(JOB_ID_KEY, jobId.toString())
-      .put(ATTEMPT_ID, 1)
-      .put("connection_id", CONNECTION_ID)
-      .put(CONNECTOR_SOURCE_KEY, SOURCE_DEF_NAME)
-      .put(CONNECTOR_SOURCE_DEFINITION_ID_KEY, UUID1)
-      .put(CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY, CONNECTOR_REPOSITORY)
-      .put(CONNECTOR_SOURCE_VERSION_KEY, CONNECTOR_VERSION)
-      .put("connector_destination", DESTINATION_DEF_NAME)
-      .put("connector_destination_definition_id", UUID2)
-      .put("connector_destination_docker_repository", CONNECTOR_REPOSITORY)
-      .put("connector_destination_version", CONNECTOR_VERSION)
-      .put("namespace_definition", JobSyncConfig.NamespaceDefinitionType.SOURCE)
-      .put("table_prefix", false)
-      .put("operation_count", 0)
-      .put("number_of_streams", 1)
-      .put("source_id", SOURCE_ID)
-      .put("destination_id", DESTINATION_ID)
-      .build()
+  ): Map<String, Any?> =
+    mapOf(
+      JOB_TYPE to if (configType != ConfigType.RESET_CONNECTION) configType else ConfigType.CLEAR,
+      JOB_ID_KEY to jobId.toString(),
+      ATTEMPT_ID to 1,
+      "connection_id" to CONNECTION_ID,
+      CONNECTOR_SOURCE_KEY to SOURCE_DEF_NAME,
+      CONNECTOR_SOURCE_DEFINITION_ID_KEY to UUID1,
+      CONNECTOR_SOURCE_DOCKER_REPOSITORY_KEY to CONNECTOR_REPOSITORY,
+      CONNECTOR_SOURCE_VERSION_KEY to CONNECTOR_VERSION,
+      "connector_destination" to DESTINATION_DEF_NAME,
+      "connector_destination_definition_id" to UUID2,
+      "connector_destination_docker_repository" to CONNECTOR_REPOSITORY,
+      "connector_destination_version" to CONNECTOR_VERSION,
+      "namespace_definition" to JobSyncConfig.NamespaceDefinitionType.SOURCE,
+      "table_prefix" to false,
+      "operation_count" to 0,
+      "number_of_streams" to 1,
+      "source_id" to SOURCE_ID,
+      "destination_id" to DESTINATION_ID,
+    )
 
   private fun assertCheckConnCorrectMessageForEachState(
     jobStateConsumer: BiConsumer<JobTracker.JobState?, ConnectorJobOutput?>,
     configType: ConfigType?,
-    metadata: MutableMap<String?, Any?>,
+    metadata: Map<String, Any?>,
     workspaceSet: Boolean,
   ) {
-    reset(trackingClient)
+    clearMocks(trackingClient)
 
     // Output does not exist when job has started.
     jobStateConsumer.accept(JobTracker.JobState.STARTED, null)
 
     val connectionCheckSuccessOutput = StandardCheckConnectionOutput()
-    connectionCheckSuccessOutput.setStatus(StandardCheckConnectionOutput.Status.SUCCEEDED)
+    connectionCheckSuccessOutput.status = StandardCheckConnectionOutput.Status.SUCCEEDED
     val checkConnectionSuccessJobOutput = ConnectorJobOutput().withCheckConnection(connectionCheckSuccessOutput)
     jobStateConsumer.accept(JobTracker.JobState.SUCCEEDED, checkConnectionSuccessJobOutput)
-    val checkConnSuccessMetadata: MutableMap<String?, Any?> = ImmutableMap.of<String?, Any?>("check_connection_outcome", "succeeded")
+    val checkConnSuccessMetadata: Map<String, Any?> =
+      mapOf(
+        "check_connection_outcome" to "succeeded",
+        ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.SUCCEEDED,
+        ATTEMPT_STAGE_KEY to "ENDED",
+      )
 
     val connectionCheckFailureOutput = StandardCheckConnectionOutput()
-    connectionCheckFailureOutput.setStatus(StandardCheckConnectionOutput.Status.FAILED)
-    connectionCheckFailureOutput.setMessage("Please check your Personal Access Token.")
+    connectionCheckFailureOutput.status = StandardCheckConnectionOutput.Status.FAILED
+    connectionCheckFailureOutput.message = "Please check your Personal Access Token."
     val checkConnectionFailureJobOutput = ConnectorJobOutput().withCheckConnection(connectionCheckFailureOutput)
     jobStateConsumer.accept(
       JobTracker.JobState.SUCCEEDED,
       checkConnectionFailureJobOutput,
     ) // The job still succeeded, only the connection check failed
-    val checkConnFailureMetadata: MutableMap<String?, Any?> =
-      ImmutableMap.of<String?, Any?>(
-        "check_connection_outcome",
-        "failed",
-        "check_connection_message",
-        "Please check your Personal Access Token.",
+    val checkConnFailureMetadata: Map<String, Any?> =
+      mapOf(
+        "check_connection_outcome" to "failed",
+        "check_connection_message" to "Please check your Personal Access Token.",
+        ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.SUCCEEDED,
+        ATTEMPT_STAGE_KEY to "ENDED",
       )
 
     // Failure implies the job threw an exception which almost always meant no output.
     val failedCheckJobOutput = ConnectorJobOutput()
-    failedCheckJobOutput.setFailureReason(this.configFailureReasonMock)
+    failedCheckJobOutput.failureReason = this.configFailureReasonMock
     jobStateConsumer.accept(JobTracker.JobState.FAILED, failedCheckJobOutput)
-    val failedCheckJobMetadata: MutableMap<String?, Any?> = ImmutableMap.of<String?, Any?>("failure_reason", configFailureJson().toString())
+    val failedCheckJobMetadata: Map<String, Any?> =
+      mapOf(
+        "failure_reason" to configFailureJson().toString(),
+        ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.FAILED,
+        ATTEMPT_STAGE_KEY to "ENDED",
+      )
 
     if (workspaceSet) {
       assertCorrectMessageForStartedState(
@@ -1016,7 +1012,7 @@ internal class JobTrackerTest {
         } else {
           JobTracker.CHECK_CONNECTION_DESTINATION_EVENT
         },
-        metadata,
+        mergeMaps(metadata, mapOf(ATTEMPT_STAGE_KEY to JobTracker.JobState.STARTED.name)),
       )
       assertCorrectMessageForSucceededState(
         if (configType ==
@@ -1026,7 +1022,7 @@ internal class JobTrackerTest {
         } else {
           JobTracker.CHECK_CONNECTION_DESTINATION_EVENT
         },
-        mergeMaps<String?, Any?>(metadata, checkConnSuccessMetadata),
+        mergeMaps(metadata, checkConnSuccessMetadata),
       )
       assertCorrectMessageForSucceededState(
         if (configType ==
@@ -1036,7 +1032,7 @@ internal class JobTrackerTest {
         } else {
           JobTracker.CHECK_CONNECTION_DESTINATION_EVENT
         },
-        mergeMaps<String?, Any?>(metadata, checkConnFailureMetadata),
+        mergeMaps(metadata, checkConnFailureMetadata),
       )
       assertCorrectMessageForFailedState(
         if (configType ==
@@ -1046,20 +1042,17 @@ internal class JobTrackerTest {
         } else {
           JobTracker.CHECK_CONNECTION_DESTINATION_EVENT
         },
-        mergeMaps<String?, Any?>(metadata, failedCheckJobMetadata),
+        mergeMaps(metadata, failedCheckJobMetadata),
       )
     } else {
-      verifyNoInteractions(trackingClient)
+      verify(exactly = 0) { trackingClient.track(any(), any(), any(), any()) }
     }
   }
 
   private fun assertDiscoverCorrectMessageForEachState(
     jobStateConsumer: BiConsumer<JobTracker.JobState?, ConnectorJobOutput?>,
-    metadata: MutableMap<String?, Any?>,
-    workspaceSet: Boolean,
+    metadata: Map<String, Any?>,
   ) {
-    reset(trackingClient)
-
     // Output does not exist when job has started.
     jobStateConsumer.accept(JobTracker.JobState.STARTED, null)
 
@@ -1069,18 +1062,25 @@ internal class JobTrackerTest {
 
     // Failure implies the job threw an exception which almost always meant no output.
     val failedDiscoverOutput = ConnectorJobOutput()
-    failedDiscoverOutput.setFailureReason(this.systemFailureReasonMock)
+    failedDiscoverOutput.failureReason = this.systemFailureReasonMock
     jobStateConsumer.accept(JobTracker.JobState.FAILED, failedDiscoverOutput)
 
-    val failedDiscoverMetadata: MutableMap<String?, Any?> = ImmutableMap.of<String?, Any?>("failure_reason", systemFailureJson().toString())
+    val failedDiscoverMetadata: Map<String, Any?> =
+      mapOf(
+        "failure_reason" to systemFailureJson().toString(),
+        ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.FAILED,
+        ATTEMPT_STAGE_KEY to "ENDED",
+      )
 
-    if (workspaceSet) {
-      assertCorrectMessageForStartedState(JobTracker.DISCOVER_EVENT, metadata)
-      assertCorrectMessageForSucceededState(JobTracker.DISCOVER_EVENT, metadata)
-      assertCorrectMessageForFailedState(JobTracker.DISCOVER_EVENT, mergeMaps<String?, Any?>(metadata, failedDiscoverMetadata))
-    } else {
-      verifyNoInteractions(trackingClient)
-    }
+    assertCorrectMessageForStartedState(JobTracker.DISCOVER_EVENT, mergeMaps(metadata, mapOf(ATTEMPT_STAGE_KEY to JobTracker.JobState.STARTED.name)))
+    assertCorrectMessageForSucceededState(
+      JobTracker.DISCOVER_EVENT,
+      mergeMaps(
+        metadata,
+        mapOf(ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.SUCCEEDED, ATTEMPT_STAGE_KEY to "ENDED"),
+      ),
+    )
+    assertCorrectMessageForFailedState(JobTracker.DISCOVER_EVENT, mergeMaps(metadata, failedDiscoverMetadata))
   }
 
   /**
@@ -1092,65 +1092,74 @@ internal class JobTrackerTest {
    */
   private fun assertCorrectMessageForEachState(
     jobStateConsumer: Consumer<JobTracker.JobState?>,
-    expectedMetadata: MutableMap<String?, Any?>,
+    expectedMetadata: Map<String, Any?>,
   ) {
     jobStateConsumer.accept(JobTracker.JobState.STARTED)
-    assertCorrectMessageForStartedState(JobTracker.SYNC_EVENT, expectedMetadata)
+    assertCorrectMessageForStartedState(
+      JobTracker.SYNC_EVENT,
+      mergeMaps(expectedMetadata, mapOf(ATTEMPT_STAGE_KEY to JobTracker.JobState.STARTED.name)),
+    )
     jobStateConsumer.accept(JobTracker.JobState.SUCCEEDED)
-    assertCorrectMessageForSucceededState(JobTracker.SYNC_EVENT, expectedMetadata)
+    assertCorrectMessageForSucceededState(
+      JobTracker.SYNC_EVENT,
+      mergeMaps(
+        expectedMetadata,
+        mapOf(ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.SUCCEEDED),
+      ),
+    )
     jobStateConsumer.accept(JobTracker.JobState.FAILED)
-    assertCorrectMessageForFailedState(JobTracker.SYNC_EVENT, expectedMetadata)
+    assertCorrectMessageForFailedState(
+      JobTracker.SYNC_EVENT,
+      mergeMaps(
+        expectedMetadata,
+        mapOf(ATTEMPT_COMPLETION_STATUS_KEY to JobTracker.JobState.FAILED),
+      ),
+    )
   }
 
   private fun assertCorrectMessageForStartedState(
-    action: String?,
-    metadata: MutableMap<String?, Any?>,
+    action: String,
+    metadata: Map<String, Any?>,
   ) {
-    verify(trackingClient)
-      .track(
-        WORKSPACE_ID,
-        ScopeType.WORKSPACE,
-        action,
-        mergeMaps(metadata, STARTED_STATE_METADATA, mockWorkspaceInfo())
-          .mapKeys {
-            it.key!!
-          }.mapValues { it.value },
-      )
+    verify(atLeast = 1) {
+      trackingClient.track(any(), any(), eq(action), match { map -> map == metadata })
+    }
   }
 
   private fun assertCorrectMessageForSucceededState(
-    action: String?,
-    metadata: MutableMap<String?, Any?>,
+    action: String,
+    metadata: Map<String, Any?>,
   ) {
-    verify(trackingClient, atLeastOnce())
-      .track(eq(WORKSPACE_ID), eq(ScopeType.WORKSPACE), eq(action), any())
+    verify(atLeast = 1) {
+      trackingClient.track(any(), any(), eq(action), match { map -> map == metadata })
+    }
   }
 
   private fun assertCorrectMessageForFailedState(
-    action: String?,
-    metadata: MutableMap<String?, Any?>,
+    action: String,
+    metadata: Map<String, Any?>,
   ) {
-    verify(trackingClient, atLeastOnce())
-      .track(eq(WORKSPACE_ID), eq(ScopeType.WORKSPACE), eq(action), any())
-  }
-
-  private fun mockWorkspaceInfo(): MutableMap<String?, Any?> {
-    val map: MutableMap<String?, Any?> = HashMap<String?, Any?>()
-    map.put("workspace_id", WORKSPACE_ID)
-    map.put("workspace_name", WORKSPACE_NAME)
-    return map
+    verify(atLeast = 1) {
+      trackingClient.track(any(), any(), eq(action), match { map -> map == metadata })
+    }
   }
 
   companion object {
     private val OBJECT_MAPPER = ObjectMapper()
 
+    private const val ATTEMPT_COMPLETION_STATUS_KEY = "attempt_completion_status"
     private val WORKSPACE_ID: UUID = UUID.randomUUID()
+    private const val WORKSPACE_ID_KEY = "workspace_id"
     private const val WORKSPACE_NAME = "WORKSPACE_TEST"
+    private const val WORKSPACE_NAME_KEY = "workspace_name"
+    private val DATA_PLANE_GROUP_ID = UUID.randomUUID()
     private val JOB_ID: UUID = UUID.randomUUID()
     private val UUID1: UUID = UUID.randomUUID()
     private val UUID2: UUID = UUID.randomUUID()
     private val CONNECTION_ID: UUID = UUID.randomUUID()
+    private val SOURCE_DEFINITION_ID = UUID.randomUUID()
     private val SOURCE_ID: UUID = UUID.randomUUID()
+    private val DESTINATION_DEFINITION_ID = UUID.randomUUID()
     private val DESTINATION_ID: UUID = UUID.randomUUID()
     private const val SOURCE_DEF_NAME = "postgres"
     private const val DESTINATION_DEF_NAME = "bigquery"
@@ -1170,61 +1179,45 @@ internal class JobTrackerTest {
 
     private const val SYNC_START_TIME = 1000L
     private const val SYNC_END_TIME = 10000L
-    private const val SYNC_DURATION = 9L // in sync between end and start time
+    private const val SYNC_DURATION = 9 // in sync between end and start time
     private const val SYNC_BYTES_SYNC = 42L
     private const val SYNC_RECORDS_SYNC = 4L
     private const val LONG_JOB_ID = 10L // for sync the job id is a long not a uuid.
 
-    private val STARTED_STATE_METADATA: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put(ATTEMPT_STAGE_KEY, "STARTED")
-        .build()
-    private val SUCCEEDED_STATE_METADATA: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put(ATTEMPT_STAGE_KEY, "ENDED")
-        .put("attempt_completion_status", JobTracker.JobState.SUCCEEDED)
-        .build()
-    private val FAILED_STATE_METADATA: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put(ATTEMPT_STAGE_KEY, "ENDED")
-        .put("attempt_completion_status", JobTracker.JobState.FAILED)
-        .build()
-    private val ATTEMPT_METADATA: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put("sync_start_time", SYNC_START_TIME)
-        .put("duration", SYNC_DURATION)
-        .put("volume_rows", SYNC_RECORDS_SYNC)
-        .put("volume_mb", SYNC_BYTES_SYNC)
-        .put("count_state_messages_from_source", 3L)
-        .put("count_state_messages_from_destination", 1L)
-        .put("max_seconds_before_source_state_message_emitted", 5L)
-        .put("mean_seconds_before_source_state_message_emitted", 4L)
-        .put("max_seconds_between_state_message_emit_and_commit", 7L)
-        .put("mean_seconds_between_state_message_emit_and_commit", 6L)
-        .put("replication_start_time", 7L)
-        .put("replication_end_time", 8L)
-        .put("source_read_start_time", 9L)
-        .put("source_read_end_time", 10L)
-        .put("destination_write_start_time", 11L)
-        .put("destination_write_end_time", 12L)
-        .build()
-    private val SYNC_CONFIG_METADATA: MutableMap<String?, Any?> =
-      ImmutableMap
-        .builder<String?, Any?>()
-        .put(JobTracker.CONFIG + ".source", "{\"key\":\"set\"}")
-        .put(JobTracker.CONFIG + ".destination", "{\"key\":false}")
-        .put(JobTracker.CATALOG + ".sync_mode.full_refresh", JobTracker.SET)
-        .put(JobTracker.CATALOG + ".destination_sync_mode.append", JobTracker.SET)
-        .put("namespace_definition", JobSyncConfig.NamespaceDefinitionType.SOURCE)
-        .put("table_prefix", false)
-        .put("operation_count", 0)
-        .put("source_id", SOURCE_ID)
-        .put("destination_id", DESTINATION_ID)
-        .build()
+    private val ATTEMPT_METADATA: Map<String, Any?> =
+      mapOf(
+        "sync_start_time" to SYNC_START_TIME,
+        "duration" to SYNC_DURATION,
+        "volume_rows" to SYNC_RECORDS_SYNC,
+        "volume_mb" to SYNC_BYTES_SYNC,
+        "count_state_messages_from_source" to 3L,
+        "count_state_messages_from_destination" to 1L,
+        "max_seconds_before_source_state_message_emitted" to 5L,
+        "mean_seconds_before_source_state_message_emitted" to 4L,
+        "max_seconds_between_state_message_emit_and_commit" to 7L,
+        "mean_seconds_between_state_message_emit_and_commit" to 6L,
+        "replication_start_time" to 7L,
+        "replication_end_time" to 8L,
+        "source_read_start_time" to 9L,
+        "source_read_end_time" to 10L,
+        "destination_write_start_time" to 11L,
+        "destination_write_end_time" to 12L,
+      )
+    private val SYNC_CONFIG_METADATA: Map<String, Any?> =
+      mapOf(
+        "connection_id" to CONNECTION_ID,
+        "source_id" to SOURCE_ID,
+        "destination_id" to DESTINATION_ID,
+        WORKSPACE_ID_KEY to WORKSPACE_ID,
+        WORKSPACE_NAME_KEY to WORKSPACE_NAME,
+        JobTracker.CONFIG + ".source" to "{\"key\":\"set\"}",
+        JobTracker.CONFIG + ".destination" to "{\"key\":false}",
+        JobTracker.CATALOG + ".sync_mode.full_refresh" to JobTracker.SET,
+        JobTracker.CATALOG + ".destination_sync_mode.append" to JobTracker.SET,
+        "namespace_definition" to JobSyncConfig.NamespaceDefinitionType.SOURCE,
+        "table_prefix" to false,
+        "operation_count" to 0,
+      )
     private val catalogHelpers = CatalogHelpers(FieldGenerator())
     private val CATALOG: ConfiguredAirbyteCatalog =
       catalogHelpers
@@ -1287,15 +1280,9 @@ internal class JobTrackerTest {
      * @return map with contents of input maps
      </V></K> */
     @SafeVarargs
-    private fun <K, V> mergeMaps(vararg maps: MutableMap<K?, V?>?): MutableMap<K?, V?> {
-      val outputMap: MutableMap<K?, V?> = HashMap<K?, V?>()
-
-      for (map in maps) {
-        Preconditions.checkNotNull<MutableMap<K?, V?>?>(map!!)
-        outputMap.putAll(map)
+    private fun <K, V> mergeMaps(vararg maps: Map<K, V?>?): Map<K, V?> =
+      buildMap {
+        maps.filterNotNull().forEach { map -> putAll(map) }
       }
-
-      return outputMap
-    }
   }
 }

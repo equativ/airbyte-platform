@@ -1,15 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Charsets
-import com.google.common.hash.Hashing
-import datadog.trace.api.Trace
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.security.murmur332
 import io.airbyte.config.ActorCatalog
 import io.airbyte.config.ActorCatalog.CatalogType
 import io.airbyte.config.ActorCatalogFetchEvent
@@ -24,6 +22,7 @@ import io.airbyte.db.instance.configs.jooq.generated.enums.ActorCatalogType
 import io.airbyte.protocol.models.v0.AirbyteCatalog
 import io.airbyte.protocol.models.v0.DestinationCatalog
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.jooq.DSLContext
@@ -38,7 +37,7 @@ import java.util.stream.Collectors
 
 @Singleton
 class CatalogServiceJooqImpl
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     @Named("configDatabase") database: Database?,
   ) : CatalogService {
@@ -52,7 +51,6 @@ class CatalogServiceJooqImpl
      * @throws ConfigNotFoundException if the config does not exist
      * @throws IOException if there is an issue while interacting with db.
      */
-    @Throws(IOException::class, ConfigNotFoundException::class)
     override fun getActorCatalogById(actorCatalogId: UUID): ActorCatalog {
       val result =
         database
@@ -78,7 +76,6 @@ class CatalogServiceJooqImpl
      * @return actor catalog for config has and actor version
      * @throws IOException - error while interacting with db
      */
-    @Throws(IOException::class)
     override fun getActorCatalog(
       actorId: UUID,
       actorVersion: String,
@@ -109,7 +106,6 @@ class CatalogServiceJooqImpl
      * @return current actor catalog with updated at
      * @throws IOException - error while interacting with db
      */
-    @Throws(IOException::class)
     override fun getMostRecentSourceActorCatalog(sourceId: UUID): Optional<ActorCatalogWithUpdatedAt> {
       val records =
         database.query { ctx: DSLContext ->
@@ -139,7 +135,6 @@ class CatalogServiceJooqImpl
      * @return current actor catalog
      * @throws IOException - error while interacting with db
      */
-    @Throws(IOException::class)
     override fun getMostRecentActorCatalogForSource(sourceId: UUID): Optional<ActorCatalog> {
       val records =
         database.query { ctx: DSLContext ->
@@ -163,7 +158,6 @@ class CatalogServiceJooqImpl
      * @return last actor catalog fetch event
      * @throws IOException - error while interacting with db
      */
-    @Throws(IOException::class)
     override fun getMostRecentActorCatalogFetchEventForSource(sourceId: UUID): Optional<ActorCatalogFetchEvent> {
       val records =
         database.query { ctx: DSLContext ->
@@ -200,7 +194,6 @@ class CatalogServiceJooqImpl
      * @return The identifier (UUID) of the fetch event inserted in the database
      * @throws IOException - error while interacting with db
      */
-    @Throws(IOException::class)
     override fun writeActorCatalogWithFetchEvent(
       catalog: AirbyteCatalog,
       actorId: UUID,
@@ -225,7 +218,6 @@ class CatalogServiceJooqImpl
       }
     }
 
-    @Throws(IOException::class)
     override fun writeActorCatalogWithFetchEvent(
       catalog: DestinationCatalog,
       actorId: UUID,
@@ -257,8 +249,7 @@ class CatalogServiceJooqImpl
      * @return map of source id to the last actor catalog fetch event
      * @throws IOException - error while interacting with db
      */
-    @Trace
-    @Throws(IOException::class)
+    @WithSpan
     override fun getMostRecentActorCatalogFetchEventForSources(sourceIds: List<UUID>): Map<UUID, ActorCatalogFetchEvent> {
       // noinspection SqlResolve
       if (sourceIds.isEmpty()) {
@@ -344,14 +335,8 @@ class CatalogServiceJooqImpl
     }
 
     private fun generateCanonicalHash(airbyteCatalog: AirbyteCatalog): String? {
-      val hashFunction = Hashing.murmur3_32_fixed()
       try {
-        return hashFunction
-          .hashBytes(
-            Jsons
-              .canonicalJsonSerialize(airbyteCatalog)
-              .toByteArray(Charsets.UTF_8),
-          ).toString()
+        return Jsons.canonicalJsonSerialize(airbyteCatalog).toByteArray(Charsets.UTF_8).murmur332()
       } catch (e: IOException) {
         log.error(e) { "Failed to serialize AirbyteCatalog to canonical JSON" }
         return null
@@ -359,14 +344,8 @@ class CatalogServiceJooqImpl
     }
 
     private fun generateCanonicalHash(destinationCatalog: DestinationCatalog): String? {
-      val hashFunction = Hashing.murmur3_32_fixed()
       try {
-        return hashFunction
-          .hashBytes(
-            Jsons
-              .canonicalJsonSerialize(destinationCatalog)
-              .toByteArray(Charsets.UTF_8),
-          ).toString()
+        return Jsons.canonicalJsonSerialize(destinationCatalog).toByteArray(Charsets.UTF_8).murmur332()
       } catch (e: IOException) {
         log.error(e) { "Failed to serialize DestinationCatalog to canonical JSON" }
         return null
@@ -384,10 +363,8 @@ class CatalogServiceJooqImpl
       return findAndReturnCatalogId(catalogHash, catalog, context)
     }
 
-    private fun generateOldHash(airbyteCatalog: AirbyteCatalog): String {
-      val hashFunction = Hashing.murmur3_32_fixed()
-      return hashFunction.hashBytes(Jsons.serialize(airbyteCatalog).toByteArray(Charsets.UTF_8)).toString()
-    }
+    private fun generateOldHash(airbyteCatalog: AirbyteCatalog): String =
+      Jsons.canonicalJsonSerialize(airbyteCatalog).toByteArray(Charsets.UTF_8).murmur332()
 
     private fun insertCatalog(
       catalog: JsonNode,
@@ -442,6 +419,28 @@ class CatalogServiceJooqImpl
           )
       }
       return result
+    }
+
+    /**
+     * Get actor (source) ID by catalog ID.
+     *
+     * @param actorCatalogId actor catalog id
+     * @return actor id that fetched this catalog
+     * @throws IOException - error while interacting with db
+     */
+    @Throws(IOException::class)
+    override fun getActorIdByCatalogId(actorCatalogId: UUID): Optional<UUID> {
+      val records =
+        database.query { ctx: DSLContext ->
+          ctx
+            .select(Tables.ACTOR_CATALOG_FETCH_EVENT.ACTOR_ID)
+            .from(Tables.ACTOR_CATALOG_FETCH_EVENT)
+            .where(Tables.ACTOR_CATALOG_FETCH_EVENT.ACTOR_CATALOG_ID.eq(actorCatalogId))
+            .orderBy(Tables.ACTOR_CATALOG_FETCH_EVENT.CREATED_AT.desc())
+            .limit(1)
+            .fetch()
+        }
+      return records.stream().findFirst().map { record: Record -> record.get(Tables.ACTOR_CATALOG_FETCH_EVENT.ACTOR_ID) }
     }
 
     companion object {

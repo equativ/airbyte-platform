@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.pipeline.handlers
@@ -48,7 +48,7 @@ class FailureHandlerTest {
       "BUILD",
       "LOAD_SHED",
       "MUTEX",
-      "LAUNCH",
+      "DISPATCH",
     ],
   )
   @ParameterizedTest
@@ -62,7 +62,7 @@ class FailureHandlerTest {
 
     handler.accept(error, stageIO)
 
-    verify(exactly = 1) { workloadApiClient.reportFailure(workloadId, any()) }
+    verify(exactly = 1) { workloadApiClient.reportLaunchFailure(workloadId, any()) }
   }
 
   @Test
@@ -71,7 +71,7 @@ class FailureHandlerTest {
 
     handler.accept(error, launcherInput)
 
-    verify(exactly = 0) { workloadApiClient.reportFailure(workloadId, any()) }
+    verify(exactly = 0) { workloadApiClient.reportLaunchFailure(workloadId, any()) }
   }
 
   @Test
@@ -85,7 +85,7 @@ class FailureHandlerTest {
 
     handler.accept(error, stageIO)
 
-    verify(exactly = 0) { workloadApiClient.reportFailure(workloadId, any()) }
+    verify(exactly = 0) { workloadApiClient.reportLaunchFailure(workloadId, any()) }
   }
 
   object Fixtures {

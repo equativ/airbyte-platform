@@ -7,10 +7,12 @@ dependencies {
   ksp(platform(libs.micronaut.platform))
   ksp(libs.bundles.micronaut.annotation.processor)
 
-  api(libs.bundles.micronaut.annotation)
-  api(libs.micronaut.cache.caffeine)
+  implementation(libs.bundles.micronaut.annotation)
+  implementation(libs.micronaut.cache.caffeine)
+  implementation(libs.otel.annotations)
 
   implementation(project(":oss:airbyte-commons"))
+  implementation(project(":oss:airbyte-commons-micronaut"))
   implementation(project(":oss:airbyte-config:specs"))
   implementation(project(":oss:airbyte-config:config-models"))
   implementation(project(":oss:airbyte-config:config-persistence"))
@@ -22,7 +24,6 @@ dependencies {
   implementation(libs.airbyte.protocol)
   implementation(project(":oss:airbyte-json-validation"))
   implementation(libs.failsafe.okhttp)
-  implementation(libs.guava)
   implementation(libs.okhttp)
   implementation(libs.bundles.jackson)
   implementation(libs.semver4j)
@@ -32,10 +33,8 @@ dependencies {
   testRuntimeOnly(libs.junit.jupiter.engine)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
   testImplementation(libs.mockk)
   testImplementation(libs.mockk)
-  testImplementation(libs.kotlin.test.runner.junit5)
 }
 
 tasks.processResources {

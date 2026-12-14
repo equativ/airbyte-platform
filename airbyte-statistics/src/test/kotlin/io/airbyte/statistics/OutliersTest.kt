@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.statistics
@@ -45,7 +45,7 @@ class OutliersTest {
     logger.info { historical }
     logger.info { current }
 
-    val outcome = Outliers().evaluate(historical, current)
+    val outcome = Outliers().getScores(historical, current)
     logger.info { "outcome: ${outcome.isOutlier()} $outcome" }
 
     assertTrue(outcome.isOutlier())
@@ -68,7 +68,7 @@ class OutliersTest {
     logger.info { historical }
     logger.info { current }
 
-    val outcome = Outliers().evaluate(historical, current)
+    val outcome = Outliers().getScores(historical, current)
     logger.info { "outcome: ${outcome.isOutlier()} $outcome" }
 
     assertFalse(outcome.isOutlier())
@@ -91,7 +91,7 @@ class OutliersTest {
     logger.info { historical }
     logger.info { current }
 
-    val outcome = Outliers().evaluate(historical, current)
+    val outcome = Outliers().getScores(historical, current)
     logger.info { "outcome: ${outcome.isOutlier()} $outcome" }
 
     assertTrue(outcome.isOutlier())
@@ -127,6 +127,6 @@ class OutliersTest {
       range: Double,
     ): Int = Random.nextInt(((1.0 - range) * value).toInt()..((1.0 + range) * value).toInt())
 
-    fun Scores.isOutlier() = scores.any { it.value.absoluteValue > 2.0 }
+    fun Map<String, Scores>.isOutlier() = values.any { it.zScore.absoluteValue > 2.0 }
   }
 }

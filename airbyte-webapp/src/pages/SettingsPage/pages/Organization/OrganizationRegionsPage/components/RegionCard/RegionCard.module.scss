@@ -1,0 +1,33 @@
+@use "scss/colors";
+@use "scss/variables";
+
+.card {
+  border: variables.$border-thin solid colors.$grey-200;
+  border-radius: variables.$border-radius-md;
+  background-color: colors.$foreground;
+  overflow: hidden;
+}
+
+.header {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: variables.$spacing-lg;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: variables.$border-thick solid colors.$blue-400;
+    outline-offset: -#{variables.$border-thick};
+  }
+}
+
+.chevron {
+  transition: transform variables.$transition;
+}
+
+.chevronExpanded {
+  transform: rotate(90deg);
+}

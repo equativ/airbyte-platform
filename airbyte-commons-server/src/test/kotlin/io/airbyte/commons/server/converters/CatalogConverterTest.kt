@@ -1,15 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.converters
 
 import com.fasterxml.jackson.databind.node.ObjectNode
-import io.airbyte.api.model.generated.AirbyteStreamAndConfiguration
-import io.airbyte.api.model.generated.ConfiguredStreamMapper
-import io.airbyte.api.model.generated.DestinationSyncMode
-import io.airbyte.api.model.generated.SelectedFieldInfo
-import io.airbyte.api.model.generated.StreamMapperType
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.AirbyteStreamAndConfiguration
+import io.airbyte.api.server.generated.models.AirbyteStreamConfiguration
+import io.airbyte.api.server.generated.models.ConfiguredStreamMapper
+import io.airbyte.api.server.generated.models.DestinationSyncMode
+import io.airbyte.api.server.generated.models.SelectedFieldInfo
+import io.airbyte.api.server.generated.models.StreamMapperType
 import io.airbyte.commons.enums.isCompatible
 import io.airbyte.commons.json.Jsons.jsonNode
 import io.airbyte.commons.server.handlers.helpers.CatalogConverter
@@ -18,11 +20,13 @@ import io.airbyte.config.ConfiguredAirbyteStream
 import io.airbyte.config.Field
 import io.airbyte.config.FieldSelectionData
 import io.airbyte.config.FieldType
+import io.airbyte.config.JsonsSchemaConstants
 import io.airbyte.config.MapperConfig
 import io.airbyte.config.SyncMode
 import io.airbyte.config.mapper.configs.HashingConfig
 import io.airbyte.mappers.helpers.createHashingMapper
 import io.airbyte.validation.json.JsonValidationException
+import io.micronaut.context.annotation.Property
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest
 import jakarta.inject.Inject
 import org.junit.jupiter.api.Assertions
@@ -32,12 +36,12 @@ import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
 
 @MicronautTest
+@Property(name = "INTERNAL_API_HOST", value = "http://localhost:8080")
 internal class CatalogConverterTest {
   @Inject
   lateinit var catalogConverter: CatalogConverter
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testConvertToProtocol() {
     Assertions.assertEquals(
       ConnectionHelpers.generateBasicConfiguredAirbyteCatalog(),
@@ -58,29 +62,32 @@ internal class CatalogConverterTest {
 
   @Test
   fun testEnumCompatibility() {
-    Assertions.assertTrue(isCompatible<io.airbyte.config.SyncMode, io.airbyte.api.model.generated.SyncMode>())
+    Assertions.assertTrue(isCompatible<io.airbyte.config.SyncMode, io.airbyte.api.server.generated.models.SyncMode>())
     Assertions.assertTrue(isCompatible<io.airbyte.config.DestinationSyncMode, DestinationSyncMode>())
-    Assertions.assertTrue(isCompatible<io.airbyte.config.DataType, io.airbyte.api.model.generated.DataType>())
+    Assertions.assertTrue(isCompatible<io.airbyte.config.DataType, io.airbyte.api.server.generated.models.DataType>())
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testConvertInternal() {
     val hashingMapper = createHashingMapper(ConnectionHelpers.SECOND_FIELD_NAME)
     val hashingMapper2 = createHashingMapper(ConnectionHelpers.FIELD_NAME, UUID.randomUUID())
-    val apiCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
-    val apiStream: AirbyteStreamAndConfiguration = apiCatalog.getStreams().first()
-    apiStream.getConfig().setMappers(
-      listOf(
-        ConfiguredStreamMapper()
-          .type(StreamMapperType.HASHING)
-          .mapperConfiguration(jsonNode<HashingConfig?>(hashingMapper.config)),
-        ConfiguredStreamMapper()
-          .id(hashingMapper2.id())
-          .type(StreamMapperType.HASHING)
-          .mapperConfiguration(jsonNode<HashingConfig?>(hashingMapper2.config)),
-      ),
-    )
+    val apiCatalog =
+      ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig {
+        it.copy(
+          mappers =
+            listOf(
+              ConfiguredStreamMapper(
+                type = StreamMapperType.HASHING,
+                mapperConfiguration = jsonNode<HashingConfig?>(hashingMapper.config),
+              ),
+              ConfiguredStreamMapper(
+                id = hashingMapper2.id(),
+                type = StreamMapperType.HASHING,
+                mapperConfiguration = jsonNode<HashingConfig?>(hashingMapper2.config),
+              ),
+            ),
+        )
+      }
 
     val internalCatalog = catalogConverter.toConfiguredInternal(apiCatalog)
     Assertions.assertEquals(1, internalCatalog.streams.size)
@@ -97,11 +104,8 @@ internal class CatalogConverterTest {
 
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
-  @Throws(JsonValidationException::class)
   fun testConvertInternalWithFiles(includeFiles: Boolean) {
-    val apiCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
-    val apiStream: AirbyteStreamAndConfiguration = apiCatalog.getStreams().first()
-    apiStream.getConfig().setIncludeFiles(includeFiles)
+    val apiCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig { it.copy(includeFiles = includeFiles) }
 
     val internalCatalog = catalogConverter.toConfiguredInternal(apiCatalog)
     Assertions.assertEquals(1, internalCatalog.streams.size)
@@ -110,12 +114,10 @@ internal class CatalogConverterTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testConvertInternalWithDestinationObjectName() {
-    val apiCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
-    val apiStream: AirbyteStreamAndConfiguration = apiCatalog.getStreams().first()
     val destinationObjectName = "test_destination_object_name"
-    apiStream.getConfig().setDestinationObjectName(destinationObjectName)
+    val apiCatalog =
+      ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig { it.copy(destinationObjectName = destinationObjectName) }
 
     val internalCatalog = catalogConverter.toConfiguredInternal(apiCatalog)
     Assertions.assertEquals(1, internalCatalog.streams.size)
@@ -124,13 +126,11 @@ internal class CatalogConverterTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testConvertInternalWithHashedFields() {
-    val apiCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
-    val apiStream: AirbyteStreamAndConfiguration = apiCatalog.getStreams().first()
-    apiStream
-      .getConfig()
-      .setHashedFields(listOf(SelectedFieldInfo().fieldPath(listOf(ConnectionHelpers.SECOND_FIELD_NAME))))
+    val apiCatalog =
+      ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig {
+        it.copy(hashedFields = listOf(SelectedFieldInfo(fieldPath = listOf(ConnectionHelpers.SECOND_FIELD_NAME))))
+      }
 
     val internalCatalog = catalogConverter.toConfiguredInternal(apiCatalog)
     Assertions.assertEquals(1, internalCatalog.streams.size)
@@ -146,20 +146,19 @@ internal class CatalogConverterTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testConvertToInternalOnlyIncludeSelectedFields() {
-    val apiCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
-    val apiStream: AirbyteStreamAndConfiguration = apiCatalog.getStreams().first()
+    val twoFieldsCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
+    val apiStream: AirbyteStreamAndConfiguration = twoFieldsCatalog.streams.first()
     Assertions.assertEquals(
       2,
       apiStream
-        .getStream()
-        .getJsonSchema()
+        .stream!!
+        .jsonSchema!!
         .get("properties")
         .size(),
     )
 
-    apiStream.getConfig().fieldSelectionEnabled(true).addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME))
+    val apiCatalog = twoFieldsCatalog.withFirstConfig { it.selectFields(ConnectionHelpers.FIELD_NAME) }
 
     val internalCatalog = catalogConverter.toConfiguredInternal(apiCatalog)
     Assertions.assertEquals(1, internalCatalog.streams.size)
@@ -181,179 +180,116 @@ internal class CatalogConverterTest {
   fun testConvertToProtocolColumnSelectionValidation() {
     Assertions.assertThrows(JsonValidationException::class.java) {
       // fieldSelectionEnabled=true but selectedFields=null.
-      val catalog = ConnectionHelpers.generateBasicApiCatalog()
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .selectedFields(null)
+      val catalog = ConnectionHelpers.generateBasicApiCatalog().withFirstConfig { it.copy(fieldSelectionEnabled = true, selectedFields = null) }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertThrows(JsonValidationException::class.java) {
       // JSON schema has no `properties` node.
-      val catalog = ConnectionHelpers.generateBasicApiCatalog()
-      (
-        catalog
-          .getStreams()
-          .get(0)
-          .getStream()
-          .getJsonSchema() as ObjectNode
-      ).remove("properties")
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem("foo"))
+      val basicCatalog = ConnectionHelpers.generateBasicApiCatalog()
+      (basicCatalog.streams[0].stream!!.jsonSchema as ObjectNode).remove("properties")
+      val catalog = basicCatalog.withFirstConfig { it.selectFields("foo") }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertThrows(JsonValidationException::class.java) {
       // SelectedFieldInfo with empty path.
-      val catalog = ConnectionHelpers.generateBasicApiCatalog()
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo())
+      val catalog =
+        ConnectionHelpers.generateBasicApiCatalog().withFirstConfig {
+          it.copy(fieldSelectionEnabled = true, selectedFields = it.selectedFields.orEmpty() + SelectedFieldInfo())
+        }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertThrows(UnsupportedOperationException::class.java) {
       // SelectedFieldInfo with nested field path.
-      val catalog = ConnectionHelpers.generateBasicApiCatalog()
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem("foo").addFieldPathItem("bar"))
+      val catalog =
+        ConnectionHelpers.generateBasicApiCatalog().withFirstConfig {
+          it.copy(fieldSelectionEnabled = true, selectedFields = it.selectedFields.orEmpty() + SelectedFieldInfo(fieldPath = listOf("foo", "bar")))
+        }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertThrows(JsonValidationException::class.java) {
       // SelectedFieldInfo with empty path.
-      val catalog = ConnectionHelpers.generateBasicApiCatalog()
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem("foo"))
+      val catalog = ConnectionHelpers.generateBasicApiCatalog().withFirstConfig { it.selectFields("foo") }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertThrows(JsonValidationException::class.java) {
-      val catalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
       // Only FIELD_NAME is selected.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME))
       // The sync mode is INCREMENTAL and SECOND_FIELD_NAME is a cursor field.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .syncMode(io.airbyte.api.model.generated.SyncMode.INCREMENTAL)
-        .cursorField(listOf(ConnectionHelpers.SECOND_FIELD_NAME))
+      val catalog =
+        ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig {
+          it
+            .selectFields(
+              ConnectionHelpers.FIELD_NAME,
+            ).copy(syncMode = io.airbyte.api.server.generated.models.SyncMode.INCREMENTAL, cursorField = listOf(ConnectionHelpers.SECOND_FIELD_NAME))
+        }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertDoesNotThrow {
-      val catalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
       // Only FIELD_NAME is selected.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME))
       // The cursor field is not selected, but it's okay because it's FULL_REFRESH so it doesn't throw.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .syncMode(io.airbyte.api.model.generated.SyncMode.FULL_REFRESH)
-        .cursorField(listOf(ConnectionHelpers.SECOND_FIELD_NAME))
+      val catalog =
+        ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig {
+          it
+            .selectFields(
+              ConnectionHelpers.FIELD_NAME,
+            ).copy(syncMode = io.airbyte.api.server.generated.models.SyncMode.FULL_REFRESH, cursorField = listOf(ConnectionHelpers.SECOND_FIELD_NAME))
+        }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertThrows(JsonValidationException::class.java) {
-      val catalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
       // Only FIELD_NAME is selected.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME))
       // The destination sync mode is DEDUP and SECOND_FIELD_NAME is a primary key.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .destinationSyncMode(DestinationSyncMode.APPEND_DEDUP)
-        .primaryKey(listOf(listOf(ConnectionHelpers.SECOND_FIELD_NAME)))
+      val catalog =
+        ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig {
+          it
+            .selectFields(
+              ConnectionHelpers.FIELD_NAME,
+            ).copy(destinationSyncMode = DestinationSyncMode.APPEND_DEDUP, primaryKey = listOf(listOf(ConnectionHelpers.SECOND_FIELD_NAME)))
+        }
       catalogConverter.toConfiguredInternal(catalog)
     }
 
     Assertions.assertDoesNotThrow {
-      val catalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
       // Only FIELD_NAME is selected.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .fieldSelectionEnabled(true)
-        .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME))
       // The primary key is not selected but that's okay because the destination sync mode is OVERWRITE.
-      catalog
-        .getStreams()
-        .get(0)
-        .getConfig()
-        .destinationSyncMode(DestinationSyncMode.OVERWRITE)
-        .primaryKey(listOf(listOf(ConnectionHelpers.SECOND_FIELD_NAME)))
+      val catalog =
+        ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig {
+          it
+            .selectFields(
+              ConnectionHelpers.FIELD_NAME,
+            ).copy(destinationSyncMode = DestinationSyncMode.OVERWRITE, primaryKey = listOf(listOf(ConnectionHelpers.SECOND_FIELD_NAME)))
+        }
       catalogConverter.toConfiguredInternal(catalog)
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testConvertToProtocolFieldSelection() {
-    val catalog = ConnectionHelpers.generateApiCatalogWithTwoFields()
-    catalog
-      .getStreams()
-      .get(0)
-      .getConfig()
-      .fieldSelectionEnabled(true)
-      .addSelectedFieldsItem(SelectedFieldInfo().addFieldPathItem(ConnectionHelpers.FIELD_NAME))
+    val catalog = ConnectionHelpers.generateApiCatalogWithTwoFields().withFirstConfig { it.selectFields(ConnectionHelpers.FIELD_NAME) }
     Assertions.assertEquals(ConnectionHelpers.generateBasicConfiguredAirbyteCatalog(), catalogConverter.toConfiguredInternal(catalog))
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testDiscoveredToApiDefaultSyncModesNoSourceCursor() {
     val persistedCatalog = catalogConverter.toProtocol(ConnectionHelpers.generateBasicApiCatalog())
     val actualStreamConfig =
       catalogConverter
         .toApi(persistedCatalog, null)
-        .getStreams()
-        .get(0)
-        .getConfig()
-    val actualSyncMode = actualStreamConfig.getSyncMode()
-    val actualDestinationSyncMode = actualStreamConfig.getDestinationSyncMode()
-    Assertions.assertEquals(io.airbyte.api.model.generated.SyncMode.FULL_REFRESH, actualSyncMode)
+        .streams[0]
+        .config!!
+    val actualSyncMode = actualStreamConfig.syncMode
+    val actualDestinationSyncMode = actualStreamConfig.destinationSyncMode
+    Assertions.assertEquals(io.airbyte.api.server.generated.models.SyncMode.FULL_REFRESH, actualSyncMode)
     Assertions.assertEquals(DestinationSyncMode.OVERWRITE, actualDestinationSyncMode)
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testDiscoveredToApiDefaultSyncModesSourceCursorAndPrimaryKey() {
     val persistedCatalog = catalogConverter.toProtocol(ConnectionHelpers.generateBasicApiCatalog())
     persistedCatalog
@@ -364,34 +300,30 @@ internal class CatalogConverterTest {
     val actualStreamConfig =
       catalogConverter
         .toApi(persistedCatalog, null)
-        .getStreams()
-        .get(0)
-        .getConfig()
-    val actualSyncMode = actualStreamConfig.getSyncMode()
-    val actualDestinationSyncMode = actualStreamConfig.getDestinationSyncMode()
-    Assertions.assertEquals(io.airbyte.api.model.generated.SyncMode.INCREMENTAL, actualSyncMode)
+        .streams[0]
+        .config!!
+    val actualSyncMode = actualStreamConfig.syncMode
+    val actualDestinationSyncMode = actualStreamConfig.destinationSyncMode
+    Assertions.assertEquals(io.airbyte.api.server.generated.models.SyncMode.INCREMENTAL, actualSyncMode)
     Assertions.assertEquals(DestinationSyncMode.APPEND_DEDUP, actualDestinationSyncMode)
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testDiscoveredToApiDefaultSyncModesSourceCursorNoPrimaryKey() {
     val persistedCatalog = catalogConverter.toProtocol(ConnectionHelpers.generateBasicApiCatalog())
     persistedCatalog.getStreams().get(0).withSourceDefinedCursor(true)
     val actualStreamConfig =
       catalogConverter
         .toApi(persistedCatalog, null)
-        .getStreams()
-        .get(0)
-        .getConfig()
-    val actualSyncMode = actualStreamConfig.getSyncMode()
-    val actualDestinationSyncMode = actualStreamConfig.getDestinationSyncMode()
-    Assertions.assertEquals(io.airbyte.api.model.generated.SyncMode.FULL_REFRESH, actualSyncMode)
+        .streams[0]
+        .config!!
+    val actualSyncMode = actualStreamConfig.syncMode
+    val actualDestinationSyncMode = actualStreamConfig.destinationSyncMode
+    Assertions.assertEquals(io.airbyte.api.server.generated.models.SyncMode.FULL_REFRESH, actualSyncMode)
     Assertions.assertEquals(DestinationSyncMode.OVERWRITE, actualDestinationSyncMode)
   }
 
   @Test
-  @Throws(JsonValidationException::class)
   fun testDiscoveredToApiDefaultSyncModesSourceCursorNoFullRefresh() {
     val persistedCatalog = catalogConverter.toProtocol(ConnectionHelpers.generateBasicApiCatalog())
     persistedCatalog
@@ -402,12 +334,71 @@ internal class CatalogConverterTest {
     val actualStreamConfig =
       catalogConverter
         .toApi(persistedCatalog, null)
-        .getStreams()
-        .get(0)
-        .getConfig()
-    val actualSyncMode = actualStreamConfig.getSyncMode()
-    val actualDestinationSyncMode = actualStreamConfig.getDestinationSyncMode()
-    Assertions.assertEquals(io.airbyte.api.model.generated.SyncMode.INCREMENTAL, actualSyncMode)
+        .streams[0]
+        .config!!
+    val actualSyncMode = actualStreamConfig.syncMode
+    val actualDestinationSyncMode = actualStreamConfig.destinationSyncMode
+    Assertions.assertEquals(io.airbyte.api.server.generated.models.SyncMode.INCREMENTAL, actualSyncMode)
     Assertions.assertEquals(DestinationSyncMode.APPEND, actualDestinationSyncMode)
+  }
+
+  @Test
+  fun testAirbyteSourceTypeSurvivesRoundTrip() {
+    val apiCatalog = ConnectionHelpers.generateApiCatalogWithTwoFields().withSourceType(ConnectionHelpers.FIELD_NAME)
+
+    val internalCatalog = catalogConverter.toConfiguredInternal(apiCatalog)
+    val internalProperties =
+      internalCatalog.streams
+        .first()
+        .stream.jsonSchema
+        .get("properties")
+    Assertions.assertEquals(SOURCE_TYPE, internalProperties.get(ConnectionHelpers.FIELD_NAME).get(JsonsSchemaConstants.AIRBYTE_SOURCE_TYPE)?.asText())
+    Assertions.assertFalse(internalProperties.get(ConnectionHelpers.SECOND_FIELD_NAME).has(JsonsSchemaConstants.AIRBYTE_SOURCE_TYPE))
+
+    val roundTripped = catalogConverter.toApi(internalCatalog, FieldSelectionData())
+    Assertions.assertEquals(apiCatalog.streams.first().stream, roundTripped.streams.first().stream)
+  }
+
+  @Test
+  fun testAirbyteSourceTypeSurvivesFieldSelection() {
+    val apiCatalog =
+      ConnectionHelpers
+        .generateApiCatalogWithTwoFields()
+        .withSourceType(ConnectionHelpers.FIELD_NAME, ConnectionHelpers.SECOND_FIELD_NAME)
+        .withFirstConfig { it.selectFields(ConnectionHelpers.FIELD_NAME) }
+
+    val internalCatalog = catalogConverter.toConfiguredInternal(apiCatalog)
+
+    val properties =
+      internalCatalog.streams
+        .first()
+        .stream.jsonSchema
+        .get("properties")
+    Assertions.assertEquals(1, properties.size())
+    Assertions.assertEquals(SOURCE_TYPE, properties.get(ConnectionHelpers.FIELD_NAME).get(JsonsSchemaConstants.AIRBYTE_SOURCE_TYPE)?.asText())
+  }
+
+  private fun AirbyteCatalog.withSourceType(vararg fieldNames: String): AirbyteCatalog {
+    val first = streams[0]
+    val jsonSchema = first.stream!!.jsonSchema!!.deepCopy<ObjectNode>()
+    fieldNames.forEach {
+      (jsonSchema.get("properties").get(it) as ObjectNode).put(JsonsSchemaConstants.AIRBYTE_SOURCE_TYPE, SOURCE_TYPE)
+    }
+    return copy(streams = listOf(first.copy(stream = first.stream!!.copy(jsonSchema = jsonSchema))) + streams.drop(1))
+  }
+
+  private fun AirbyteCatalog.withFirstConfig(config: (AirbyteStreamConfiguration) -> AirbyteStreamConfiguration): AirbyteCatalog {
+    val first = streams[0]
+    return copy(streams = listOf(first.copy(config = config(first.config!!))) + streams.drop(1))
+  }
+
+  private fun AirbyteStreamConfiguration.selectFields(vararg fieldNames: String): AirbyteStreamConfiguration =
+    copy(
+      fieldSelectionEnabled = true,
+      selectedFields = selectedFields.orEmpty() + fieldNames.map { SelectedFieldInfo(fieldPath = listOf(it)) },
+    )
+
+  companion object {
+    private const val SOURCE_TYPE = JsonsSchemaConstants.TYPE_INTEGER
   }
 }

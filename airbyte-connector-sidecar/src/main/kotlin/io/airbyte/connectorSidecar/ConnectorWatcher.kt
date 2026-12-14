@@ -1,13 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.connectorSidecar
 
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Stopwatch
+import io.airbyte.commons.annotation.InternalForTesting
+import io.airbyte.commons.io.IOs
 import io.airbyte.commons.io.LineGobbler
-import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.logging.LogSource
 import io.airbyte.commons.protocol.AirbyteMessageSerDeProvider
 import io.airbyte.commons.protocol.AirbyteProtocolVersionedMigratorFactory
 import io.airbyte.commons.version.AirbyteProtocolVersion
@@ -18,9 +18,12 @@ import io.airbyte.config.StandardCheckConnectionInput
 import io.airbyte.config.StandardCheckConnectionOutput
 import io.airbyte.config.StandardDiscoverCatalogInput
 import io.airbyte.metrics.MetricClient
+import io.airbyte.micronaut.runtime.AirbyteConnectorConfig
+import io.airbyte.micronaut.runtime.AirbyteSidecarConfig
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
 import io.airbyte.workers.helper.GsonPksExtractor
 import io.airbyte.workers.internal.AirbyteStreamFactory
+import io.airbyte.workers.internal.MessageOrigin
 import io.airbyte.workers.internal.VersionedAirbyteStreamFactory
 import io.airbyte.workers.internal.VersionedAirbyteStreamFactory.InvalidLineFailureConfiguration
 import io.airbyte.workers.models.SidecarInput
@@ -31,7 +34,6 @@ import io.airbyte.workload.api.domain.WorkloadFailureRequest
 import io.airbyte.workload.api.domain.WorkloadSuccessRequest
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.github.oshai.kotlinlogging.withLoggingContext
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.io.InputStream
@@ -40,15 +42,18 @@ import java.nio.file.Path
 import java.time.Duration
 import java.util.Optional
 import kotlin.system.exitProcess
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.time.toJavaDuration
 
 private val logger = KotlinLogging.logger {}
 
 @Singleton
 class ConnectorWatcher(
   @Named("output") val outputPath: Path,
-  @Named("configDir") val configDir: String,
-  @Value("\${airbyte.sidecar.file-timeout-minutes}") val fileTimeoutMinutes: Int,
-  @Value("\${airbyte.sidecar.file-timeout-minutes-within-sync}") val fileTimeoutMinutesWithinSync: Int,
+  private val airbyteConnectorConfig: AirbyteConnectorConfig,
+  private val airbyteSidecarConfig: AirbyteSidecarConfig,
+  private val sidecarInput: SidecarInput,
   private val connectorMessageProcessor: ConnectorMessageProcessor,
   private val serDeProvider: AirbyteMessageSerDeProvider,
   private val airbyteProtocolVersionedMigratorFactory: AirbyteProtocolVersionedMigratorFactory,
@@ -56,14 +61,27 @@ class ConnectorWatcher(
   private val workloadApiClient: WorkloadApiClient,
   private val outputWriter: WorkloadOutputWriter,
   private val logContextFactory: SidecarLogContextFactory,
+  private val flexLogAppenderInitializer: FlexLogAppenderInitializer,
   private val heartbeatMonitor: HeartbeatMonitor,
   private val metricClient: MetricClient,
 ) {
   fun run() {
-    val sidecarInput = readSidecarInput()
+    when (sidecarInput.operationType) {
+      SidecarInput.OperationType.CHECK,
+      SidecarInput.OperationType.DISCOVER,
+      ->
+        try {
+          flexLogAppenderInitializer.initialize()
+        } catch (failure: Exception) {
+          if (failure is InterruptedException) Thread.currentThread().interrupt()
+          logger.warn { FLEX_INITIALIZATION_FAILURE_MESSAGE }
+        }
+      SidecarInput.OperationType.SPEC -> Unit
+    }
     withLoggingContext(logContextFactory.create(sidecarInput.logPath)) {
-      LineGobbler.startSection(sidecarInput.operationType.toString())
+      logger.info { LineGobbler.formatStartSection(sidecarInput.operationType.toString()) }
       var heartbeatStarted = false
+      var throwableHandled = false
       try {
         heartbeatMonitor.startHeartbeatThread(sidecarInput)
         heartbeatStarted = true
@@ -75,27 +93,40 @@ class ConnectorWatcher(
           exitInternalError()
         }
         val connectorOutput = processConnectorOutput(sidecarInput)
-        saveConnectorOutput(sidecarInput.workloadId, connectorOutput)
+        try {
+          saveConnectorOutput(sidecarInput.workloadId, connectorOutput)
+        } catch (e: Throwable) {
+          throwableHandled = true
+          logger.error(e) { "Failed to write connector output to doc store" }
+          failWorkload(
+            sidecarInput.workloadId,
+            FailureReason()
+              .withFailureOrigin(FailureReason.FailureOrigin.AIRBYTE_PLATFORM)
+              .withExternalMessage("Unable to persist the job output, check the document store credentials.")
+              .let { applyThrowableDetails(it, e) },
+          )
+          exitInternalError()
+        }
         markWorkloadSuccess(sidecarInput.workloadId)
-      } catch (e: Exception) {
+      } catch (e: Throwable) {
+        throwableHandled = true
         handleException(sidecarInput, e)
       } finally {
         if (heartbeatStarted) {
           heartbeatMonitor.stopHeartbeatThread()
         }
-        LineGobbler.endSection(sidecarInput.operationType.toString())
-        exitProperly()
+        logger.info { LineGobbler.formatEndSection(sidecarInput.operationType.toString()) }
+        if (throwableHandled) {
+          exitInternalError()
+        } else {
+          exitProperly()
+        }
       }
     }
   }
 
-  private fun readSidecarInput(): SidecarInput {
-    val inputContent = readFile(FileConstants.SIDECAR_INPUT_FILE)
-    return Jsons.deserialize(inputContent, SidecarInput::class.java)
-  }
-
   private fun waitForConnectorOutput(input: SidecarInput) {
-    val stopwatch = Stopwatch.createStarted()
+    val stopwatch = TimeSource.Monotonic.markNow()
     while (!areNeededFilesPresent()) {
       Thread.sleep(100)
       if (heartbeatMonitor.shouldAbort()) {
@@ -104,7 +135,11 @@ class ConnectorWatcher(
       }
       val isWithinSync = input.discoverCatalogInput?.manual?.not() ?: false
       if (hasFileTimeoutReached(stopwatch, isWithinSync)) {
-        val message = "Failed to find output files from connector within timeout of $fileTimeoutMinutes minute(s). Is the connector still running?"
+        readOutputForLogs()
+
+        val message =
+          "Failed to find output files from connector within timeout of " +
+            "${getFileTimeoutMinutes(isWithinSync)} minute(s). Is the connector still running?"
         logger.warn { message }
         val failureReason =
           FailureReason()
@@ -113,6 +148,25 @@ class ConnectorWatcher(
         failWorkload(input.workloadId, failureReason)
         exitFileNotFound()
       }
+    }
+  }
+
+  /**
+   * Reads the output file using the AirbyteStreamFactory.
+   * This has the side effect of processing the log messages from the connector.
+   */
+  private fun readOutputForLogs() {
+    val stream = getConnectorOutputStream()
+    val streamFactory = getStreamFactory(sidecarInput.integrationLauncherConfig)
+    withLoggingContext(logContextFactory.createConnectorContext(sidecarInput.logPath)) {
+      streamFactory
+        .create(
+          bufferedReader = IOs.newBufferedReader(stream),
+          origin = if (logContextFactory.inferLogSource() == LogSource.DESTINATION) MessageOrigin.DESTINATION else MessageOrigin.SOURCE,
+        ).forEach {
+          // We're just forcing the stream reader to read the messages.
+          // The expected side effect is that the stream reader will log AirbyteLog Messages
+        }
     }
   }
 
@@ -176,39 +230,65 @@ class ConnectorWatcher(
 
   fun handleException(
     input: SidecarInput,
-    e: Exception,
+    e: Throwable,
   ) {
+    logger.error(e) { "Error performing operation: ${e.javaClass.name}" }
+    var failureReason: FailureReason? = null
+    var outputWriteFailed = false
     try {
-      logger.error(e) { "Error performing operation: ${e.javaClass.name}" }
       val connectorOutput =
         when (input.operationType) {
           SidecarInput.OperationType.CHECK -> getFailedOutput(input.checkConnectionInput, e)
           SidecarInput.OperationType.DISCOVER -> getFailedOutput(input.discoverCatalogInput, e)
           SidecarInput.OperationType.SPEC -> getFailedOutput(input.integrationLauncherConfig.dockerImage, e)
         }
+      failureReason = connectorOutput.failureReason
       outputWriter.write(input.workloadId, connectorOutput)
-      failWorkload(input.workloadId, connectorOutput.failureReason)
-    } catch (e: Exception) {
-      failWorkload(
-        input.workloadId,
-        FailureReason()
-          .withFailureOrigin(FailureReason.FailureOrigin.AIRBYTE_PLATFORM)
-          .withExternalMessage("Unable to persist the job Output, check the document store credentials.")
-          .withInternalMessage(e.message)
-          .withStacktrace(e.stackTraceToString()),
-      )
+    } catch (writeError: Throwable) {
+      outputWriteFailed = true
+      logger.error(writeError) { "Unable to persist the failed operation output to the doc store" }
+    }
+    try {
+      val workloadFailureReason =
+        if (!outputWriteFailed) {
+          failureReason
+        } else {
+          failureReason?.withExternalMessage(
+            "${failureReason.externalMessage} Failure details could not be saved to the document store.",
+          ) ?: FailureReason()
+            .withFailureOrigin(FailureReason.FailureOrigin.AIRBYTE_PLATFORM)
+            .withExternalMessage("Unable to persist the job output to the doc store.")
+        }
+      failWorkload(input.workloadId, workloadFailureReason)
+    } catch (failureError: Throwable) {
+      logger.error(failureError) { "Unable to mark workload as failed" }
     } finally {
       exitInternalError()
     }
   }
 
-  @VisibleForTesting
-  fun readFile(fileName: String): String = Files.readString(Path.of(configDir, fileName))
+  private fun applyThrowableDetails(
+    failureReason: FailureReason,
+    throwable: Throwable,
+  ): FailureReason {
+    if (throwable is Exception) {
+      failureReason
+        .withInternalMessage(throwable.message)
+        .withStacktrace(throwable.stackTraceToString())
+    } else {
+      failureReason.withInternalMessage(throwable.toString())
+    }
+    return failureReason
+  }
 
-  @VisibleForTesting
-  fun areNeededFilesPresent(): Boolean = Files.exists(outputPath) && Files.exists(Path.of(configDir, FileConstants.EXIT_CODE_FILE))
+  @InternalForTesting
+  fun readFile(fileName: String): String = Files.readString(Path.of(airbyteConnectorConfig.configDir, fileName))
 
-  @VisibleForTesting
+  @InternalForTesting
+  fun areNeededFilesPresent(): Boolean =
+    Files.exists(outputPath) && Files.exists(Path.of(airbyteConnectorConfig.configDir, FileConstants.EXIT_CODE_FILE))
+
+  @InternalForTesting
   fun getStreamFactory(integrationLauncherConfig: IntegrationLauncherConfig): AirbyteStreamFactory {
     val protocolVersion =
       integrationLauncherConfig.protocolVersion
@@ -225,39 +305,45 @@ class ConnectorWatcher(
     )
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun exitProperly() {
     logger.info { "Deliberately exiting process with code 0." }
     exitProcess(0)
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun exitInternalError() {
     logger.info { "Deliberately exiting process with code 1." }
     exitProcess(1)
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun exitFileNotFound() {
     logger.info { "Deliberately exiting process with code 2." }
     exitProcess(2)
   }
 
   fun hasFileTimeoutReached(
-    stopwatch: Stopwatch,
+    stopwatch: TimeMark,
     withinSync: Boolean,
   ): Boolean {
-    val timeoutMinutes = if (withinSync) fileTimeoutMinutesWithinSync else fileTimeoutMinutes
-    return stopwatch.elapsed() > Duration.ofMinutes(timeoutMinutes.toLong())
+    val timeoutMinutes = getFileTimeoutMinutes(withinSync)
+    return stopwatch.elapsedNow().toJavaDuration() > Duration.ofMinutes(timeoutMinutes.toLong())
   }
 
-  @VisibleForTesting
+  private fun getFileTimeoutMinutes(withinSync: Boolean): Int =
+    if (withinSync) airbyteSidecarConfig.fileTimeoutMinutesWithinSync else airbyteSidecarConfig.fileTimeoutMinutes
+
+  @InternalForTesting
   fun getFailedOutput(
     input: StandardCheckConnectionInput?,
-    e: Exception,
+    e: Throwable,
   ): ConnectorJobOutput {
+    val isFatalError = e !is Exception
     val failureOrigin =
-      if (input?.actorType == ActorType.SOURCE) {
+      if (isFatalError) {
+        FailureReason.FailureOrigin.AIRBYTE_PLATFORM
+      } else if (input?.actorType == ActorType.SOURCE) {
         FailureReason.FailureOrigin.SOURCE
       } else {
         FailureReason.FailureOrigin.DESTINATION
@@ -266,9 +352,13 @@ class ConnectorWatcher(
     val failureReason =
       FailureReason()
         .withFailureOrigin(failureOrigin)
-        .withExternalMessage("The check connection failed due to an internal error.")
-        .withInternalMessage(e.message)
-        .withStacktrace(e.stackTraceToString())
+        .withExternalMessage(
+          if (isFatalError) {
+            "The check connection operation failed due to an internal platform error."
+          } else {
+            "The check connection failed due to an internal error."
+          },
+        ).let { applyThrowableDetails(it, e) }
 
     val checkConnectionOutput =
       StandardCheckConnectionOutput()
@@ -281,17 +371,27 @@ class ConnectorWatcher(
       .withFailureReason(failureReason)
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getFailedOutput(
     input: StandardDiscoverCatalogInput?,
-    e: Exception,
+    e: Throwable,
   ): ConnectorJobOutput {
+    val isFatalError = e !is Exception
     val failureReason =
       FailureReason()
-        .withFailureOrigin(FailureReason.FailureOrigin.SOURCE)
-        .withExternalMessage("The discover catalog failed due to an internal error for source: ${input?.sourceId}")
-        .withInternalMessage(e.message)
-        .withStacktrace(e.stackTraceToString())
+        .withFailureOrigin(
+          if (isFatalError) {
+            FailureReason.FailureOrigin.AIRBYTE_PLATFORM
+          } else {
+            FailureReason.FailureOrigin.SOURCE
+          },
+        ).withExternalMessage(
+          if (isFatalError) {
+            "The discover catalog operation failed due to an internal platform error."
+          } else {
+            "The discover catalog failed due to an internal error for source: ${input?.sourceId}"
+          },
+        ).let { applyThrowableDetails(it, e) }
 
     return ConnectorJobOutput()
       .withOutputType(ConnectorJobOutput.OutputType.DISCOVER_CATALOG_ID)
@@ -299,17 +399,27 @@ class ConnectorWatcher(
       .withFailureReason(failureReason)
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getFailedOutput(
     dockerImage: String,
-    e: Exception,
+    e: Throwable,
   ): ConnectorJobOutput {
+    val isFatalError = e !is Exception
     val failureReason =
       FailureReason()
-        .withFailureOrigin(FailureReason.FailureOrigin.SOURCE)
-        .withExternalMessage("The spec failed due to an internal error for connector: $dockerImage")
-        .withInternalMessage(e.message)
-        .withStacktrace(e.stackTraceToString())
+        .withFailureOrigin(
+          if (isFatalError) {
+            FailureReason.FailureOrigin.AIRBYTE_PLATFORM
+          } else {
+            FailureReason.FailureOrigin.SOURCE
+          },
+        ).withExternalMessage(
+          if (isFatalError) {
+            "The spec operation failed due to an internal platform error."
+          } else {
+            "The spec failed due to an internal error for connector: $dockerImage"
+          },
+        ).let { applyThrowableDetails(it, e) }
 
     return ConnectorJobOutput()
       .withOutputType(ConnectorJobOutput.OutputType.SPEC)

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
@@ -43,10 +43,12 @@ class ReplicationWorker(
   private val context: ReplicationWorkerContext,
   @Named("startReplicationJobs") private val startReplicationJobs: List<ReplicationTask>,
   @Named("syncReplicationJobs") private val syncReplicationJobs: List<ReplicationTask>,
-  @Named("replicationWorkerDispatcher") private val replicationWorkerDispatcher: ExecutorService,
+  @Named("replicationWorkerExecutor") private val replicationWorkerExecutor: ExecutorService,
+  @Named("heartbeatExecutor") private val heartbeatExecutor: ExecutorService,
   @Named("replicationMdcScopeBuilder") private val replicationLogMdcBuilder: MdcScope.Builder,
 ) {
-  private val dedicatedDispatcher = replicationWorkerDispatcher.asCoroutineDispatcher()
+  private val dedicatedDispatcher = replicationWorkerExecutor.asCoroutineDispatcher()
+  private val heartbeatDispatcher = heartbeatExecutor.asCoroutineDispatcher()
 
   /**
    * Helper function to track failures.
@@ -64,7 +66,7 @@ class ReplicationWorker(
       if (!context.replicationWorkerState.cancelled && !ignoreApmTrace) {
         ApmTraceUtils.addExceptionToTrace(e)
       }
-      context.replicationWorkerState.trackFailure(e.cause ?: e, context.jobId, context.attempt)
+      context.replicationWorkerState.trackFailure(e.cause ?: e, context.getJobId(), context.getAttempt())
       context.replicationWorkerState.markFailed()
     }
   }
@@ -80,7 +82,6 @@ class ReplicationWorker(
     }
   }
 
-  @Throws(WorkerException::class)
   fun runReplicationBlocking(jobRoot: Path): ReplicationOutput =
     runBlocking {
       replicationLogMdcBuilder.build().use { _ ->
@@ -90,13 +91,12 @@ class ReplicationWorker(
       }
     }
 
-  @Throws(WorkerException::class)
   internal suspend fun run(jobRoot: Path): ReplicationOutput {
     try {
       val mdc = MDC.getCopyOfContextMap() ?: emptyMap()
       coroutineScope {
-        logger.info { "Starting replication worker. job id: ${context.jobId} attempt: ${context.attempt}" }
-        LineGobbler.startSection("REPLICATION")
+        logger.info { "Starting replication worker. job id: ${context.getJobId()} attempt: ${context.getAttempt()}" }
+        logger.info { LineGobbler.formatStartSection("REPLICATION") }
 
         context.replicationWorkerHelper.initialize(jobRoot)
 
@@ -110,7 +110,7 @@ class ReplicationWorker(
         context.replicationWorkerState.markReplicationRunning(onReplicationRunning)
 
         val heartbeatSender =
-          AsyncUtils.runLaunch(Dispatchers.Default, this, mdc) {
+          AsyncUtils.runLaunch(heartbeatDispatcher, this, mdc) {
             workloadHeartbeatSender.sendHeartbeat()
           }
 
@@ -134,6 +134,7 @@ class ReplicationWorker(
       throw WorkerException("Sync failed", e)
     } finally {
       safeClose(dedicatedDispatcher)
+      safeClose(heartbeatDispatcher)
       safeClose(destination)
       safeClose(source)
       safeClose(recordSchemaValidator)

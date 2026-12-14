@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.api.domain
@@ -31,4 +31,9 @@ data class Workload(
   var signalInput: String? = null,
   var dataplaneGroup: String? = null,
   var priority: WorkloadPriority? = null,
+  @field:Schema(
+    accessMode = Schema.AccessMode.READ_ONLY,
+    requiredMode = Schema.RequiredMode.NOT_REQUIRED,
+  )
+  var logDeliveryMode: LogDeliveryMode = LogDeliveryMode.STANDARD,
 )

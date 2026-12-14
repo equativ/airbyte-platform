@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
@@ -15,7 +15,7 @@ import java.util.UUID
  * @param destinationId fetch connections with this destination id
  * @param includeDeleted include tombstoned connections
  */
-@JvmRecord
+
 data class StandardSyncQuery(
   @field:Nonnull @param:Nonnull val workspaceId: UUID,
   @JvmField val sourceId: List<UUID>?,

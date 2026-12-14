@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets
@@ -7,18 +7,15 @@ package io.airbyte.config.secrets
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Preconditions
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.constants.AirbyteSecretConstants
 import io.airbyte.commons.constants.AirbyteSecretConstants.AIRBYTE_SECRET_COORDINATE_PREFIX
 import io.airbyte.commons.json.JsonPaths
 import io.airbyte.commons.json.JsonSchemas
 import io.airbyte.commons.json.Jsons
-import io.airbyte.domain.models.SecretStorage
 import io.airbyte.validation.json.JsonSchemaValidator
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.Optional
-import java.util.stream.Collectors
 
 private val logger = KotlinLogging.logger {}
 
@@ -51,12 +48,11 @@ class JsonSecretsProcessor(
               .fields()
               .asSequence()
               .any { (key): Map.Entry<String, JsonNode> -> AirbyteSecretConstants.AIRBYTE_SECRET_FIELD == key }
-          }.stream()
-          .map { jsonSchemaPath: List<JsonSchemas.FieldNameOrList> ->
+          }.map { jsonSchemaPath: List<JsonSchemas.FieldNameOrList> ->
             JsonPaths.mapJsonSchemaPathToJsonPath(
               jsonSchemaPath,
             )
-          }.collect(Collectors.toSet())
+          }.toSet()
       var copy = Jsons.clone(json)
       for (path in pathsWithSecrets) {
         copy = JsonPaths.replaceAtString(copy, path, AirbyteSecretConstants.SECRETS_MASK)
@@ -65,29 +61,20 @@ class JsonSecretsProcessor(
     }
 
     /**
-     * Given a JSONSchema object and an object that conforms to that schema, return the coordinates of the secrets only
+     * Returns a copy of the input ConfigWithSecretReferences's config object wherein any secret references are
+     * resolved to their coordinates.
      *
-     * @param configWithSecretReferences - config object with secret references
-     * @param schema - jsonschema object
-     * @return json object with only the secret coordinates returned.
-     *
+     * @param configWithSecretReferences config object with secret references
+     * @return json object with all secret references resolved to their coordinates.
      */
-    fun simplifyAllSecrets(
-      configWithSecretReferences: ConfigWithSecretReferences,
-      showCoordinatesFromDefaultSecretStorage: Boolean,
-    ): JsonNode {
+    fun simplifyAllSecrets(configWithSecretReferences: ConfigWithSecretReferences): JsonNode {
       val pathsWithSecrets = configWithSecretReferences.referencedSecrets.keys
       var copy = Jsons.clone(configWithSecretReferences.originalConfig)
       for (path in pathsWithSecrets) {
         val secretCoordinate = configWithSecretReferences.referencedSecrets[path]
         if (secretCoordinate != null) {
           val fullCoordinate = secretCoordinate.secretCoordinate.fullCoordinate
-          copy =
-            if (showCoordinatesFromDefaultSecretStorage || secretCoordinate.secretStorageId != SecretStorage.DEFAULT_SECRET_STORAGE_ID.value) {
-              JsonPaths.replaceAtString(copy, path, "$AIRBYTE_SECRET_COORDINATE_PREFIX$fullCoordinate")
-            } else {
-              JsonPaths.replaceAtString(copy, path, AirbyteSecretConstants.SECRETS_MASK)
-            }
+          copy = JsonPaths.replaceAtString(copy, path, "$AIRBYTE_SECRET_COORDINATE_PREFIX$fullCoordinate")
         }
       }
       return copy
@@ -105,7 +92,7 @@ class JsonSecretsProcessor(
       return Optional.empty()
     }
 
-    @VisibleForTesting
+    @InternalForTesting
     fun isValidJsonSchema(schema: JsonNode): Boolean =
       schema.isObject &&
         (
@@ -141,8 +128,8 @@ class JsonSecretsProcessor(
   }
 
   /**
-   * Returns a copy of the input ConfigWithSecretReferences's config object wherein any secret references are either
-   * resolved to their coordinates if they are stored in a non-default secret storage, or masked if they are stored in the default secret storage.
+   * Returns a copy of the input ConfigWithSecretReferences's config object wherein any secret references are
+   * resolved to their coordinates.
    *
    * @param schema Schema containing secret annotations
    * @param configWithSecretReferences Config containing potentially secret fields
@@ -150,13 +137,12 @@ class JsonSecretsProcessor(
   fun simplifySecretsForOutput(
     configWithSecretReferences: ConfigWithSecretReferences,
     schema: JsonNode,
-    showCoordinatesFromDefaultSecretStorage: Boolean,
   ): JsonNode {
     if (!isValidJsonSchema(schema)) {
-      logger.error { "The schema is not valid, the secret can't be hidden" }
+      logger.error { "The schema is not valid, secret coordinates can't be resolved" }
       return configWithSecretReferences.originalConfig
     }
-    return simplifyAllSecrets(configWithSecretReferences, showCoordinatesFromDefaultSecretStorage)
+    return simplifyAllSecrets(configWithSecretReferences)
   }
 
   /**
@@ -182,8 +168,8 @@ class JsonSecretsProcessor(
       if (!isValidJsonSchema(schema)) {
         return dst
       }
-      Preconditions.checkArgument(dst.isObject)
-      Preconditions.checkArgument(src.isObject)
+      require(dst.isObject)
+      require(src.isObject)
       val dstCopy = dst.deepCopy<ObjectNode>()
       return copySecretsRecursive(src, dstCopy, schema)
     }
@@ -200,15 +186,15 @@ class JsonSecretsProcessor(
     if (!isValidJsonSchema(schema)) {
       return dstCopy
     }
-    Preconditions.checkArgument(dstCopy.isObject)
-    Preconditions.checkArgument(src.isObject)
+    require(dstCopy.isObject)
+    require(src.isObject)
     val combinationKey = findJsonCombinationNode(schema)
     if (combinationKey.isPresent) {
       val arrayNode = schema[combinationKey.get()] as ArrayNode
       for (i in 0 until arrayNode.size()) {
         val childSchema = arrayNode[i]
                 /*
-                 * when traversing a oneOf or anyOf if multiple schema in the oneOf or anyOf have the SAME key, but
+                 * when traversing a oneOf or anyOf if multiple schema in the oneOf or anyOf have the SAME key) { but
                  * a different type, then, without this test, we can try to apply the wrong schema to the object
                  * resulting in errors because of type mismatches.
                  */

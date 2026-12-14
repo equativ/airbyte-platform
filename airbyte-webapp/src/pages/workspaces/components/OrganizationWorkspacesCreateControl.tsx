@@ -3,22 +3,27 @@ import { FormattedMessage, useIntl } from "react-intl";
 import { useNavigate } from "react-router-dom";
 import { z } from "zod";
 
-import { Form, FormControl } from "components/forms";
-import { FormSubmissionButtons } from "components/forms/FormSubmissionButtons";
-import { TeamsFeaturesWarnModal } from "components/TeamsFeaturesWarnModal";
 import { Button } from "components/ui/Button";
+import { Form, FormControl } from "components/ui/forms";
+import { FormSubmissionButtons } from "components/ui/forms/FormSubmissionButtons";
+import { Icon } from "components/ui/Icon";
+import { ExternalLink, Link } from "components/ui/Link";
 import { ModalBody, ModalFooter } from "components/ui/Modal";
+import { Text } from "components/ui/Text";
+import { Tooltip } from "components/ui/Tooltip";
 
-import { useCurrentOrganizationId } from "area/organization/utils/useCurrentOrganizationId";
-import { useCreateWorkspace, useListDataplaneGroups } from "core/api";
+import { useCurrentOrganizationId, useOrganizationPlan } from "area/organization/utils";
+import { PlanAvailability, PlanAvailabilityBadges } from "cloud/area/billing/components/PlanAvailabilityBadges";
+import { useLinkToPlanPage } from "cloud/area/billing/utils/useLinkToPlanPage";
+import { HttpProblem, useCreateWorkspace, useListDataplaneGroups } from "core/api";
 import { DataplaneGroupRead } from "core/api/types/AirbyteClient";
+import { useModalService } from "core/services/Modal";
+import { useNotificationService } from "core/services/Notification";
 import { trackError } from "core/utils/datadog";
-import { useOrganizationSubscriptionStatus } from "core/utils/useOrganizationSubscriptionStatus";
-import { useExperiment } from "hooks/services/Experiment";
-import { useModalService } from "hooks/services/Modal";
-import { useNotificationService } from "hooks/services/Notification";
+import { links } from "core/utils/links";
+import { useProFeaturesModal } from "core/utils/useProFeaturesModal";
 
-import { useOrganizationsToCreateWorkspaces } from "./useOrganizationsToCreateWorkspaces";
+import styles from "./OrganizationWorkspacesCreateControl.module.scss";
 
 const OrganizationCreateWorkspaceFormValidationSchema = z.object({
   name: z.string().trim().nonempty("form.empty.error"),
@@ -28,24 +33,97 @@ const OrganizationCreateWorkspaceFormValidationSchema = z.object({
 
 type CreateWorkspaceFormValues = z.infer<typeof OrganizationCreateWorkspaceFormValidationSchema>;
 
+// Each list is what that plan adds over the one below it, so a Standard user can see both sections
+// without any feature being repeated.
+const plusUpgradeMessageIds = [
+  "proFeatures.modal.features.sso",
+  "proFeatures.modal.features.upTo2Workspaces",
+  "proFeatures.modal.features.mappers",
+];
+
+const proUpgradeMessageIds = [
+  "proFeatures.modal.features.unlimitedWorkspaces",
+  "proFeatures.modal.features.rbac",
+  "proFeatures.modal.features.multipleDataRegions",
+  "proFeatures.modal.features.userGroupsAndScim",
+];
+
+const UpsellSection: React.FC<{
+  plan: PlanAvailability;
+  titleId: string;
+  featureMessageIds: string[];
+  cta: React.ReactNode;
+}> = ({ plan, titleId, featureMessageIds, cta }) => (
+  <div className={styles.upsell__section}>
+    <PlanAvailabilityBadges plans={[plan]} />
+    <Text as="div" size="md" bold>
+      <FormattedMessage id={titleId} />
+    </Text>
+    <ul className={styles.upsell__features}>
+      {featureMessageIds.map((messageId) => (
+        <li key={messageId}>
+          <FormattedMessage id={messageId} />
+        </li>
+      ))}
+    </ul>
+    {cta}
+  </div>
+);
+
+const WorkspaceLimitUpsell: React.FC<{ limitInfo?: { currentCount: number; limit: number } }> = ({ limitInfo }) => {
+  const { isPlusPlan } = useOrganizationPlan();
+  const linkToPlanPage = useLinkToPlanPage();
+
+  return (
+    <div className={styles.upsell__body}>
+      {limitInfo && (
+        <Text as="div" size="sm" color="grey400" className={styles.upsell__count}>
+          <FormattedMessage
+            id="workspaces.limitReached"
+            values={{ count: limitInfo.currentCount, limit: limitInfo.limit }}
+          />
+        </Text>
+      )}
+      {!isPlusPlan && (
+        <UpsellSection
+          plan="plus"
+          titleId="workspaces.upsell.upgradeToPlus"
+          featureMessageIds={plusUpgradeMessageIds}
+          cta={
+            <Link to={linkToPlanPage} className={styles.upsell__cta}>
+              <FormattedMessage id="workspaces.upsell.viewPlans" />
+              <Icon type="arrowRight" size="sm" />
+            </Link>
+          }
+        />
+      )}
+      <UpsellSection
+        plan="pro"
+        titleId="workspaces.upsell.upgradeToPro"
+        featureMessageIds={proUpgradeMessageIds}
+        cta={
+          <ExternalLink href={links.contactSales} opensInNewTab className={styles.upsell__cta}>
+            <FormattedMessage id="proFeatures.modal.button.talkToSales" />
+            <Icon type="arrowRight" size="sm" />
+          </ExternalLink>
+        }
+      />
+    </div>
+  );
+};
+
 export const OrganizationWorkspacesCreateControl: React.FC<{
   disabled?: boolean;
   secondary?: boolean;
   onCreated?: () => void;
-}> = ({ disabled = false, secondary = false, onCreated }) => {
-  const { isInTrial } = useOrganizationSubscriptionStatus();
-  const showTeamsFeaturesWarnModal = useExperiment("entitlements.showTeamsFeaturesWarnModal");
-  const { organizationsToCreateIn } = useOrganizationsToCreateWorkspaces();
+  limitInfo?: { currentCount: number; limit: number };
+}> = ({ disabled = false, secondary = false, onCreated, limitInfo }) => {
   const dataplaneGroups = useListDataplaneGroups();
   const { openModal } = useModalService();
   const { formatMessage } = useIntl();
+  const { showProFeatureModalIfNeeded } = useProFeaturesModal("workspaces");
 
-  // if the user does not have create permissions in any organizations, do not show the control at all
-  if (organizationsToCreateIn.length === 0) {
-    return null;
-  }
-
-  const handleButtonClick = () => {
+  const handleButtonClick = async () => {
     const openCreateWorkspaceModal = () =>
       openModal({
         title: formatMessage({ id: "workspaces.create.title" }),
@@ -54,25 +132,34 @@ export const OrganizationWorkspacesCreateControl: React.FC<{
         ),
       });
 
-    if (isInTrial && showTeamsFeaturesWarnModal) {
-      openModal({
-        title: null,
-        content: () => <TeamsFeaturesWarnModal onContinue={openCreateWorkspaceModal} />,
-        size: "xl",
-      });
-    } else {
-      openCreateWorkspaceModal();
-    }
+    await showProFeatureModalIfNeeded();
+    openCreateWorkspaceModal();
   };
+
+  if (disabled) {
+    return (
+      <Tooltip
+        theme="light"
+        placement="bottom"
+        className={styles.upsell}
+        control={
+          <Button variant={secondary ? "secondary" : "primary"} size="sm" icon="lock" disabled>
+            <FormattedMessage id="workspaces.createNew" />
+          </Button>
+        }
+      >
+        <WorkspaceLimitUpsell limitInfo={limitInfo} />
+      </Tooltip>
+    );
+  }
 
   return (
     <Button
       onClick={handleButtonClick}
       variant={secondary ? "secondary" : "primary"}
       data-testid="workspaces.createNew"
-      size="sm"
-      icon={isInTrial ? "lock" : "plus"}
-      disabled={disabled}
+      size="xs"
+      icon="plus"
     >
       <FormattedMessage id="workspaces.createNew" />
     </Button>
@@ -108,7 +195,10 @@ export const CreateWorkspaceModal: React.FC<{
     trackError(e, { name });
     registerNotification({
       id: "workspaces.createError",
-      text: formatMessage({ id: "workspaces.createError" }),
+      text:
+        HttpProblem.isType(e, "error:workspace-limit-for-organization-reached") && e.i18nType === "exact"
+          ? e.translate(formatMessage)
+          : formatMessage({ id: "workspaces.createError" }),
       type: "error",
     });
   };
@@ -136,7 +226,7 @@ export const CreateWorkspaceModal: React.FC<{
           label={formatMessage({ id: "form.region" })}
           name="dataplaneGroupId"
           fieldType="dropdown"
-          adaptiveWidth={false}
+          adaptiveWidth
           options={dataplaneGroups.map((dataplaneGroup) => {
             return {
               value: dataplaneGroup.dataplane_group_id,

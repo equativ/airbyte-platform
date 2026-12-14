@@ -1,21 +1,27 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.controllers
 
-import io.airbyte.api.model.generated.ListOrganizationsByUserRequestBody
-import io.airbyte.api.model.generated.OrganizationRead
-import io.airbyte.api.model.generated.OrganizationReadList
-import io.airbyte.commons.auth.config.TokenExpirationConfig
+import io.airbyte.api.server.generated.models.ListOrganizationsByUserRequestBody
+import io.airbyte.api.server.generated.models.OrganizationRead
+import io.airbyte.api.server.generated.models.OrganizationReadList
 import io.airbyte.commons.auth.roles.AuthRoleConstants
-import io.airbyte.commons.entitlements.Entitlement
+import io.airbyte.commons.entitlements.EntitlementService
+import io.airbyte.commons.entitlements.models.ConfigTemplateEntitlement
+import io.airbyte.commons.entitlements.models.EntitlementResult
 import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.server.handlers.PermissionHandler
 import io.airbyte.config.AuthenticatedUser
 import io.airbyte.config.Permission
 import io.airbyte.config.Permission.PermissionType
+import io.airbyte.domain.models.OrganizationId
 import io.airbyte.domain.models.WorkspaceId
+import io.airbyte.micronaut.runtime.AirbyteAuthConfig
+import io.airbyte.micronaut.runtime.AirbyteConfig
 import io.airbyte.publicApi.server.generated.models.EmbeddedOrganizationsList
+import io.airbyte.publicApi.server.generated.models.EmbeddedScopedTokenRequest
 import io.airbyte.publicApi.server.generated.models.EmbeddedWidgetRequest
 import io.airbyte.server.auth.TokenScopeClaim
 import io.mockk.every
@@ -34,6 +40,7 @@ class EmbeddedControllerTest {
   @Test
   fun basic() {
     val organizationId = UUID.randomUUID()
+    val currentUserId = UUID.randomUUID()
     val workspaceId = WorkspaceId(UUID.randomUUID())
     val externalId = "cool customer"
     val claims = slot<Map<String, Any>>()
@@ -44,50 +51,57 @@ class EmbeddedControllerTest {
           mockk {
             every { generateToken(capture(claims)) } returns Optional.of("mock-token")
           },
-        tokenExpirationConfig = TokenExpirationConfig(),
+        airbyteConfig =
+          AirbyteConfig(
+            airbyteUrl = "http://my.airbyte.com/",
+          ),
+        airbyteAuthConfig =
+          AirbyteAuthConfig(
+            tokenIssuer = "test-token-issuer",
+          ),
         currentUserService =
           mockk {
-            every { getCurrentUser() } returns AuthenticatedUser().withAuthUserId("user-id-1")
-          },
-        licenseEntitlementChecker =
-          mockk {
-            every {
-              ensureEntitled(organizationId, Entitlement.CONFIG_TEMPLATE_ENDPOINTS)
-            } returns Unit
-          },
-        airbyteUrl = "http://my.airbyte.com/",
-        tokenIssuer = "test-token-issuer",
-        embeddedWorkspacesHandler =
-          mockk {
-            every {
-              getOrCreate(any(), externalId)
-            } returns workspaceId
+            every { getCurrentUser() } returns AuthenticatedUser().withUserId(currentUserId).withAuthUserId("user-id-1")
           },
         organizationsHandler =
           mockk {
             every {
-              listOrganizationsByUser(ListOrganizationsByUserRequestBody())
+              listAllOrganizationsByUser(ListOrganizationsByUserRequestBody(userId = currentUserId))
             } returns
-              OrganizationReadList().organizations(
-                mutableListOf(
-                  OrganizationRead()
-                    .organizationId(organizationId)
-                    .organizationName("Test Organization")
-                    .email("test-email@airbyte.io")
-                    .ssoRealm("test-realm"),
-                ),
+              OrganizationReadList(
+                organizations =
+                  mutableListOf(
+                    OrganizationRead(
+                      organizationId = organizationId,
+                      organizationName = "Test Organization",
+                      email = "test-email@airbyte.io",
+                      ssoRealm = "test-realm",
+                    ),
+                  ),
               )
           },
         permissionHandler =
           mockk {
             every {
-              listPermissionsForUser(any())
+              listEffectivePermissionsForUser(any())
             } returns
               listOf(
                 Permission()
                   .withPermissionType(PermissionType.ORGANIZATION_ADMIN)
                   .withOrganizationId(organizationId),
               )
+          },
+        embeddedWorkspacesHandler =
+          mockk {
+            every {
+              getOrCreate(any(), externalId)
+            } returns workspaceId
+          },
+        entitlementService =
+          mockk {
+            every {
+              ensureEntitled(OrganizationId(organizationId), ConfigTemplateEntitlement)
+            } returns Unit
           },
       )
 
@@ -117,7 +131,7 @@ class EmbeddedControllerTest {
         "exp" to
           ctrl.clock
             .instant()
-            .plusSeconds(60 * 15)
+            .plusSeconds(60 * 20)
             .epochSecond,
       ),
       claims.captured,
@@ -143,135 +157,482 @@ class EmbeddedControllerTest {
   }
 
   @Test
-  fun listEmbeddedOrganizations_filtersByEntitlement_andPermission() {
-    val entitledOrgId = UUID.randomUUID()
-    val notEntitledOrgId = UUID.randomUUID()
-    val userId = UUID.randomUUID()
-
-    val currentUser = AuthenticatedUser().withUserId(userId)
+  fun `scoped token`() {
+    val organizationId = UUID.randomUUID()
+    val currentUserId = UUID.randomUUID()
+    val workspaceId = WorkspaceId(UUID.randomUUID())
+    val claims = slot<Map<String, Any>>()
 
     val ctrl =
       EmbeddedController(
-        jwtTokenGenerator = mockk(),
-        tokenExpirationConfig = TokenExpirationConfig(),
+        jwtTokenGenerator =
+          mockk {
+            every { generateToken(capture(claims)) } returns Optional.of("mock-token")
+          },
+        airbyteConfig = AirbyteConfig(airbyteUrl = "http://my.airbyte.com/"),
+        airbyteAuthConfig = AirbyteAuthConfig(tokenIssuer = "test-token-issuer"),
         currentUserService =
           mockk {
-            every { getCurrentUser() } returns currentUser
+            every { getCurrentUser() } returns AuthenticatedUser().withUserId(currentUserId).withAuthUserId("user-id-1")
           },
         organizationsHandler =
           mockk {
             every {
-              listOrganizationsByUser(any())
+              listAllOrganizationsByUser(ListOrganizationsByUserRequestBody(userId = currentUserId))
             } returns
-              OrganizationReadList().organizations(
-                mutableListOf(
-                  OrganizationRead()
-                    .organizationId(entitledOrgId)
-                    .organizationName("Entitled Org")
-                    .email("entitled@airbyte.io")
-                    .ssoRealm("entitled"),
-                  OrganizationRead()
-                    .organizationId(notEntitledOrgId)
-                    .organizationName("Not Entitled Org")
-                    .email("not-entitled@airbyte.io")
-                    .ssoRealm("notentitled"),
-                ),
+              OrganizationReadList(
+                organizations =
+                  mutableListOf(
+                    OrganizationRead(
+                      organizationId = organizationId,
+                      organizationName = "Test Organization",
+                      email = "test-email@airbyte.io",
+                      ssoRealm = "test-realm",
+                    ),
+                  ),
               )
           },
         permissionHandler =
           mockk {
-            every { listPermissionsForUser(userId) } returns
+            every {
+              listEffectivePermissionsForUser(any())
+            } returns
               listOf(
                 Permission()
-                  .withOrganizationId(entitledOrgId)
-                  .withPermissionType(PermissionType.ORGANIZATION_ADMIN),
+                  .withPermissionType(PermissionType.ORGANIZATION_ADMIN)
+                  .withOrganizationId(organizationId),
               )
           },
-        embeddedWorkspacesHandler = mockk(),
-        licenseEntitlementChecker =
+        embeddedWorkspacesHandler =
           mockk {
-            every { checkEntitlements(entitledOrgId, Entitlement.CONFIG_TEMPLATE_ENDPOINTS) } returns true
-            every { checkEntitlements(notEntitledOrgId, Entitlement.CONFIG_TEMPLATE_ENDPOINTS) } returns false
+            every {
+              getOrCreate(any(), workspaceId.value.toString())
+            } returns workspaceId
           },
-        airbyteUrl = "http://my.airbyte.com/",
-        tokenIssuer = "test-issuer",
+        entitlementService =
+          mockk {
+            every { checkEntitlement(OrganizationId(organizationId), ConfigTemplateEntitlement) } returns
+              EntitlementResult(
+                featureId = ConfigTemplateEntitlement.featureId,
+                true,
+                null,
+                ConfigTemplateEntitlement.featureId,
+              )
+          },
       )
 
-    val res = ctrl.listEmbeddedOrganizationsByUser()
+    ctrl.clock = Clock.fixed(Instant.now(), ZoneId.of("UTC"))
 
-    val data = res.entity as EmbeddedOrganizationsList
-    val result = data.organizations
+    val res =
+      ctrl.generateEmbeddedScopedToken(
+        EmbeddedScopedTokenRequest(
+          workspaceId = workspaceId.value,
+        ),
+      )
 
-    assertEquals(1, result.size)
-    val item = result.first()
-    assertEquals(entitledOrgId, item.organizationId)
-    assertEquals("Entitled Org", item.organizationName)
-    assertEquals(PermissionType.ORGANIZATION_ADMIN.toString(), item.permission.toString())
+    assertEquals(
+      mapOf(
+        "iss" to "test-token-issuer",
+        "aud" to "airbyte-server",
+        "sub" to "user-id-1",
+        "typ" to "io.airbyte.auth.embedded_v1",
+        "act" to
+          mapOf(
+            "sub" to workspaceId.value.toString(),
+          ),
+        "io.airbyte.auth.workspace_scope" to TokenScopeClaim(workspaceId = workspaceId.value.toString()),
+        "roles" to listOf(AuthRoleConstants.EMBEDDED_END_USER),
+        "exp" to
+          ctrl.clock
+            .instant()
+            .plusSeconds(60 * 20)
+            .epochSecond,
+      ),
+      claims.captured,
+    )
+
+    assertEquals(200, res.status)
+
+    val responseJson: Map<String, Any> = res.entity as Map<String, Any>
+
+    assertEquals(
+      mapOf(
+        // This is a dummy value because the JwtTokenGenerator is mocked above,
+        // because the JwtTokenGenerator depends on micronaut security being enabled,
+        // which is currently difficult to do in our test suite. But, the token claims
+        // are verified above by capturing the call to jwtTokenGenerator.generateToken().
+        "token" to "mock-token",
+      ),
+      responseJson,
+    )
+  }
+
+  @Test
+  fun listEmbeddedOrganizations_includesAllOrgsWithPermissions() {
+    val userIdString = UUID.randomUUID()
+    val orgId1 = UUID.randomUUID()
+    val orgId2 = UUID.randomUUID()
+    val orgId3 = UUID.randomUUID()
+
+    val controller =
+      buildController(
+        userIdString,
+        listOf(
+          OrganizationRead(organizationId = orgId1, organizationName = "Org 1", email = "test@example.com"),
+          OrganizationRead(organizationId = orgId2, organizationName = "Org 2", email = "test@example.com"),
+          OrganizationRead(organizationId = orgId3, organizationName = "Org 3", email = "test@example.com"),
+        ),
+        mockk {
+          every { listEffectivePermissionsForUser(userIdString) } returns
+            listOf(
+              Permission()
+                .withOrganizationId(orgId1)
+                .withPermissionType(PermissionType.ORGANIZATION_ADMIN),
+              Permission()
+                .withOrganizationId(orgId2)
+                .withPermissionType(PermissionType.ORGANIZATION_READER),
+            )
+        },
+        mockk {
+          every { checkEntitlement(OrganizationId(orgId1), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+          every { checkEntitlement(OrganizationId(orgId2), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+          every { checkEntitlement(OrganizationId(orgId3), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+        },
+      )
+    val response = controller.listEmbeddedOrganizationsByUser()
+    val orgs = response.entity as EmbeddedOrganizationsList
+
+    // Should return all organizations for which the user has permissions
+    assertEquals(2, orgs.organizations.size)
+
+    val orgIds = orgs.organizations.map { it.organizationId }.toSet()
+    assertEquals(setOf(orgId1, orgId2), orgIds)
+
+    // Verify correct permission types are assigned
+    val org1 = orgs.organizations.find { it.organizationId == orgId1 }
+    val org2 = orgs.organizations.find { it.organizationId == orgId2 }
+
+    assertEquals(io.airbyte.publicApi.server.generated.models.PermissionType.ORGANIZATION_ADMIN, org1?.permission)
+    assertEquals(io.airbyte.publicApi.server.generated.models.PermissionType.ORGANIZATION_READER, org2?.permission)
+  }
+
+  @Test
+  fun listEmbeddedOrganizations_filtersOutOrgsWithNoPermissions() {
+    val userId = UUID.randomUUID()
+    val orgId1 = UUID.randomUUID()
+    val orgId2 = UUID.randomUUID()
+
+    val controller =
+      buildController(
+        userId,
+        listOf(
+          OrganizationRead(organizationId = orgId1, organizationName = "Org 1", email = "test@example.com"),
+          OrganizationRead(organizationId = orgId2, organizationName = "Org 2", email = "test@example.com"),
+        ),
+        mockk {
+          every { listEffectivePermissionsForUser(userId) } returns
+            listOf(
+              Permission()
+                .withOrganizationId(orgId1)
+                .withPermissionType(PermissionType.ORGANIZATION_EDITOR),
+            )
+        },
+        mockk {
+          every { checkEntitlement(OrganizationId(orgId1), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+          every { checkEntitlement(OrganizationId(orgId2), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              false,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+        },
+      )
+
+    val response = controller.listEmbeddedOrganizationsByUser()
+    val orgs = response.entity as EmbeddedOrganizationsList
+
+    // Should only return organizations where the user has permissions
+    assertEquals(1, orgs.organizations.size)
+    assertEquals(orgId1, orgs.organizations[0].organizationId)
+    assertEquals("Org 1", orgs.organizations[0].organizationName)
+    assertEquals(io.airbyte.publicApi.server.generated.models.PermissionType.ORGANIZATION_EDITOR, orgs.organizations[0].permission)
+  }
+
+  @Test
+  fun listEmbeddedOrganizations_filtersOutNonEntitledOrgs() {
+    val userId = UUID.randomUUID()
+    val entitledOrgId = UUID.randomUUID()
+    val nonEntitledOrgId = UUID.randomUUID()
+
+    val controller =
+      buildController(
+        userId,
+        listOf(
+          OrganizationRead(organizationId = entitledOrgId, organizationName = "Entitled Org", email = "test@example.com"),
+          OrganizationRead(organizationId = nonEntitledOrgId, organizationName = "Non-Entitled Org", email = "test@example.com"),
+        ),
+        mockk {
+          every { listEffectivePermissionsForUser(userId) } returns
+            listOf(
+              Permission()
+                .withOrganizationId(entitledOrgId)
+                .withPermissionType(PermissionType.ORGANIZATION_ADMIN),
+              Permission()
+                .withOrganizationId(nonEntitledOrgId)
+                .withPermissionType(PermissionType.ORGANIZATION_ADMIN),
+            )
+        },
+        mockk {
+          every { checkEntitlement(OrganizationId(entitledOrgId), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+          every { checkEntitlement(OrganizationId(nonEntitledOrgId), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              false,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+        },
+      )
+
+    val response = controller.listEmbeddedOrganizationsByUser()
+    val orgs = response.entity as EmbeddedOrganizationsList
+
+    assertEquals(1, orgs.organizations.size)
+    val orgIds = orgs.organizations.map { it.organizationId }.toSet()
+    assertEquals(setOf(entitledOrgId), orgIds)
   }
 
   @Test
   fun listEmbeddedOrganizations_handlesNullOrganizationId() {
-    val entitledOrgId = UUID.randomUUID()
     val userId = UUID.randomUUID()
+    val orgId = UUID.randomUUID()
     val workspaceId = UUID.randomUUID()
-
-    val currentUser = AuthenticatedUser().withUserId(userId)
-
-    val ctrl =
-      EmbeddedController(
-        jwtTokenGenerator = mockk(),
-        tokenExpirationConfig = TokenExpirationConfig(),
-        currentUserService =
-          mockk {
-            every { getCurrentUser() } returns currentUser
-          },
-        organizationsHandler =
-          mockk {
-            every {
-              listOrganizationsByUser(any())
-            } returns
-              OrganizationReadList().organizations(
-                mutableListOf(
-                  OrganizationRead()
-                    .organizationId(entitledOrgId)
-                    .organizationName("Entitled Org")
-                    .email("entitled@airbyte.io")
-                    .ssoRealm("entitled"),
-                ),
-              )
-          },
-        permissionHandler =
-          mockk {
-            every { listPermissionsForUser(userId) } returns
-              listOf(
-                // Workspace permission with null organizationId appears first
-                Permission()
-                  .withWorkspaceId(workspaceId)
-                  .withPermissionType(PermissionType.WORKSPACE_ADMIN),
-                // Organization permission appears second
-                Permission()
-                  .withOrganizationId(entitledOrgId)
-                  .withPermissionType(PermissionType.ORGANIZATION_ADMIN),
-              )
-          },
-        embeddedWorkspacesHandler = mockk(),
-        licenseEntitlementChecker =
-          mockk {
-            every { checkEntitlements(entitledOrgId, Entitlement.CONFIG_TEMPLATE_ENDPOINTS) } returns true
-          },
-        airbyteUrl = "http://my.airbyte.com/",
-        tokenIssuer = "test-issuer",
+    val controller =
+      buildController(
+        userId,
+        listOf(
+          OrganizationRead(organizationId = orgId, organizationName = "Org 1", email = "test@example.com"),
+        ),
+        mockk {
+          every { listEffectivePermissionsForUser(userId) } returns
+            listOf(
+              // Workspace permission with null organizationId appears first
+              Permission()
+                .withWorkspaceId(workspaceId)
+                .withPermissionType(PermissionType.WORKSPACE_ADMIN),
+              Permission()
+                .withOrganizationId(orgId)
+                .withPermissionType(PermissionType.ORGANIZATION_ADMIN),
+            )
+        },
+        mockk {
+          every { checkEntitlement(OrganizationId(orgId), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+        },
       )
 
-    val res = ctrl.listEmbeddedOrganizationsByUser()
+    val response = controller.listEmbeddedOrganizationsByUser()
+    val orgs = response.entity as EmbeddedOrganizationsList
 
-    val data = res.entity as EmbeddedOrganizationsList
-    val result = data.organizations
-
-    assertEquals(1, result.size)
-    val item = result.first()
-    assertEquals(entitledOrgId, item.organizationId)
-    assertEquals("Entitled Org", item.organizationName)
-    assertEquals(PermissionType.ORGANIZATION_ADMIN.toString(), item.permission.toString())
+    // Should handle null organizationId properly and still return org with permission
+    assertEquals(1, orgs.organizations.size)
+    assertEquals(orgId, orgs.organizations[0].organizationId)
   }
+
+  @Test
+  fun listEmbeddedOrganizations_returnsEmptyListWhenNoMatchingPermissions() {
+    val userId = UUID.randomUUID()
+    val orgId = UUID.randomUUID()
+    val otherOrgId = UUID.randomUUID()
+
+    val controller =
+      buildController(
+        userId,
+        listOf(
+          OrganizationRead(organizationId = orgId, organizationName = "Org 1", email = "test@example.com"),
+        ),
+        mockk {
+          every { listEffectivePermissionsForUser(userId) } returns
+            listOf(
+              Permission()
+                .withOrganizationId(otherOrgId) // Permission for a different org
+                .withPermissionType(PermissionType.ORGANIZATION_ADMIN),
+            )
+        },
+        mockk {
+          every { checkEntitlement(OrganizationId(orgId), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+        },
+      )
+
+    val response = controller.listEmbeddedOrganizationsByUser()
+    val orgs = response.entity as EmbeddedOrganizationsList
+
+    // Should return empty list when no matching permissions
+    assertEquals(0, orgs.organizations.size)
+  }
+
+  @Test
+  fun listEmbeddedOrganizations_picksHighestRoleWhenUserHasMultiplePermissionsForOrg() {
+    val userId = UUID.randomUUID()
+    val orgId = UUID.randomUUID()
+
+    val controller =
+      buildController(
+        userId,
+        listOf(
+          OrganizationRead(organizationId = orgId, organizationName = "Org 1", email = "test@example.com"),
+        ),
+        mockk {
+          every { listEffectivePermissionsForUser(userId) } returns
+            listOf(
+              // direct permission
+              Permission()
+                .withOrganizationId(orgId)
+                .withPermissionType(PermissionType.ORGANIZATION_READER),
+              // stronger group-derived permission for the same org
+              Permission()
+                .withOrganizationId(orgId)
+                .withPermissionType(PermissionType.ORGANIZATION_ADMIN)
+                .withGroupId(UUID.randomUUID()),
+            )
+        },
+        mockk {
+          every { checkEntitlement(OrganizationId(orgId), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+        },
+      )
+    val response = controller.listEmbeddedOrganizationsByUser()
+    val orgs = response.entity as EmbeddedOrganizationsList
+
+    assertEquals(1, orgs.organizations.size)
+    assertEquals(io.airbyte.publicApi.server.generated.models.PermissionType.ORGANIZATION_ADMIN, orgs.organizations[0].permission)
+  }
+
+  @Test
+  fun listEmbeddedOrganizations_instanceAdminReturnsAllOrgsWithoutEntitlementChecks() {
+    val userId = UUID.randomUUID()
+    val orgId1 = UUID.randomUUID()
+    val orgId2 = UUID.randomUUID()
+    val orgId3 = UUID.randomUUID()
+
+    val controller =
+      buildController(
+        userId,
+        listOf(
+          OrganizationRead(organizationId = orgId1, organizationName = "Org 1", email = "test@example.com"),
+          OrganizationRead(organizationId = orgId2, organizationName = "Org 2", email = "test@example.com"),
+          OrganizationRead(organizationId = orgId3, organizationName = "Org 3", email = "test@example.com"),
+        ),
+        mockk {
+          every { listEffectivePermissionsForUser(userId) } returns
+            listOf(
+              Permission()
+                .withPermissionType(PermissionType.INSTANCE_ADMIN),
+            )
+        },
+        mockk {
+          every { checkEntitlement(OrganizationId(orgId1), ConfigTemplateEntitlement) } returns
+            EntitlementResult(
+              featureId = ConfigTemplateEntitlement.featureId,
+              true,
+              null,
+              ConfigTemplateEntitlement.featureId,
+            )
+        },
+        isInstanceAdmin = true,
+      )
+
+    val response = controller.listEmbeddedOrganizationsByUser()
+    val orgs = response.entity as EmbeddedOrganizationsList
+
+    // Instance Admins should get all organizations without entitlement filtering
+    assertEquals(3, orgs.organizations.size)
+
+    val orgIds = orgs.organizations.map { it.organizationId }.toSet()
+    assertEquals(setOf(orgId1, orgId2, orgId3), orgIds)
+
+    // All organizations should have INSTANCE_ADMIN permission type
+    orgs.organizations.forEach { org ->
+      assertEquals(io.airbyte.publicApi.server.generated.models.PermissionType.INSTANCE_ADMIN, org.permission)
+    }
+  }
+
+  // Helper method to build controller with mocks for testing
+  private fun buildController(
+    userId: UUID,
+    organizations: List<OrganizationRead>,
+    permissionHandler: PermissionHandler,
+    entitlementService: EntitlementService,
+    isInstanceAdmin: Boolean = false,
+  ): EmbeddedController =
+    EmbeddedController(
+      mockk(),
+      AirbyteConfig(airbyteUrl = "http://localhost:8000"),
+      AirbyteAuthConfig(tokenIssuer = "test-issuer"),
+      mockk {
+        every { getCurrentUser() } returns
+          AuthenticatedUser()
+            .withUserId(userId)
+            .withAuthUserId(userId.toString())
+      },
+      mockk {
+        every {
+          listAllOrganizationsByUser(
+            match<ListOrganizationsByUserRequestBody> { it.userId == userId },
+          )
+        } returns OrganizationReadList(organizations = organizations)
+      },
+      permissionHandler.also {
+        every { it.isUserInstanceAdmin(userId) } returns isInstanceAdmin
+      },
+      mockk(),
+      entitlementService,
+    )
 }

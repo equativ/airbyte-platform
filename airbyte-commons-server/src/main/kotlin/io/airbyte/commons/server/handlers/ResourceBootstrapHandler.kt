@@ -1,15 +1,17 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.WorkspaceCreateWithId
-import io.airbyte.api.model.generated.WorkspaceRead
+import io.airbyte.api.server.generated.models.WorkspaceCreateWithId
+import io.airbyte.api.server.generated.models.WorkspaceRead
 import io.airbyte.commons.auth.roles.AuthRoleConstants
+import io.airbyte.commons.entitlements.EntitlementService
 import io.airbyte.commons.server.authorization.RoleResolver
 import io.airbyte.commons.server.converters.WorkspaceConverter
 import io.airbyte.commons.server.errors.ApplicationErrorKnownException
+import io.airbyte.commons.server.errors.ConflictException
 import io.airbyte.commons.server.handlers.helpers.buildStandardWorkspace
 import io.airbyte.commons.server.handlers.helpers.validateWorkspace
 import io.airbyte.commons.server.support.AuthenticationId
@@ -25,13 +27,16 @@ import io.airbyte.data.services.OrganizationPaymentConfigService
 import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.PermissionRedundantException
 import io.airbyte.data.services.WorkspaceService
+import io.airbyte.domain.models.EntitlementPlan
+import io.airbyte.domain.models.OrganizationId
 import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Named
 import jakarta.inject.Singleton
+import org.jooq.DSLContext
 import java.util.UUID
 import java.util.function.Supplier
 
-val logger = KotlinLogging.logger { }
+private val logger = KotlinLogging.logger { }
 
 @Singleton
 open class ResourceBootstrapHandler(
@@ -44,11 +49,23 @@ open class ResourceBootstrapHandler(
   private val organizationPaymentConfigService: OrganizationPaymentConfigService,
   private val airbyteEdition: AirbyteEdition,
   private val dataplaneGroupService: DataplaneGroupService,
+  private val entitlementService: EntitlementService,
 ) : ResourceBootstrapHandlerInterface {
   /**
    * This is for bootstrapping a workspace and all the necessary links (organization) and permissions (workspace & organization).
    */
-  override fun bootStrapWorkspaceForCurrentUser(workspaceCreateWithId: WorkspaceCreateWithId): WorkspaceRead {
+  override fun bootStrapWorkspaceForCurrentUser(workspaceCreateWithId: WorkspaceCreateWithId): WorkspaceRead =
+    bootstrapWorkspace(workspaceCreateWithId, null)
+
+  override fun bootStrapWorkspaceForCurrentUser(
+    ctx: DSLContext,
+    workspaceCreateWithId: WorkspaceCreateWithId,
+  ): WorkspaceRead = bootstrapWorkspace(workspaceCreateWithId, ctx)
+
+  private fun bootstrapWorkspace(
+    workspaceCreateWithId: WorkspaceCreateWithId,
+    ctx: DSLContext?,
+  ): WorkspaceRead {
     val user = currentUserService.getCurrentUser()
     // The organization to use to set up the new workspace
     val organization =
@@ -76,11 +93,14 @@ open class ResourceBootstrapHandler(
         organization,
         uuidSupplier,
         dataplaneGroupService,
-        airbyteEdition,
       )
 
     validateWorkspace(standardWorkspace, airbyteEdition)
-    workspaceService.writeWorkspaceWithSecrets(standardWorkspace)
+    if (ctx == null) {
+      workspaceService.writeWorkspaceWithSecrets(standardWorkspace)
+    } else {
+      workspaceService.writeWorkspaceWithSecrets(ctx, standardWorkspace)
+    }
 
     kotlin
       .runCatching {
@@ -92,12 +112,12 @@ open class ResourceBootstrapHandler(
             .withPermissionId(uuidSupplier.get()),
         )
       }.onFailure { e ->
-        when (e) {
-          is PermissionRedundantException ->
-            logger.info {
-              "Skipped redundant workspace permission creation for workspace ${standardWorkspace.workspaceId}"
-            }
-          else -> throw e
+        if (e is PermissionRedundantException || (e is ConflictException && e.cause is PermissionRedundantException)) {
+          logger.info {
+            "Skipped redundant workspace permission creation for workspace ${standardWorkspace.workspaceId}"
+          }
+        } else {
+          throw e
         }
       }
 
@@ -113,6 +133,29 @@ open class ResourceBootstrapHandler(
         this.name = getDefaultOrganizationName(user)
         this.email = user.email
       }
+
+    try {
+      // Add the organization to a Stigg trial plan.
+      // Note that Stigg is giving users access to features that they might need before they run a sync, so we need to
+      // add them to the EntitlementPlan immediately, as opposed to Orb where we wait for a first successful sync.
+      entitlementService.addOrUpdateOrganization(
+        OrganizationId(organization.organizationId),
+        EntitlementPlan.STANDARD_TRIAL,
+      )
+    } catch (exception: Exception) {
+      logger.error(exception) {
+        "Failed to add organization ${organization.organizationId} to entitlement service during user signup. "
+      }
+      // TODO: once we've integrated fully with Stigg, throw instead of just logging
+      // throw EntitlementServiceUnableToAddOrganizationProblem(
+      //   "Failed to register organization with entitlement service",
+      //   ProblemEntitlementServiceData()
+      //       .organizationId(organization.organizationId)
+      //       .planId(EntitlementPlan.STANDARD_TRIAL.toString())
+      //       .errorMessage(exception.message ?: "Unknown entitlement service error")
+      // )
+    }
+
     organizationService.writeOrganization(organization)
 
     organizationPaymentConfigService.saveDefaultPaymentConfig(organization.organizationId)
@@ -124,8 +167,14 @@ open class ResourceBootstrapHandler(
         .withPermissionType(Permission.PermissionType.ORGANIZATION_ADMIN)
         .withPermissionId(uuidSupplier.get()),
     )
+    onOrganizationCreated(organization)
     return organization
   }
+
+  /**
+   * Runs only when [findOrCreateOrganizationAndPermission] creates a new organization, after its permission exists.
+   */
+  protected open fun onOrganizationCreated(organization: Organization) = Unit
 
   /**
    * Tries to find an existing organization for the user. Permission checks will happen elsewhere.

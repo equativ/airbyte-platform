@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.api.common
 
-import io.airbyte.api.model.generated.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamDescriptor
 
 object StreamDescriptorUtils {
   @JvmStatic

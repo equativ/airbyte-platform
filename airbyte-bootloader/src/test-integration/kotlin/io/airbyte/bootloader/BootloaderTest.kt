@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.bootloader
 
+import io.airbyte.bootloader.runtime.AirbyteBootloaderConfig
 import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
 import io.airbyte.commons.resources.Resources
 import io.airbyte.commons.version.AirbyteProtocolVersionRange
@@ -22,7 +23,6 @@ import io.airbyte.config.init.PostLoadExecutor
 import io.airbyte.config.init.SupportStateUpdater
 import io.airbyte.config.persistence.ActorDefinitionVersionResolver
 import io.airbyte.config.persistence.BreakingChangesHelper
-import io.airbyte.config.persistence.OrganizationPersistence
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.config.specs.DefinitionsProvider
@@ -30,8 +30,10 @@ import io.airbyte.config.specs.LocalDefinitionsProvider
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ConnectionTimelineEventService
 import io.airbyte.data.services.ConnectorRolloutService
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.ScopedConfigurationService
 import io.airbyte.data.services.SecretPersistenceConfigService
+import io.airbyte.data.services.SsoConfigService
 import io.airbyte.data.services.impls.data.DataplaneGroupServiceTestJooqImpl
 import io.airbyte.data.services.impls.jooq.ActorDefinitionServiceJooqImpl
 import io.airbyte.data.services.impls.jooq.ConnectionServiceJooqImpl
@@ -46,14 +48,18 @@ import io.airbyte.db.factory.FlywayFactory
 import io.airbyte.db.instance.DatabaseConstants
 import io.airbyte.db.instance.configs.ConfigsDatabaseMigrator
 import io.airbyte.db.instance.configs.ConfigsDatabaseTestProvider
-import io.airbyte.db.instance.configs.migrations.V1_6_0_024__CreateOrchestrationTaskTable
+import io.airbyte.db.instance.configs.migrations.V2_1_0_051__CreateAirbyteReleaseTable
 import io.airbyte.db.instance.jobs.JobsDatabaseMigrator
 import io.airbyte.db.instance.jobs.JobsDatabaseTestProvider
-import io.airbyte.db.instance.jobs.migrations.V1_1_0_004__AddRejectedRecordStats
+import io.airbyte.db.instance.jobs.migrations.V2_1_0_003__AddJobsCreatedAtIndex
 import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
+import io.airbyte.micronaut.runtime.AirbyteAuthConfig
 import io.airbyte.persistence.job.DefaultJobPersistence
+import io.micronaut.context.ApplicationContext
+import io.micronaut.inject.qualifiers.Qualifiers
+import io.micronaut.transaction.TransactionOperations
 import io.mockk.every
 import io.mockk.mockk
 import org.flywaydb.core.Flyway
@@ -68,6 +74,7 @@ import org.testcontainers.containers.PostgreSQLContainer
 import uk.org.webcompere.systemstubs.environment.EnvironmentVariables
 import uk.org.webcompere.systemstubs.jupiter.SystemStub
 import uk.org.webcompere.systemstubs.jupiter.SystemStubsExtension
+import java.sql.Connection
 import java.util.Optional
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -79,6 +86,8 @@ internal class BootloaderTest {
   private lateinit var configsDataSource: DataSource
   private lateinit var jobsDataSource: DataSource
   private lateinit var featureFlagClient: FeatureFlagClient
+  private lateinit var transactionContext: ApplicationContext
+  private lateinit var configTransactions: TransactionOperations<Connection>
   private val metricClient: MetricClient = mockk(relaxed = true)
 
   @BeforeEach
@@ -94,13 +103,29 @@ internal class BootloaderTest {
     jobsDataSource =
       DataSourceFactory.create(container.username, container.password, container.driverClassName, container.jdbcUrl)
 
-    configsDataSource = DataSourceFactory.create(container.username, container.password, container.driverClassName, container.jdbcUrl)
-    jobsDataSource = DataSourceFactory.create(container.username, container.password, container.driverClassName, container.jdbcUrl)
     featureFlagClient = TestClient(mapOf("heartbeat-max-seconds-between-messages" to "10800"))
+    transactionContext =
+      ApplicationContext
+        .builder()
+        .packages("io.micronaut")
+        .properties(
+          mapOf(
+            "datasources.config.url" to container.jdbcUrl,
+            "datasources.config.username" to container.username,
+            "datasources.config.password" to container.password,
+            "datasources.config.driverClassName" to container.driverClassName,
+            "datasources.config.db-type" to "postgres",
+            "datasources.config.dialect" to "POSTGRES",
+          ),
+        ).start()
+    @Suppress("UNCHECKED_CAST")
+    val transactions = transactionContext.getBean(TransactionOperations::class.java, Qualifiers.byName("config")) as TransactionOperations<Connection>
+    configTransactions = transactions
   }
 
   @AfterEach
   fun cleanup() {
+    transactionContext.close()
     closeDataSource(configsDataSource)
     closeDataSource(jobsDataSource)
     container.stop()
@@ -137,7 +162,7 @@ internal class BootloaderTest {
     val secretPersistenceConfigService: SecretPersistenceConfigService = mockk()
     val dataplaneGroupService = DataplaneGroupServiceTestJooqImpl(configDatabase)
 
-    val connectionService = ConnectionServiceJooqImpl(configDatabase)
+    val connectionService = ConnectionServiceJooqImpl(configDatabase, configTransactions)
     val actorDefinitionService = ActorDefinitionServiceJooqImpl(configDatabase)
     val scopedConfigurationService: ScopedConfigurationService =
       mockk {
@@ -147,7 +172,6 @@ internal class BootloaderTest {
     val actorPaginationServiceHelper: ActorServicePaginationHelper = mockk()
     val actorDefinitionVersionUpdater =
       ActorDefinitionVersionUpdater(
-        featureFlagClient,
         connectionService,
         actorDefinitionService,
         scopedConfigurationService,
@@ -180,6 +204,7 @@ internal class BootloaderTest {
         secretsRepositoryWriter,
         secretPersistenceConfigService,
         metricClient,
+        transactions = configTransactions,
       )
     val configsDatabaseInitializationTimeoutMs = TimeUnit.SECONDS.toMillis(60L)
     val configDatabaseInitializer =
@@ -199,7 +224,14 @@ internal class BootloaderTest {
       )
     val jobsDatabaseMigrator = JobsDatabaseMigrator(jobDatabase, jobsFlyway)
     val jobsPersistence = DefaultJobPersistence(jobDatabase)
-    val organizationPersistence = OrganizationPersistence(jobDatabase)
+    val organizationService: OrganizationService = mockk()
+    val ssoConfigService: SsoConfigService =
+      mockk {
+        every { getSsoConfig(DEFAULT_ORGANIZATION_ID) } returns
+          mockk {
+            every { keycloakRealm } returns DEFAULT_REALM
+          }
+      }
     val protocolVersionChecker =
       ProtocolVersionChecker(
         jobsPersistence,
@@ -212,7 +244,6 @@ internal class BootloaderTest {
     val breakingChangeNotificationHelper =
       BreakingChangeNotificationHelper(
         workspaceService,
-        featureFlagClient,
       )
     val breakingChangeHelper = BreakingChangesHelper(scopedConfigurationService, workspaceService, destinationService, sourceService)
     val supportStateUpdater =
@@ -223,7 +254,6 @@ internal class BootloaderTest {
         airbyteEdition,
         breakingChangeHelper,
         breakingChangeNotificationHelper,
-        featureFlagClient,
       )
     val actorDefinitionVersionResolver: ActorDefinitionVersionResolver = mockk()
     val airbyteCompatibleConnectorsValidator: AirbyteCompatibleConnectorsValidator =
@@ -245,6 +275,7 @@ internal class BootloaderTest {
         actorDefinitionVersionResolver,
         airbyteCompatibleConnectorsValidator,
         connectorRolloutService,
+        AirbyteEdition.COMMUNITY,
       )
     val declarativeManifestImageVersionsProvider: DeclarativeManifestImageVersionsProvider = LocalDeclarativeManifestImageVersionsProvider()
     val declarativeSourceUpdater =
@@ -262,7 +293,11 @@ internal class BootloaderTest {
 
     val bootloader =
       Bootloader(
-        autoUpgradeConnectors = false,
+        airbyteBootloaderConfig = AirbyteBootloaderConfig(autoUpgradeConnectors = false, runMigrationAtStartup = runMigrationOnStartup),
+        airbyteAuthConfig =
+          AirbyteAuthConfig(
+            defaultRealm = DEFAULT_REALM,
+          ),
         workspaceService = workspaceService,
         configsDatabaseInitializer = configDatabaseInitializer,
         configsDatabaseMigrator = configsDatabaseMigrator,
@@ -270,10 +305,9 @@ internal class BootloaderTest {
         jobsDatabaseInitializer = jobsDatabaseInitializer,
         jobsDatabaseMigrator = jobsDatabaseMigrator,
         jobPersistence = jobsPersistence,
-        organizationPersistence = organizationPersistence,
+        organizationService = organizationService,
+        ssoConfigService = ssoConfigService,
         protocolVersionChecker = protocolVersionChecker,
-        runMigrationOnStartup = runMigrationOnStartup,
-        defaultRealm = DEFAULT_REALM,
         postLoadExecution = postLoadExecutor,
         dataplaneGroupService = dataplaneGroupService,
         dataplaneInitializer = dataplaneInitializer,
@@ -291,7 +325,7 @@ internal class BootloaderTest {
 
     val workspaces = workspaceService.listStandardWorkspaces(false)
     Assertions.assertEquals(workspaces.size, 1)
-    Assertions.assertEquals(workspaces[0].dataplaneGroupId, dataplaneGroupService.getDefaultDataplaneGroupForAirbyteEdition(airbyteEdition).id)
+    Assertions.assertEquals(workspaces[0].dataplaneGroupId, dataplaneGroupService.getDefaultDataplaneGroup().id)
 
     Assertions.assertEquals(VERSION_0330_ALPHA, jobsPersistence.getVersion().get())
     Assertions.assertEquals(Version(PROTOCOL_VERSION_001), jobsPersistence.getAirbyteProtocolVersionMin().get())
@@ -302,7 +336,7 @@ internal class BootloaderTest {
     if (airbyteEdition != AirbyteEdition.CLOUD) {
       Assertions.assertEquals(
         DEFAULT_REALM,
-        organizationPersistence.getSsoConfigForOrganization(DEFAULT_ORGANIZATION_ID).get().keycloakRealm,
+        ssoConfigService.getSsoConfig(DEFAULT_ORGANIZATION_ID)!!.keycloakRealm,
       )
     }
   }
@@ -329,14 +363,13 @@ internal class BootloaderTest {
     val configDatabase = ConfigsDatabaseTestProvider(configsDslContext, configsFlyway).create(false)
     val jobDatabase = JobsDatabaseTestProvider(jobsDslContext, jobsFlyway).create(false)
     val dataplaneGroupService = DataplaneGroupServiceTestJooqImpl(configDatabase)
-    val connectionService = ConnectionServiceJooqImpl(configDatabase)
+    val connectionService = ConnectionServiceJooqImpl(configDatabase, configTransactions)
     val actorDefinitionService = ActorDefinitionServiceJooqImpl(configDatabase)
     val scopedConfigurationService: ScopedConfigurationService = mockk()
     val connectionTimelineService: ConnectionTimelineEventService = mockk()
     val actorServicePaginationHelper: ActorServicePaginationHelper = mockk()
     val actorDefinitionVersionUpdater =
       ActorDefinitionVersionUpdater(
-        featureFlagClient,
         connectionService,
         actorDefinitionService,
         scopedConfigurationService,
@@ -369,6 +402,7 @@ internal class BootloaderTest {
         mockk(),
         mockk(),
         metricClient,
+        transactions = configTransactions,
       )
     val configsDatabaseInitializationTimeoutMs = TimeUnit.SECONDS.toMillis(60L)
     val configDatabaseInitializer =
@@ -388,11 +422,17 @@ internal class BootloaderTest {
       )
     val jobsDatabaseMigrator = JobsDatabaseMigrator(jobDatabase, jobsFlyway)
     val jobsPersistence = DefaultJobPersistence(jobDatabase)
-    val organizationPersistence = OrganizationPersistence(jobDatabase)
+    val organizationService: OrganizationService = mockk()
+    val ssoConfigService: SsoConfigService =
+      mockk {
+        every { getSsoConfig(DEFAULT_ORGANIZATION_ID) } returns
+          mockk {
+            every { keycloakRealm } returns DEFAULT_REALM
+          }
+      }
     val breakingChangeNotificationHelper =
       BreakingChangeNotificationHelper(
         workspaceService,
-        featureFlagClient,
       )
     val breakingChangesHelper = BreakingChangesHelper(scopedConfigurationService, workspaceService, destinationService, sourceService)
     val supportStateUpdater =
@@ -403,7 +443,6 @@ internal class BootloaderTest {
         airbyteEdition,
         breakingChangesHelper,
         breakingChangeNotificationHelper,
-        featureFlagClient,
       )
     val protocolVersionChecker =
       ProtocolVersionChecker(
@@ -430,6 +469,7 @@ internal class BootloaderTest {
         actorDefinitionVersionResolver,
         airbyteCompatibleConnectorsValidator,
         connectorRolloutService,
+        AirbyteEdition.COMMUNITY,
       )
     val declarativeManifestImageVersionsProvider: DeclarativeManifestImageVersionsProvider = LocalDeclarativeManifestImageVersionsProvider()
     val declarativeSourceUpdater =
@@ -447,7 +487,11 @@ internal class BootloaderTest {
 
     val bootloader =
       Bootloader(
-        autoUpgradeConnectors = false,
+        airbyteBootloaderConfig = AirbyteBootloaderConfig(autoUpgradeConnectors = false, runMigrationAtStartup = runMigrationOnStartup),
+        airbyteAuthConfig =
+          AirbyteAuthConfig(
+            defaultRealm = DEFAULT_REALM,
+          ),
         workspaceService = workspaceService,
         configsDatabaseInitializer = configDatabaseInitializer,
         configsDatabaseMigrator = configsDatabaseMigrator,
@@ -455,10 +499,9 @@ internal class BootloaderTest {
         jobsDatabaseInitializer = jobsDatabaseInitializer,
         jobsDatabaseMigrator = jobsDatabaseMigrator,
         jobPersistence = jobsPersistence,
-        organizationPersistence = organizationPersistence,
+        organizationService = organizationService,
+        ssoConfigService = ssoConfigService,
         protocolVersionChecker = protocolVersionChecker,
-        runMigrationOnStartup = runMigrationOnStartup,
-        defaultRealm = DEFAULT_REALM,
         postLoadExecution = postLoadExecutor,
         dataplaneGroupService = dataplaneGroupService,
         dataplaneInitializer = dataplaneInitializer,
@@ -640,13 +683,12 @@ internal class BootloaderTest {
     val configDatabase = ConfigsDatabaseTestProvider(configsDslContext, configsFlyway).create(false)
     val jobDatabase = JobsDatabaseTestProvider(jobsDslContext, jobsFlyway).create(false)
     val dataplaneGroupService = DataplaneGroupServiceTestJooqImpl(configDatabase)
-    val connectionService = ConnectionServiceJooqImpl(configDatabase)
+    val connectionService = ConnectionServiceJooqImpl(configDatabase, configTransactions)
     val actorDefinitionService = ActorDefinitionServiceJooqImpl(configDatabase)
     val scopedConfigurationService: ScopedConfigurationService = mockk()
     val connectionTimelineService: ConnectionTimelineEventService = mockk()
     val actorDefinitionVersionUpdater =
       ActorDefinitionVersionUpdater(
-        featureFlagClient,
         connectionService,
         actorDefinitionService,
         scopedConfigurationService,
@@ -664,6 +706,7 @@ internal class BootloaderTest {
         secretsRepositoryWriter,
         secretPersistenceConfigService,
         metricClient,
+        transactions = configTransactions,
       )
     val sourceService =
       SourceServiceJooqImpl(
@@ -702,7 +745,14 @@ internal class BootloaderTest {
       )
     val jobsDatabaseMigrator = JobsDatabaseMigrator(jobDatabase, jobsFlyway)
     val jobsPersistence = DefaultJobPersistence(jobDatabase)
-    val organizationPersistence = OrganizationPersistence(jobDatabase)
+    val organizationService: OrganizationService = mockk()
+    val ssoConfigService: SsoConfigService =
+      mockk {
+        every { getSsoConfig(DEFAULT_ORGANIZATION_ID) } returns
+          mockk {
+            every { keycloakRealm } returns DEFAULT_REALM
+          }
+      }
     val protocolVersionChecker =
       ProtocolVersionChecker(
         jobsPersistence,
@@ -724,7 +774,11 @@ internal class BootloaderTest {
 
     val bootloader =
       Bootloader(
-        autoUpgradeConnectors = false,
+        airbyteBootloaderConfig = AirbyteBootloaderConfig(autoUpgradeConnectors = false, runMigrationAtStartup = runMigrationOnStartup),
+        airbyteAuthConfig =
+          AirbyteAuthConfig(
+            defaultRealm = DEFAULT_REALM,
+          ),
         workspaceService = workspaceService,
         configsDatabaseInitializer = configDatabaseInitializer,
         configsDatabaseMigrator = configsDatabaseMigrator,
@@ -732,10 +786,9 @@ internal class BootloaderTest {
         jobsDatabaseInitializer = jobsDatabaseInitializer,
         jobsDatabaseMigrator = jobsDatabaseMigrator,
         jobPersistence = jobsPersistence,
-        organizationPersistence = organizationPersistence,
+        organizationService = organizationService,
+        ssoConfigService = ssoConfigService,
         protocolVersionChecker = protocolVersionChecker,
-        runMigrationOnStartup = runMigrationOnStartup,
-        defaultRealm = DEFAULT_REALM,
         postLoadExecution = postLoadExecutor,
         dataplaneGroupService = dataplaneGroupService,
         dataplaneInitializer = dataplaneInitializer,
@@ -748,7 +801,7 @@ internal class BootloaderTest {
     if (airbyteEdition != AirbyteEdition.CLOUD) {
       Assertions.assertEquals(
         DEFAULT_REALM,
-        organizationPersistence.getSsoConfigForOrganization(DEFAULT_ORGANIZATION_ID).get().keycloakRealm,
+        ssoConfigService.getSsoConfig(DEFAULT_ORGANIZATION_ID)!!.keycloakRealm,
       )
     }
   }
@@ -789,8 +842,8 @@ internal class BootloaderTest {
 
     // ⚠️ This line should change with every new migration to show that you meant to make a new
     // migration to the prod database
-    private val CURRENT_CONFIGS_MIGRATION = V1_6_0_024__CreateOrchestrationTaskTable::class.java
-    private val CURRENT_JOBS_MIGRATION = V1_1_0_004__AddRejectedRecordStats::class.java
+    private val CURRENT_CONFIGS_MIGRATION = V2_1_0_051__CreateAirbyteReleaseTable::class.java
+    private val CURRENT_JOBS_MIGRATION = V2_1_0_003__AddJobsCreatedAtIndex::class.java
 
     private fun getMigrationVersion(cls: Class<*>): String =
       cls.simpleName

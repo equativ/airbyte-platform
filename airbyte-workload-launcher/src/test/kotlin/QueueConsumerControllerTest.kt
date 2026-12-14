@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 import io.airbyte.workload.launcher.QueueConsumerController
@@ -21,6 +21,7 @@ class QueueConsumerControllerTest {
         dataplaneEnabled = true,
         dataplaneGroupId = UUID.randomUUID(),
         dataplaneGroupName = "group-name",
+        organizationId = UUID.randomUUID(),
       )
     val DisabledConfig = EnabledConfig.copy(dataplaneEnabled = false)
   }

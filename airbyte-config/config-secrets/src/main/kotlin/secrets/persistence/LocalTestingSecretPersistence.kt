@@ -1,29 +1,28 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.secrets.persistence
 
 import io.airbyte.config.secrets.SecretCoordinate
 import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate
-import io.airbyte.config.secrets.persistence.SecretPersistence.ImplementationTypes.TESTING_CONFIG_DB_TABLE
+import io.airbyte.micronaut.runtime.SECRET_MANAGER_TESTING_CONFIG_DB_TABLE
+import io.airbyte.micronaut.runtime.SECRET_PERSISTENCE
 import io.micronaut.context.annotation.Requires
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import jakarta.transaction.Transactional
 import org.jooq.DSLContext
-import org.jooq.exception.DataAccessException
 import io.micronaut.transaction.annotation.Transactional as TransactionalAdvice
 
 @Singleton
-@Requires(property = "airbyte.secret.persistence", pattern = "(?i)^$TESTING_CONFIG_DB_TABLE$")
+@Requires(property = SECRET_PERSISTENCE, pattern = "(?i)^$SECRET_MANAGER_TESTING_CONFIG_DB_TABLE$")
 @Named("secretPersistence")
 open class LocalTestingSecretPersistence(
   @Named("local-secrets") val dslContext: DSLContext,
 ) : SecretPersistence {
   private var initialized = false
 
-  @Throws(DataAccessException::class)
   @Transactional
   @TransactionalAdvice("local-secrets")
   override fun initialize() {
@@ -33,7 +32,6 @@ open class LocalTestingSecretPersistence(
     }
   }
 
-  @Throws(DataAccessException::class)
   @Transactional
   @TransactionalAdvice("local-secrets")
   override fun read(coordinate: SecretCoordinate): String {

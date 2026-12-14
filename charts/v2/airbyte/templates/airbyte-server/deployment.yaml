@@ -3,6 +3,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-server
   labels:
     {{- include "airbyte.labels" . | nindent 4 }}
@@ -53,6 +54,9 @@ spec:
       {{- if .Values.server.affinity }}
       affinity: {{- include "airbyte.tplvalues.render" (dict "value" .Values.server.affinity "context" $) | nindent 8 }}
       {{- end }}
+      {{- if .Values.server.topologySpreadConstraints }}
+      topologySpreadConstraints: {{- include "airbyte.tplvalues.render" (dict "value" .Values.server.topologySpreadConstraints "context" $) | nindent 8 }}
+      {{- end }}
       {{- if .Values.server.extraInitContainers }}
       initContainers:
       {{- toYaml .Values.server.extraInitContainers | nindent 6 }}
@@ -61,16 +65,19 @@ spec:
       - name: airbyte-server-container
         image: {{ include "imageUrl" (list .Values.server.image $) }}
         imagePullPolicy: "{{ .Values.server.image.pullPolicy }}"
+        envFrom:
+          - configMapRef:
+              name: {{ .Release.Name }}-airbyte-telemetry-env
         env:
-        {{- if .Values.server.debug.enabled }}
-        - name: JAVA_TOOL_OPTIONS
-          value: "-Xdebug -agentlib:jdwp=transport=dt_socket,address=0.0.0.0:{{ .Values.server.debug.remoteDebugPort }},server=y,suspend=n"
-        {{- end}}
-
-        {{- if (or (eq .Values.global.edition "community") (eq .Values.global.edition "enterprise")) }}
+        {{- if (eq .Values.global.edition "community") }}
         {{- include "airbyte.auth.envs" . | nindent 8 }}
         {{- end}}
 
+        {{- if (eq .Values.global.edition "community") }}
+        {{- include "airbyte.auth.security.envs" . | nindent 8 }}
+        {{- end }}
+
+        {{- include "airbyte.java_opts.envs" (list .Values.server $) | nindent 8 }}
         {{- include "airbyte.auth.jwt.envs" . | nindent 8 }}
         {{- include "airbyte.common.envs" . | nindent 8 }}
         {{- include "airbyte.cluster.envs" . | nindent 8 }}
@@ -78,6 +85,7 @@ spec:
         {{- include "airbyte.customerio.envs" . | nindent 8 }}
         {{- include "airbyte.database.envs" . | nindent 8 }}
         {{- include "airbyte.database.migrations.envs" . | nindent 8 }}
+        {{- include "airbyte.dataplaneGroups.envs" . | nindent 8 }}
         {{- include "airbyte.jobs.envs" . | nindent 8 }}
         {{- include "airbyte.jobs.errors.envs" . | nindent 8 }}
         {{- include "airbyte.jobs.scheduling.envs" . | nindent 8 }}
@@ -91,24 +99,9 @@ spec:
         {{- include "airbyte.tracking.envs" . | nindent 8 }}
         {{- include "airbyte.worker.envs" . | nindent 8 }}
         {{- include "airbyte.workloads.resources.envs" . | nindent 8 }}
-        {{- include "airbyte.connectorBuilder.envs" . | nindent 8 }}
+        {{- include "airbyte.datadog.envs" .Values.server.datadog | nindent 8 }}
 
-        {{- if .Values.global.datadog.enabled }}
-        - name: DD_SERVICE 
-          value: {{ include "airbyte.componentNameWithAirbytePrefix" . }}
-        {{- include "airbyte.datadog.envs" . | nindent 8 }}
-        {{- include "airbyte.otel.envs" . | nindent 8 }}
-        {{- end}}
-
-        {{- if (eq .Values.global.edition "enterprise") }}
-        {{- include "airbyte.auth.instanceAdmin.enterprise.envs" . | nindent 8 }} 
-        {{- include "airbyte.auth.identityProvider.envs" . | nindent 8 }} 
-        {{- include "airbyte.enterprise.envs" . | nindent 8 }}
-        {{- include "airbyte.keycloak.envs" . | nindent 8 }}
-        {{- include "airbyte.keycloak.admin.client.envs" . | nindent 8 }}
-        {{- include "airbyte.keycloak.admin.user.envs" . | nindent 8 }}
-        {{- include "airbyte.keycloak.client.envs" . | nindent 8 }}
-        {{- else if (eq .Values.global.edition "cloud") }}
+        {{- if (eq .Values.global.edition "cloud") }}
         {{- include "airbyte.aws.envs" . | nindent 8 }}
         {{- include "airbyte.connectorRollout.envs" . | nindent 8 }}
         {{- include "airbyte.featureFlags.envs" . | nindent 8 }}
@@ -117,11 +110,12 @@ spec:
         {{- include "airbyte.keycloak.client.envs" . | nindent 8 }}
         {{- include "airbyte.orb.envs" . | nindent 8 -}}
         {{- include "airbyte.redis.envs" . | nindent 8 -}}
-        {{- include "airbyte.speakeasy.envs" . | nindent 8 }}
+        {{- include "airbyte.stigg.envs" . | nindent 8 }}
         {{- include "airbyte.stripe.envs" . | nindent 8 }}
         {{- include "airbyte.temporal.cloud.envs" . | nindent 8 }}
         {{- include "airbyte.temporal.cloud.billing.envs" . | nindent 8 }}
         {{- include "airbyte.temporal.cloud.connectorRollout.envs" . | nindent 8 }}
+        {{- include "airbyte.temporal.cloud.infra.envs" . | nindent 8 }}
         {{- include "airbyte.temporal.cloud.credentials.envs" . | nindent 8 }}
         {{- end}}
 
@@ -175,9 +169,12 @@ spec:
         - name: http
           containerPort: 8001
           protocol: TCP
+        - name: management
+          containerPort: {{ .Values.server.management.port }}
+          protocol: TCP
         {{- if .Values.server.debug.enabled }}
         - name: debug
-          containerPort: {{ .Values.server.debug.remoteDebugPort }}
+          containerPort: 5005
           protocol: TCP
         {{- end}}
         {{- if .Values.server.resources }}

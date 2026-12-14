@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
@@ -14,23 +14,26 @@ import io.airbyte.commons.server.builder.contributions.ContributionCreateResult
 import io.airbyte.commons.server.builder.contributions.ContributionRead
 import io.airbyte.commons.server.builder.contributions.ContributionTemplates
 import io.airbyte.commons.server.builder.contributions.GithubContributionService
-import io.micronaut.context.annotation.Value
+import io.airbyte.micronaut.runtime.AirbyteConnectorBuilderConfig
+import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Singleton
 import org.kohsuke.github.GHFileNotFoundException
 import org.kohsuke.github.HttpException
 import java.util.UUID
 
+private val logger = KotlinLogging.logger {}
+
 @Singleton
 class ConnectorContributionHandler(
   private val contributionTemplates: ContributionTemplates,
-  @Value("\${airbyte.connector-builder-server.github.airbyte-pat-token}") private val publicPatToken: String?,
+  private val airbyteConnectorBuilderConfig: AirbyteConnectorBuilderConfig,
 ) {
   fun checkContribution(connectorImageName: String): ContributionRead {
     // Validate the request connector name
     checkConnectorImageNameIsValid(connectorImageName)
 
     // Instantiate the Connectors Contribution Service
-    val githubContributionService = GithubContributionService(connectorImageName, publicPatToken)
+    val githubContributionService = GithubContributionService(connectorImageName, airbyteConnectorBuilderConfig.github.airbytePatToken)
 
     // Check for existing connector
     val connectorExists = githubContributionService.checkIfConnectorExistsOnMain()
@@ -144,8 +147,11 @@ class ConnectorContributionHandler(
   private fun convertGithubExceptionToContributionException(e: HttpException): Exception =
     when (e.responseCode) {
       401 -> InvalidGithubTokenProblem()
-      409 -> InsufficientGithubTokenPermissionsProblem(e)
-      else -> GithubContributionFailedProblem(GithubContributionProblemData().status(e.responseCode).message(e.message))
+      409 -> InsufficientGithubTokenPermissionsProblem()
+      else ->
+        GithubContributionFailedProblem(
+          GithubContributionProblemData().status(e.responseCode).message("GitHub returned status ${e.responseCode}."),
+        )
     }
 
   private fun convertToContributionException(e: Exception): Exception {
@@ -153,7 +159,7 @@ class ConnectorContributionHandler(
     return when (e) {
       is HttpException -> convertGithubExceptionToContributionException(e)
       // GHFileNotFoundException is encountered when the GitHub token has insufficient permissions to fork the airbyte repo
-      is GHFileNotFoundException -> InsufficientGithubTokenPermissionsProblem(e)
+      is GHFileNotFoundException -> InsufficientGithubTokenPermissionsProblem()
       else -> e
     }
   }

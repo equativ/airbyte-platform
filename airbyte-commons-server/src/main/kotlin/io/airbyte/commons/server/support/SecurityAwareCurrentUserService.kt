@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.support
@@ -7,11 +7,18 @@ package io.airbyte.commons.server.support
 import io.airbyte.commons.server.errors.AuthException
 import io.airbyte.config.AuthenticatedUser
 import io.airbyte.config.persistence.UserPersistence
+import io.airbyte.metrics.lib.ApmTraceUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
 import io.micronaut.runtime.http.scope.RequestScope
 import io.micronaut.security.utils.SecurityService
+import io.micronaut.transaction.TransactionOperations
+import io.opentelemetry.instrumentation.annotations.WithSpan
+import jakarta.inject.Named
+import org.jooq.SQLDialect
+import org.jooq.impl.DSL
+import java.sql.Connection
 import java.util.Optional
 import java.util.UUID
 
@@ -29,15 +36,31 @@ import java.util.UUID
 open class SecurityAwareCurrentUserService(
   private val userPersistence: UserPersistence,
   private val securityService: SecurityService,
+  @param:Named("config") private val transactionOperations: TransactionOperations<Connection>,
 ) : CurrentUserService {
   private var retrievedCurrentUser: AuthenticatedUser? = null
 
+  @WithSpan
   override fun getCurrentUser(): AuthenticatedUser {
     if (this.retrievedCurrentUser == null) {
       try {
         val authUserId = securityService.username().orElseThrow()
-        this.retrievedCurrentUser = userPersistence.getUserByAuthId(authUserId).orElseThrow()
-        log.debug("Setting current user for request to: {}", retrievedCurrentUser)
+        val user =
+          if (transactionOperations.hasConnection()) {
+            userPersistence.getUserByAuthId(
+              DSL.using(transactionOperations.connection, SQLDialect.POSTGRES),
+              authUserId,
+            )
+          } else {
+            userPersistence.getUserByAuthId(authUserId)
+          }
+        this.retrievedCurrentUser = user.orElseThrow()
+
+        retrievedCurrentUser?.also {
+          ApmTraceUtils.addTagsToRootSpan(mapOf("userId" to it.userId))
+        }
+
+        log.debug { "Setting current user for request to: $retrievedCurrentUser" }
       } catch (e: Exception) {
         throw AuthException("Could not get the current Airbyte user due to an internal error.", e)
       }
@@ -49,7 +72,7 @@ open class SecurityAwareCurrentUserService(
     try {
       return Optional.of(getCurrentUser().userId)
     } catch (e: Exception) {
-      log.error("Unable to get current user associated with the request", e)
+      log.error(e) { "Unable to get current user associated with the request" }
       return Optional.empty()
     }
   }

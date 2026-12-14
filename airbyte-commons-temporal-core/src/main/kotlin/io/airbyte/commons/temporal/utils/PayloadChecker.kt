@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal.utils
@@ -64,7 +64,9 @@ class PayloadChecker(
       inspectionMap[fieldName] =
         Jsons.serialize(jsonData[fieldName]).length
     }
-    log.info("PayloadSize exceeded for object: {}", Jsons.serialize<Map<String, Int>>(inspectionMap))
+    Jsons.serialize<Map<String, Int>>(inspectionMap).run {
+      log.info { "PayloadSize exceeded for object: $it" }
+    }
   }
 
   companion object {

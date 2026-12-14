@@ -1,37 +1,32 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.base.Preconditions
-import datadog.trace.api.Trace
-import io.airbyte.api.model.generated.AttemptInfoRead
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ConnectionRead
-import io.airbyte.api.model.generated.ConnectionSyncProgressRead
-import io.airbyte.api.model.generated.DestinationDefinitionRead
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.DestinationRead
-import io.airbyte.api.model.generated.JobConfigType
-import io.airbyte.api.model.generated.JobDebugInfoRead
-import io.airbyte.api.model.generated.JobIdRequestBody
-import io.airbyte.api.model.generated.JobInfoLightRead
-import io.airbyte.api.model.generated.JobInfoRead
-import io.airbyte.api.model.generated.JobListForWorkspacesRequestBody
-import io.airbyte.api.model.generated.JobListRequestBody
-import io.airbyte.api.model.generated.JobOptionalRead
-import io.airbyte.api.model.generated.JobRead
-import io.airbyte.api.model.generated.JobReadList
-import io.airbyte.api.model.generated.JobStatus
-import io.airbyte.api.model.generated.JobWithAttemptsRead
-import io.airbyte.api.model.generated.SourceDefinitionRead
-import io.airbyte.api.model.generated.SourceIdRequestBody
-import io.airbyte.api.model.generated.SourceRead
-import io.airbyte.api.model.generated.StreamDescriptor
-import io.airbyte.api.model.generated.StreamStats
-import io.airbyte.api.model.generated.StreamSyncProgressReadItem
-import io.airbyte.api.model.generated.WorkflowStateRead
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionRead
+import io.airbyte.api.server.generated.models.ConnectionSyncProgressRead
+import io.airbyte.api.server.generated.models.DestinationDefinitionRead
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.DestinationRead
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.JobDebugInfoRead
+import io.airbyte.api.server.generated.models.JobIdRequestBody
+import io.airbyte.api.server.generated.models.JobInfoLightRead
+import io.airbyte.api.server.generated.models.JobInfoRead
+import io.airbyte.api.server.generated.models.JobListForWorkspacesRequestBody
+import io.airbyte.api.server.generated.models.JobListRequestBody
+import io.airbyte.api.server.generated.models.JobOptionalRead
+import io.airbyte.api.server.generated.models.JobRead
+import io.airbyte.api.server.generated.models.JobReadList
+import io.airbyte.api.server.generated.models.JobStatus
+import io.airbyte.api.server.generated.models.JobWithAttemptsRead
+import io.airbyte.api.server.generated.models.SourceDefinitionRead
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.SourceRead
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamSyncProgressReadItem
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.converters.JobConverter
@@ -40,7 +35,6 @@ import io.airbyte.commons.server.converters.JobConverter.Companion.getJobWithAtt
 import io.airbyte.commons.server.converters.WorkflowStateConverter
 import io.airbyte.commons.server.handlers.helpers.StatsAggregationHelper.hydrateWithStats
 import io.airbyte.commons.temporal.TemporalClient
-import io.airbyte.commons.temporal.scheduling.state.WorkflowState
 import io.airbyte.commons.version.AirbyteVersion
 import io.airbyte.config.Attempt
 import io.airbyte.config.ConfiguredAirbyteStream
@@ -60,17 +54,14 @@ import io.airbyte.featureflag.Workspace
 import io.airbyte.metrics.lib.ApmTraceUtils.addTagsToTrace
 import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.persistence.job.JobPersistence
-import io.airbyte.validation.json.JsonValidationException
 import io.micronaut.core.util.CollectionUtils
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Singleton
-import jakarta.validation.Valid
-import java.io.IOException
 import java.util.Locale
 import java.util.Optional
 import java.util.SortedMap
 import java.util.TreeMap
 import java.util.UUID
-import java.util.function.Function
 import java.util.stream.Collectors
 
 /**
@@ -93,29 +84,23 @@ class JobHistoryHandler(
 ) {
   private val workflowStateConverter = WorkflowStateConverter()
 
-  @Trace
-  @Throws(IOException::class)
+  @WithSpan
   fun listJobsFor(request: JobListRequestBody): JobReadList {
-    Preconditions.checkNotNull(request.configTypes, "configType cannot be null.")
-    Preconditions.checkState(!request.configTypes.isEmpty(), "Must include at least one configType.")
+    requireNotNull(request.configTypes) { "configType cannot be null." }
+    check(!request.configTypes.isEmpty()) { "Must include at least one configType." }
 
     val configTypes =
       request.configTypes
-        .stream()
         .map { type: JobConfigType ->
           type.convertTo<ConfigType>()
-        }.collect(Collectors.toSet())
+        }.toSet()
 
     val configId = request.configId
 
     val pageSize =
-      if (request.pagination != null && request.pagination.pageSize != null) {
-        request.pagination.pageSize
-      } else {
-        DEFAULT_PAGE_SIZE
-      }
+      request.pagination?.pageSize ?: DEFAULT_PAGE_SIZE
 
-    val tags: MutableMap<String?, Any?> = HashMap(java.util.Map.of(MetricTags.CONFIG_TYPES, configTypes.toString()))
+    val tags: MutableMap<String?, Any?> = HashMap(mapOf(MetricTags.CONFIG_TYPES to configTypes.toString()))
     if (configId != null) {
       tags[MetricTags.CONNECTION_ID] = configId
     }
@@ -126,7 +111,7 @@ class JobHistoryHandler(
         jobPersistence.listJobsIncludingId(
           configTypes,
           configId,
-          request.includingJobId,
+          request.includingJobId!!,
           pageSize,
         )
       } else {
@@ -134,61 +119,54 @@ class JobHistoryHandler(
           configTypes,
           configId,
           pageSize,
-          if (request.pagination != null && request.pagination.rowOffset != null) request.pagination.rowOffset else 0,
-          if (CollectionUtils.isEmpty(request.statuses)) emptyList() else mapToDomainJobStatus(request.statuses),
+          request.pagination?.rowOffset ?: 0,
+          if (CollectionUtils.isEmpty(request.statuses)) emptyList() else mapToDomainJobStatus(request.statuses!!),
           request.createdAtStart,
           request.createdAtEnd,
           request.updatedAtStart,
           request.updatedAtEnd,
-          if (request.orderByField == null) null else request.orderByField.value(),
-          if (request.orderByMethod == null) null else request.orderByMethod.value(),
+          request.orderByField?.value,
+          request.orderByMethod?.value,
         )
       }
 
-    val jobReads = jobs.stream().map { obj: Job -> getJobWithAttemptsRead(obj) }.collect(Collectors.toList())
-
-    hydrateWithStats(
-      jobReads,
-      jobs,
-      featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)),
-      jobPersistence,
-    )
+    val jobReads =
+      hydrateWithStats(
+        jobs.map { obj: Job -> getJobWithAttemptsRead(obj) },
+        jobs,
+        featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)),
+        jobPersistence,
+      )
 
     val totalJobCount =
       jobPersistence.getJobCount(
         configTypes,
         configId,
-        if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses),
+        if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses!!),
         request.createdAtStart,
         request.createdAtEnd,
         request.updatedAtStart,
         request.updatedAtEnd,
       )
-    return JobReadList().jobs(jobReads).totalJobCount(totalJobCount)
+    return JobReadList(jobs = jobReads, totalJobCount = totalJobCount)
   }
 
-  @Throws(IOException::class)
   fun listJobsForLight(request: JobListRequestBody): JobReadList {
-    Preconditions.checkNotNull(request.configTypes, "configType cannot be null.")
-    Preconditions.checkState(!request.configTypes.isEmpty(), "Must include at least one configType.")
+    requireNotNull(request.configTypes) { "configType cannot be null." }
+    check(!request.configTypes.isEmpty()) { "Must include at least one configType." }
 
     val configTypes =
       request.configTypes
-        .stream()
         .map { type: JobConfigType ->
           type.convertTo<ConfigType>()
-        }.collect(Collectors.toSet())
+        }.toSet()
 
     val configId = request.configId
 
     val pageSize =
-      if (request.pagination != null && request.pagination.pageSize != null) {
-        request.pagination.pageSize
-      } else {
-        DEFAULT_PAGE_SIZE
-      }
+      request.pagination?.pageSize ?: DEFAULT_PAGE_SIZE
 
-    val tags: MutableMap<String?, Any?> = HashMap(java.util.Map.of(MetricTags.CONFIG_TYPES, configTypes.toString()))
+    val tags: MutableMap<String?, Any?> = hashMapOf(MetricTags.CONFIG_TYPES to configTypes.toString())
     if (configId != null) {
       tags[MetricTags.CONNECTION_ID] = configId
     }
@@ -199,7 +177,7 @@ class JobHistoryHandler(
         jobPersistence.listJobsIncludingId(
           configTypes,
           configId,
-          request.includingJobId,
+          request.includingJobId!!,
           pageSize,
         )
       } else {
@@ -207,168 +185,125 @@ class JobHistoryHandler(
           configTypes,
           configId,
           pageSize,
-          if (request.pagination != null && request.pagination.rowOffset != null) request.pagination.rowOffset else 0,
-          if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses),
+          request.pagination?.rowOffset ?: 0,
+          if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses!!),
           request.createdAtStart,
           request.createdAtEnd,
           request.updatedAtStart,
           request.updatedAtEnd,
-          if (request.orderByField == null) null else request.orderByField.value(),
-          if (request.orderByMethod == null) null else request.orderByMethod.value(),
+          request.orderByField?.value,
+          request.orderByMethod?.value,
         )
       }
 
-    val jobReads = jobs.stream().map { obj: Job -> getJobWithAttemptsRead(obj) }.collect(Collectors.toList())
-
-    hydrateWithStats(
-      jobReads,
-      jobs,
-      featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)),
-      jobPersistence,
-    )
+    val jobReads =
+      hydrateWithStats(
+        jobs.stream().map { obj: Job -> getJobWithAttemptsRead(obj) }.collect(Collectors.toList()),
+        jobs,
+        featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)),
+        jobPersistence,
+      )
 
     val totalJobCount =
       jobPersistence.getJobCount(
         configTypes,
         configId,
-        if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses),
+        if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses!!),
         request.createdAtStart,
         request.createdAtEnd,
         request.updatedAtStart,
         request.updatedAtEnd,
       )
-    return JobReadList().jobs(jobReads).totalJobCount(totalJobCount)
+    return JobReadList(jobs = jobReads, totalJobCount = totalJobCount)
   }
 
-  @Throws(IOException::class)
   fun listJobsForWorkspaces(request: JobListForWorkspacesRequestBody): JobReadList {
-    Preconditions.checkNotNull(request.configTypes, "configType cannot be null.")
-    Preconditions.checkState(!request.configTypes.isEmpty(), "Must include at least one configType.")
+    requireNotNull(request.configTypes) { "configType cannot be null." }
+    check(!request.configTypes.isEmpty()) { "Must include at least one configType." }
 
     val configTypes =
       request.configTypes
-        .stream()
         .map { type: JobConfigType ->
           type.convertTo<ConfigType>()
-        }.collect(Collectors.toSet())
+        }.toSet()
 
     val pageSize =
-      if (request.pagination != null && request.pagination.pageSize != null) {
-        request.pagination.pageSize
-      } else {
-        DEFAULT_PAGE_SIZE
-      }
+      request.pagination?.pageSize ?: DEFAULT_PAGE_SIZE
 
     val offset =
-      if (request.pagination != null && request.pagination.rowOffset != null) request.pagination.rowOffset else 0
+      request.pagination?.rowOffset ?: 0
 
     val jobs =
       jobPersistence.listJobsLight(
         configTypes,
-        request.workspaceIds,
+        request.workspaceIds!!,
         pageSize,
         offset,
-        if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses),
+        if (CollectionUtils.isEmpty(request.statuses)) null else mapToDomainJobStatus(request.statuses!!),
         request.createdAtStart,
         request.createdAtEnd,
         request.updatedAtStart,
         request.updatedAtEnd,
-        if (request.orderByField == null) null else request.orderByField.value(),
-        if (request.orderByMethod == null) null else request.orderByMethod.value(),
+        request.orderByField?.value,
+        request.orderByMethod?.value,
       )
 
-    val jobReads = jobs.stream().map { obj: Job -> getJobWithAttemptsRead(obj) }.collect(Collectors.toList())
+    val jobReads =
+      hydrateWithStats(
+        jobs.stream().map { obj: Job -> getJobWithAttemptsRead(obj) }.collect(Collectors.toList()),
+        jobs,
+        featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)),
+        jobPersistence,
+      )
 
-    hydrateWithStats(
-      jobReads,
-      jobs,
-      featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)),
-      jobPersistence,
-    )
-
-    return JobReadList().jobs(jobReads).totalJobCount(jobs.size.toLong())
+    return JobReadList(jobs = jobReads, totalJobCount = jobs.size.toLong())
   }
 
-  @Throws(IOException::class)
   fun getJob(jobId: Long): Job = jobPersistence.getJob(jobId)
 
-  @Throws(IOException::class)
   fun getJobInfo(jobId: Long): JobInfoRead {
     val job = jobPersistence.getJob(jobId)
     return jobConverter.getJobInfoRead(job)
   }
 
-  @Throws(IOException::class)
-  fun getJobInfoWithoutLogs(jobId: Long): JobInfoRead {
-    val job = jobPersistence.getJob(jobId)
+  fun getJobInfoWithoutLogs(jobId: Long): JobInfoRead = getJobInfoWithoutLogsStatic(jobPersistence, jobId)
 
-    val jobWithAttemptsRead = getJobWithAttemptsRead(job)
-    hydrateWithStats(java.util.List.of(jobWithAttemptsRead), java.util.List.of(job), true, jobPersistence)
-
-    return JobInfoRead()
-      .job(jobWithAttemptsRead.job)
-      .attempts(
-        job.attempts
-          .stream()
-          .map { obj: Attempt -> JobConverter.getAttemptInfoWithoutLogsRead(obj) }
-          .collect(Collectors.toList<@Valid AttemptInfoRead?>()),
-      )
-  }
-
-  @Throws(IOException::class)
   fun getJobInfoLight(jobIdRequestBody: JobIdRequestBody): JobInfoLightRead {
     val job = jobPersistence.getJob(jobIdRequestBody.id)
     return jobConverter.getJobInfoLightRead(job)
   }
 
-  @Throws(IOException::class)
   fun getLastReplicationJob(connectionIdRequestBody: ConnectionIdRequestBody): JobOptionalRead {
     val job = jobPersistence.getLastReplicationJob(connectionIdRequestBody.connectionId)
     return jobConverter.getJobOptionalRead(job)
   }
 
-  @Throws(IOException::class)
   fun getLastReplicationJobWithCancel(connectionIdRequestBody: ConnectionIdRequestBody): JobOptionalRead {
     val job = jobPersistence.getLastReplicationJobWithCancel(connectionIdRequestBody.connectionId)
     return jobConverter.getJobOptionalRead(job)
   }
 
-  @Throws(
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-  )
   fun getJobDebugInfo(jobId: Long): JobDebugInfoRead {
     val job = jobPersistence.getJob(jobId)
-    val jobinfoRead = jobConverter.getJobInfoRead(job)
+    val jobInfoRead = jobConverter.getJobInfoRead(job)
+    val hydratedJobInfoRead =
+      jobInfoRead.copy(
+        attempts =
+          jobInfoRead.attempts.map { a ->
+            val attemptStats = jobPersistence.getAttemptStats(job.id, a.attempt.id.toInt())
+            a.copy(attempt = hydrateWithStats(a.attempt, attemptStats))
+          },
+      )
 
-    for (a in jobinfoRead.attempts) {
-      val attemptNumber = a.attempt.id.toInt()
-      val attemptStats = jobPersistence.getAttemptStats(job.id, attemptNumber)
-      hydrateWithStats(a.attempt, attemptStats)
+    val jobDebugInfoRead = buildJobDebugInfoRead(hydratedJobInfoRead)
+    if (temporalClient == null) {
+      return jobDebugInfoRead
     }
-
-    val jobDebugInfoRead = buildJobDebugInfoRead(jobinfoRead)
-    if (temporalClient != null) {
-      val connectionId = UUID.fromString(job.scope)
-      Optional
-        .ofNullable(temporalClient.getWorkflowState(connectionId))
-        .map { workflowState: WorkflowState? ->
-          workflowStateConverter.getWorkflowStateRead(
-            workflowState!!,
-          )
-        }.ifPresent { workflowState: WorkflowStateRead? ->
-          jobDebugInfoRead.workflowState =
-            workflowState
-        }
-    }
-
-    return jobDebugInfoRead
+    val workflowState = temporalClient.getWorkflowState(UUID.fromString(job.scope)) ?: return jobDebugInfoRead
+    return jobDebugInfoRead.copy(workflowState = workflowStateConverter.getWorkflowStateRead(workflowState))
   }
 
-  @Trace
-  @Throws(IOException::class)
+  @WithSpan
   fun getLatestRunningSyncJob(connectionId: UUID): Optional<JobRead> {
     val nonTerminalSyncJobsForConnection =
       jobPersistence.listJobsForConnectionWithStatuses(
@@ -383,15 +318,12 @@ class JobHistoryHandler(
     return nonTerminalSyncJobsForConnection.stream().map { obj: Job -> JobConverter.getJobRead(obj) }.findFirst()
   }
 
-  @Throws(IOException::class)
   fun getConnectionSyncProgress(connectionIdRequestBody: ConnectionIdRequestBody): ConnectionSyncProgressRead {
     val jobs = jobPersistence.getRunningJobForConnection(connectionIdRequestBody.connectionId)
 
     val jobReads =
       jobs
-        .stream()
         .map { obj: Job -> getJobWithAttemptsRead(obj) }
-        .collect(Collectors.toList())
 
     return getConnectionSyncProgressInternal(connectionIdRequestBody, jobs, jobReads)
   }
@@ -401,40 +333,34 @@ class JobHistoryHandler(
     jobs: List<Job>,
     jobReads: List<JobWithAttemptsRead>,
   ): ConnectionSyncProgressRead {
-    hydrateWithStats(jobReads, jobs, featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)), jobPersistence)
+    val hydratedJobReads =
+      hydrateWithStats(jobReads, jobs, featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)), jobPersistence)
 
-    if (jobReads.isEmpty() || jobReads.first() == null) {
-      return ConnectionSyncProgressRead()
-        .connectionId(connectionIdRequestBody.connectionId)
-        .streams(emptyList<@Valid StreamSyncProgressReadItem?>())
+    if (hydratedJobReads.isEmpty()) {
+      return ConnectionSyncProgressRead(
+        connectionId = connectionIdRequestBody.connectionId,
+        streams = emptyList(),
+      )
     }
-    val runningJob: JobWithAttemptsRead = jobReads.first()
+    val runningJob = hydratedJobReads.first().job!!
 
     // Create a map from the stream stats list
     val streamStatsMap =
-      runningJob
-        .job.streamAggregatedStats
-        .stream()
-        .collect(
-          Collectors.toMap<@Valid StreamStats?, String, StreamStats?>(
-            { streamStats: StreamStats? -> streamStats!!.streamName + "-" + streamStats.streamNamespace },
-            Function.identity<@Valid StreamStats?>(),
-          ),
-        )
+      runningJob.streamAggregatedStats.orEmpty().associateBy { streamStats -> "${streamStats.streamName}-${streamStats.streamNamespace}" }
 
     // Iterate through ALL enabled streams from the job, enriching with stream stats data
-    val runningJobConfigType = runningJob.job.configType
+    val runningJobConfigType = runningJob.configType
     val streamToTrackPerConfigType: SortedMap<JobConfigType, List<StreamDescriptor>> = TreeMap()
-    val enabledStreams = runningJob.job.enabledStreams
+    val enabledStreams = runningJob.enabledStreams.orEmpty()
     if (runningJobConfigType == JobConfigType.SYNC) {
       streamToTrackPerConfigType[JobConfigType.SYNC] = enabledStreams
     } else if (runningJobConfigType == JobConfigType.REFRESH) {
-      val streamsToRefresh = runningJob.job.refreshConfig.streamsToRefresh
+      val streamsToRefresh = runningJob.refreshConfig!!.streamsToRefresh.orEmpty()
       streamToTrackPerConfigType[JobConfigType.REFRESH] = streamsToRefresh
       streamToTrackPerConfigType[JobConfigType.SYNC] =
         enabledStreams.stream().filter { s: StreamDescriptor -> !streamsToRefresh.contains(s) }.toList()
     } else if (runningJobConfigType == JobConfigType.RESET_CONNECTION || runningJobConfigType == JobConfigType.CLEAR) {
-      streamToTrackPerConfigType[runningJobConfigType] = runningJob.job.resetConfig.streamsToReset
+      streamToTrackPerConfigType[runningJobConfigType] = runningJob.resetConfig!!.streamsToReset.orEmpty()
     }
 
     val finalStreamsWithStats =
@@ -445,92 +371,63 @@ class JobHistoryHandler(
             val key = stream.name + "-" + stream.namespace
             val streamStats = streamStatsMap[key]
 
-            val item =
-              StreamSyncProgressReadItem()
-                .streamName(stream.name)
-                .streamNamespace(stream.namespace)
-                .configType(entry.key)
-
-            if (streamStats != null) {
-              item
-                .recordsEmitted(streamStats.recordsEmitted)
-                .recordsCommitted(streamStats.recordsCommitted)
-                .bytesEmitted(streamStats.bytesEmitted)
-                .bytesCommitted(streamStats.bytesCommitted)
-                .recordsRejected(streamStats.recordsRejected)
-            }
-            item
+            StreamSyncProgressReadItem(
+              streamName = stream.name,
+              streamNamespace = stream.namespace,
+              configType = entry.key,
+              recordsEmitted = streamStats?.recordsEmitted,
+              recordsCommitted = streamStats?.recordsCommitted,
+              bytesEmitted = streamStats?.bytesEmitted,
+              bytesCommitted = streamStats?.bytesCommitted,
+              recordsRejected = streamStats?.recordsRejected,
+            )
           }
         }.collect(Collectors.toList())
 
-    val aggregatedStats = runningJob.job.aggregatedStats
-    return ConnectionSyncProgressRead()
-      .connectionId(connectionIdRequestBody.connectionId)
-      .jobId(runningJob.job.id)
-      .syncStartedAt(runningJob.job.createdAt)
-      .bytesEmitted(aggregatedStats?.bytesEmitted)
-      .bytesCommitted(aggregatedStats?.bytesCommitted)
-      .recordsEmitted(aggregatedStats?.recordsEmitted)
-      .recordsCommitted(aggregatedStats?.recordsCommitted)
-      .recordsRejected(aggregatedStats?.recordsRejected)
-      .configType(runningJobConfigType)
-      .streams(finalStreamsWithStats)
+    val aggregatedStats = runningJob.aggregatedStats
+    return ConnectionSyncProgressRead(
+      connectionId = connectionIdRequestBody.connectionId,
+      jobId = runningJob.id,
+      syncStartedAt = runningJob.createdAt,
+      bytesEmitted = aggregatedStats?.bytesEmitted,
+      bytesCommitted = aggregatedStats?.bytesCommitted,
+      recordsEmitted = aggregatedStats?.recordsEmitted,
+      recordsCommitted = aggregatedStats?.recordsCommitted,
+      recordsRejected = aggregatedStats?.recordsRejected,
+      configType = runningJobConfigType,
+      streams = finalStreamsWithStats,
+    )
   }
 
-  @Trace
-  @Throws(IOException::class)
+  @WithSpan
   fun getLatestSyncJob(connectionId: UUID): Optional<JobRead> =
     jobPersistence.getLastSyncJob(connectionId).map { obj: Job -> JobConverter.getJobRead(obj) }
 
-  @Trace
-  @Throws(IOException::class)
+  @WithSpan
   fun getLatestSyncJobsForConnections(connectionIds: List<UUID>): List<JobStatusSummary> = jobPersistence.getLastSyncJobForConnections(connectionIds)
 
-  @Trace
-  @Throws(IOException::class)
+  @WithSpan
   fun getRunningSyncJobForConnections(connectionIds: List<UUID>): List<JobRead> =
     jobPersistence
       .getRunningSyncJobForConnections(connectionIds)
-      .stream()
       .map { obj: Job -> JobConverter.getJobRead(obj) }
-      .collect(Collectors.toList())
 
-  @Throws(
-    JsonValidationException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-    ConfigNotFoundException::class,
-  )
   private fun getSourceRead(connectionRead: ConnectionRead): SourceRead {
-    val sourceIdRequestBody = SourceIdRequestBody().sourceId(connectionRead.sourceId)
+    val sourceIdRequestBody = SourceIdRequestBody(sourceId = connectionRead.sourceId)
     return sourceHandler.getSource(sourceIdRequestBody)
   }
 
-  @Throws(
-    JsonValidationException::class,
-    IOException::class,
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-    ConfigNotFoundException::class,
-  )
   private fun getDestinationRead(connectionRead: ConnectionRead): DestinationRead {
-    val destinationIdRequestBody = DestinationIdRequestBody().destinationId(connectionRead.destinationId)
+    val destinationIdRequestBody = DestinationIdRequestBody(destinationId = connectionRead.destinationId)
     return destinationHandler.getDestination(destinationIdRequestBody)
   }
 
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   private fun getSourceDefinitionRead(sourceRead: SourceRead): SourceDefinitionRead =
     sourceDefinitionsHandler.getSourceDefinition(sourceRead.sourceDefinitionId, true)
 
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   private fun getDestinationDefinitionRead(destinationRead: DestinationRead): DestinationDefinitionRead =
     destinationDefinitionsHandler.getDestinationDefinition(destinationRead.destinationDefinitionId, true)
 
-  @Throws(
-    io.airbyte.config.persistence.ConfigNotFoundException::class,
-    IOException::class,
-    JsonValidationException::class,
-    ConfigNotFoundException::class,
-  )
   private fun buildJobDebugInfoRead(jobInfoRead: JobInfoRead): JobDebugInfoRead {
     val configId = jobInfoRead.job.configId
     val standardSync: StandardSync
@@ -548,20 +445,16 @@ class JobHistoryHandler(
     val destinationDefinitionRead = getDestinationDefinitionRead(destination)
     val jobDebugRead = getDebugJobInfoRead(jobInfoRead, sourceDefinitionRead, destinationDefinitionRead, airbyteVersion)
 
-    return JobDebugInfoRead()
-      .attempts(jobInfoRead.attempts)
-      .job(jobDebugRead)
+    return JobDebugInfoRead(attempts = jobInfoRead.attempts, job = jobDebugRead)
   }
 
   fun mapToDomainJobStatus(apiJobStatuses: List<JobStatus>): List<io.airbyte.config.JobStatus> =
     apiJobStatuses
-      .stream()
       .map { apiJobStatus: JobStatus ->
         io.airbyte.config.JobStatus
           .valueOf(apiJobStatus.toString().uppercase(Locale.getDefault()))
-      }.collect(Collectors.toList())
+      }
 
-  @JvmRecord
   data class StreamNameAndNamespace(
     val name: String,
     val namespace: String?,
@@ -573,23 +466,36 @@ class JobHistoryHandler(
     fun getStreamsToSyncMode(job: Job): Map<StreamNameAndNamespace, SyncMode> {
       val configuredAirbyteStreams = extractStreams(job)
       return configuredAirbyteStreams
-        .stream()
-        .collect(
-          Collectors.toMap(
-            { configuredStream: ConfiguredAirbyteStream ->
-              StreamNameAndNamespace(
-                configuredStream.stream.name,
-                configuredStream.stream.namespace,
-              )
-            },
-            ConfiguredAirbyteStream::syncMode,
-          ),
-        )
+        .associate { configuredStream ->
+          StreamNameAndNamespace(
+            configuredStream.stream.name,
+            configuredStream.stream.namespace,
+          ) to configuredStream.syncMode
+        }
     }
 
     private fun extractStreams(job: Job): List<ConfiguredAirbyteStream> {
       val configuredCatalog = JobConfigProxy(job.config).configuredCatalog
       return configuredCatalog?.streams ?: listOf()
+    }
+
+    fun getJobInfoWithoutLogsStatic(
+      jobPersistence: JobPersistence,
+      jobId: Long,
+    ): JobInfoRead = getJobInfoWithoutLogsStatic(jobPersistence, jobPersistence.getJob(jobId))
+
+    fun getJobInfoWithoutLogsStatic(
+      jobPersistence: JobPersistence,
+      job: Job,
+    ): JobInfoRead {
+      val jobWithAttemptsRead = hydrateWithStats(listOf(getJobWithAttemptsRead(job)), listOf(job), true, jobPersistence).single()
+
+      return JobInfoRead(
+        job = jobWithAttemptsRead.job!!,
+        attempts =
+          job.attempts
+            .map { obj: Attempt -> JobConverter.getAttemptInfoWithoutLogsRead(obj) },
+      )
     }
   }
 }

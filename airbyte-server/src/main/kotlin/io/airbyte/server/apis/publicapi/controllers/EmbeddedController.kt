@@ -1,31 +1,37 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.controllers
 
-import io.airbyte.api.model.generated.ListOrganizationsByUserRequestBody
-import io.airbyte.commons.auth.config.TokenExpirationConfig
+import io.airbyte.api.server.generated.models.ListOrganizationsByUserRequestBody
 import io.airbyte.commons.auth.roles.AuthRoleConstants
-import io.airbyte.commons.entitlements.Entitlement
-import io.airbyte.commons.entitlements.LicenseEntitlementChecker
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
+import io.airbyte.commons.entitlements.EntitlementService
+import io.airbyte.commons.entitlements.models.ConfigTemplateEntitlement
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.server.handlers.EmbeddedWorkspacesHandler
 import io.airbyte.commons.server.handlers.OrganizationsHandler
 import io.airbyte.commons.server.handlers.PermissionHandler
 import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
 import io.airbyte.commons.server.support.CurrentUserService
+import io.airbyte.config.helpers.PermissionHelper
 import io.airbyte.data.auth.TokenType
 import io.airbyte.domain.models.OrganizationId
+import io.airbyte.micronaut.runtime.AirbyteAuthConfig
+import io.airbyte.micronaut.runtime.AirbyteConfig
 import io.airbyte.publicApi.server.generated.apis.EmbeddedWidgetApi
 import io.airbyte.publicApi.server.generated.models.EmbeddedOrganizationListItem
 import io.airbyte.publicApi.server.generated.models.EmbeddedOrganizationsList
+import io.airbyte.publicApi.server.generated.models.EmbeddedScopedTokenRequest
 import io.airbyte.publicApi.server.generated.models.EmbeddedWidgetRequest
 import io.airbyte.publicApi.server.generated.models.PermissionType
+import io.airbyte.server.auth.PublicCurrentUserRule
+import io.airbyte.server.auth.PublicEmbeddedTokenRule
+import io.airbyte.server.auth.PublicOrganizationBodyAdminRule
 import io.airbyte.server.auth.TokenScopeClaim
-import io.micronaut.context.annotation.Property
 import io.micronaut.context.annotation.Requires
-import io.micronaut.context.annotation.Value
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.context.ServerRequestContext
 import io.micronaut.scheduling.annotation.ExecuteOn
@@ -37,7 +43,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.time.Clock
 import java.time.temporal.ChronoUnit
 import java.util.Base64
-import java.util.UUID
 
 // Airbyte Embedded and token generation requires auth,
 // so if auth isn't enabled, then this controller is not available.
@@ -45,73 +50,123 @@ import java.util.UUID
 @Requires(property = "micronaut.security.token.jwt.enabled", value = "true")
 @Secured(SecurityRule.IS_AUTHENTICATED)
 @Controller
+@ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
 class EmbeddedController(
   val jwtTokenGenerator: JwtTokenGenerator,
-  val tokenExpirationConfig: TokenExpirationConfig,
+  val airbyteConfig: AirbyteConfig,
+  val airbyteAuthConfig: AirbyteAuthConfig,
   val currentUserService: CurrentUserService,
   private val organizationsHandler: OrganizationsHandler,
   val permissionHandler: PermissionHandler,
   val embeddedWorkspacesHandler: EmbeddedWorkspacesHandler,
-  val licenseEntitlementChecker: LicenseEntitlementChecker,
-  @Value("\${airbyte.airbyte-url}") val airbyteUrl: String,
-  @Property(name = "airbyte.auth.token-issuer") private val tokenIssuer: String,
+  val entitlementService: EntitlementService,
 ) : EmbeddedWidgetApi {
   var clock: Clock = Clock.systemUTC()
 
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicCurrentUserRule::class,
+  )
   override fun listEmbeddedOrganizationsByUser(): Response {
     val currentUserId = currentUserService.getCurrentUser().userId
     val organizations =
       organizationsHandler
-        .listOrganizationsByUser(
-          ListOrganizationsByUserRequestBody().userId(currentUserId),
+        .listAllOrganizationsByUser(
+          ListOrganizationsByUserRequestBody(userId = currentUserId),
         )
 
-    val permissions = permissionHandler.listPermissionsForUser(currentUserId)
+    val permissions = permissionHandler.listEffectivePermissionsForUser(currentUserId)
+
+    // Early return optimization for Instance Admins: they have access to all organizations,
+    // so skip expensive per-organization entitlement checks to avoid N+1 performance issues.
+    // Instance Admins have unrestricted access by definition, so we return all organizations
+    // without filtering by entitlements.
+    if (permissionHandler.isUserInstanceAdmin(currentUserId)) {
+      val organizationItems =
+        organizations.organizations.map { organization ->
+          EmbeddedOrganizationListItem(
+            organizationId = organization.organizationId,
+            organizationName = organization.organizationName,
+            permission = PermissionType.INSTANCE_ADMIN,
+          )
+        }
+
+      return EmbeddedOrganizationsList(
+        organizations = organizationItems,
+      ).ok()
+    }
 
     // First filter organizations by entitlement
     val entitledOrganizations =
       organizations.organizations.filter { organization ->
         val organizationId = OrganizationId(organization.organizationId)
-        licenseEntitlementChecker.checkEntitlements(
-          organizationId.value,
-          Entitlement.CONFIG_TEMPLATE_ENDPOINTS,
-        )
+        val entitled =
+          entitlementService.checkEntitlement(
+            organizationId,
+            ConfigTemplateEntitlement,
+          )
+        entitled.isEntitled
       }
 
-    // Then map the filtered organizations to the desired output format
-    val organizationsListItems =
-      entitledOrganizations.map { organization ->
-        val organizationId = OrganizationId(organization.organizationId)
-        val permissionForOrg = permissions.find { it.organizationId != null && OrganizationId(it.organizationId) == organizationId }
+    // Precompute the highest permission the user has per organization (a user can hold both a
+    // direct permission and group-derived permissions on the same org).
+    val highestPermissionByOrg =
+      permissions
+        .filter { it.organizationId != null }
+        .groupBy { OrganizationId(it.organizationId) }
+        .mapValues { (_, perms) -> perms.maxBy { PermissionHelper.getGrantedPermissions(it.permissionType).size } }
 
-        if (permissionForOrg == null) {
-          throw IllegalStateException(
-            "No permission found for user $currentUserId in organization ${organization.organizationName} (${organization.organizationId})",
-          )
+    // Map to organizations where the user has any permission
+    val organizationItems =
+      entitledOrganizations
+        .mapNotNull { organization ->
+          val organizationId = OrganizationId(organization.organizationId)
+          val permissionForOrg = highestPermissionByOrg[organizationId]
+
+          // Only create an item if a permission exists for this organization
+          if (permissionForOrg != null) {
+            EmbeddedOrganizationListItem(
+              organizationId = organizationId.value,
+              organizationName = organization.organizationName,
+              permission = PermissionType.valueOf(permissionForOrg.permissionType.name),
+            )
+          } else {
+            null
+          }
         }
 
-        EmbeddedOrganizationListItem(
-          organizationId = organizationId.value,
-          organizationName = organization.organizationName,
-          permission = PermissionType.valueOf(permissionForOrg.permissionType.name),
-        )
-      }
-
-    return EmbeddedOrganizationsList(organizations = organizationsListItems).ok()
+    return EmbeddedOrganizationsList(
+      organizations = organizationItems,
+    ).ok()
   }
 
-  @Secured(AuthRoleConstants.ORGANIZATION_ADMIN)
   @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicEmbeddedTokenRule::class,
+  )
+  override fun generateEmbeddedScopedToken(embeddedScopedTokenRequest: EmbeddedScopedTokenRequest): Response {
+    val currentUser = currentUserService.getCurrentUser()
+    val workspaceId = embeddedScopedTokenRequest.workspaceId.toString()
+    return mapOf("token" to generateToken(workspaceId, currentUser.authUserId, workspaceId))
+      .ok()
+  }
+
+  @ExecuteOn(AirbyteTaskExecutors.IO)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicOrganizationBodyAdminRule::class,
+  )
   override fun getEmbeddedWidget(req: EmbeddedWidgetRequest): Response {
     val organizationId = OrganizationId(req.organizationId)
 
-    licenseEntitlementChecker.ensureEntitled(
-      organizationId.value,
-      Entitlement.CONFIG_TEMPLATE_ENDPOINTS,
+    entitlementService.ensureEntitled(
+      organizationId,
+      ConfigTemplateEntitlement,
     )
 
     val currentUser = currentUserService.getCurrentUser()
-    val externalUserId = req.externalUserId ?: UUID.randomUUID().toString()
+    val externalUserId = req.externalUserId
 
     val workspaceId =
       embeddedWorkspacesHandler.getOrCreate(
@@ -120,7 +175,7 @@ class EmbeddedController(
       )
 
     val widgetUrl =
-      airbyteUrl
+      airbyteConfig.airbyteUrl
         .toHttpUrlOrNull()!!
         .newBuilder()
         .encodedPath("/embedded-widget")
@@ -160,14 +215,14 @@ class EmbeddedController(
     jwtTokenGenerator
       .generateToken(
         mapOf(
-          "iss" to tokenIssuer,
+          "iss" to airbyteAuthConfig.tokenIssuer,
           "aud" to "airbyte-server",
           "sub" to currentUserId,
           TokenType.EMBEDDED_V1.toClaim(),
           "act" to mapOf("sub" to externalUserId),
           TokenScopeClaim.CLAIM_ID to TokenScopeClaim(workspaceId),
           "roles" to listOf(AuthRoleConstants.EMBEDDED_END_USER),
-          "exp" to clock.instant().plus(tokenExpirationConfig.embeddedTokenExpirationInMinutes, ChronoUnit.MINUTES).epochSecond,
+          "exp" to clock.instant().plus(airbyteAuthConfig.tokenExpiration.embeddedTokenExpirationInMinutes, ChronoUnit.MINUTES).epochSecond,
         ),
       ).orElseThrow {
         IllegalStateException("Could not generate token")

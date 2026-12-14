@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence.versionoverrides
@@ -17,12 +17,14 @@ import io.airbyte.config.persistence.ActorDefinitionVersionResolver
 import io.airbyte.config.specs.RemoteDefinitionsProvider
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.protocol.models.v0.ConnectorSpecification
+import io.mockk.Called
+import io.mockk.confirmVerified
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.Mockito
-import java.io.IOException
-import java.util.Map
 import java.util.Optional
 import java.util.UUID
 
@@ -33,97 +35,76 @@ internal class ActorDefinitionVersionResolverTest {
 
   @BeforeEach
   fun setup() {
-    remoteDefinitionsProvider = Mockito.mock(RemoteDefinitionsProvider::class.java)
-    actorDefinitionService = Mockito.mock(ActorDefinitionService::class.java)
+    remoteDefinitionsProvider = mockk<RemoteDefinitionsProvider>()
+    actorDefinitionService = mockk<ActorDefinitionService>()
     actorDefinitionVersionResolver = ActorDefinitionVersionResolver(remoteDefinitionsProvider, actorDefinitionService)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testResolveVersionFromDB() {
-    Mockito
-      .`when`(actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG))
-      .thenReturn(
-        Optional.of(ACTOR_DEFINITION_VERSION),
-      )
+    every { actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG) } returns Optional.of(ACTOR_DEFINITION_VERSION)
 
     Assertions.assertEquals(
       Optional.of(ACTOR_DEFINITION_VERSION),
       actorDefinitionVersionResolver.resolveVersionForTag(ACTOR_DEFINITION_ID, ActorType.SOURCE, DOCKER_REPOSITORY, DOCKER_IMAGE_TAG),
     )
 
-    Mockito.verify(actorDefinitionService).getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG)
-    Mockito.verifyNoMoreInteractions(actorDefinitionService)
+    verify { actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG) }
+    confirmVerified(actorDefinitionService)
 
-    Mockito.verifyNoInteractions(remoteDefinitionsProvider)
+    verify { remoteDefinitionsProvider wasNot Called }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testResolveVersionFromRemoteIfNotInDB() {
-    Mockito
-      .`when`(actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG))
-      .thenReturn(
-        Optional.empty(),
+    every { actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG) } returns Optional.empty()
+    every {
+      remoteDefinitionsProvider.getSourceDefinitionByVersion(
+        DOCKER_REPOSITORY,
+        DOCKER_IMAGE_TAG,
       )
-    Mockito
-      .`when`(
-        remoteDefinitionsProvider.getSourceDefinitionByVersion(
-          DOCKER_REPOSITORY,
-          DOCKER_IMAGE_TAG,
-        ),
-      ).thenReturn(
-        Optional.of(REGISTRY_DEF),
-      )
+    } returns Optional.of(REGISTRY_DEF)
 
     val actorDefinitionVersion: ActorDefinitionVersion =
       toActorDefinitionVersion(REGISTRY_DEF)
     val persistedAdv =
       clone(actorDefinitionVersion).withVersionId(UUID.randomUUID())
-    Mockito.`when`(actorDefinitionService.writeActorDefinitionVersion(actorDefinitionVersion)).thenReturn(persistedAdv)
+    every { actorDefinitionService.writeActorDefinitionVersion(actorDefinitionVersion) } returns persistedAdv
 
     val optResult: Optional<ActorDefinitionVersion> =
       actorDefinitionVersionResolver.resolveVersionForTag(ACTOR_DEFINITION_ID, ActorType.SOURCE, DOCKER_REPOSITORY, DOCKER_IMAGE_TAG)
-    Assertions.assertTrue(optResult.isPresent())
+    Assertions.assertTrue(optResult.isPresent)
     Assertions.assertEquals(persistedAdv, optResult.get())
 
-    Mockito.verify(actorDefinitionService).getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG)
-    Mockito.verify(actorDefinitionService).writeActorDefinitionVersion(actorDefinitionVersion)
-    Mockito.verifyNoMoreInteractions(actorDefinitionService)
+    verify { actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG) }
+    verify { actorDefinitionService.writeActorDefinitionVersion(actorDefinitionVersion) }
+    confirmVerified(actorDefinitionService)
 
-    Mockito.verify(remoteDefinitionsProvider).getSourceDefinitionByVersion(DOCKER_REPOSITORY, DOCKER_IMAGE_TAG)
-    Mockito.verifyNoMoreInteractions(remoteDefinitionsProvider)
+    verify { remoteDefinitionsProvider.getSourceDefinitionByVersion(DOCKER_REPOSITORY, DOCKER_IMAGE_TAG) }
+    confirmVerified(remoteDefinitionsProvider)
   }
 
   @Test
-  @Throws(IOException::class)
   fun testReturnsEmptyOptionalIfNoVersionFoundInDbOrRemote() {
-    Mockito
-      .`when`(actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG))
-      .thenReturn(
-        Optional.empty(),
+    every { actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG) } returns Optional.empty()
+    every {
+      remoteDefinitionsProvider.getSourceDefinitionByVersion(
+        DOCKER_REPOSITORY,
+        DOCKER_IMAGE_TAG,
       )
-    Mockito
-      .`when`(
-        remoteDefinitionsProvider.getSourceDefinitionByVersion(
-          DOCKER_REPOSITORY,
-          DOCKER_IMAGE_TAG,
-        ),
-      ).thenReturn(
-        Optional.empty(),
-      )
+    } returns Optional.empty()
 
     Assertions.assertTrue(
       actorDefinitionVersionResolver
         .resolveVersionForTag(ACTOR_DEFINITION_ID, ActorType.SOURCE, DOCKER_REPOSITORY, DOCKER_IMAGE_TAG)
-        .isEmpty(),
+        .isEmpty,
     )
 
-    Mockito.verify(actorDefinitionService).getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG)
-    Mockito.verifyNoMoreInteractions(actorDefinitionService)
+    verify { actorDefinitionService.getActorDefinitionVersion(ACTOR_DEFINITION_ID, DOCKER_IMAGE_TAG) }
+    confirmVerified(actorDefinitionService)
 
-    Mockito.verify(remoteDefinitionsProvider).getSourceDefinitionByVersion(DOCKER_REPOSITORY, DOCKER_IMAGE_TAG)
-    Mockito.verifyNoMoreInteractions(remoteDefinitionsProvider)
+    verify { remoteDefinitionsProvider.getSourceDefinitionByVersion(DOCKER_REPOSITORY, DOCKER_IMAGE_TAG) }
+    confirmVerified(remoteDefinitionsProvider)
   }
 
   companion object {
@@ -135,9 +116,8 @@ internal class ActorDefinitionVersionResolverTest {
         .withProtocolVersion("0.2.0")
         .withConnectionSpecification(
           jsonNode(
-            Map.of(
-              "key",
-              "value",
+            mapOf(
+              "key" to "value",
             ),
           ),
         )
@@ -150,7 +130,7 @@ internal class ActorDefinitionVersionResolverTest {
         .withActorDefinitionId(ACTOR_DEFINITION_ID)
         .withDockerImageTag(DOCKER_IMAGE_TAG)
         .withSpec(SPEC)
-        .withProtocolVersion(SPEC.getProtocolVersion())
+        .withProtocolVersion(SPEC.protocolVersion)
         .withDocumentationUrl(DOCS_URL)
         .withReleaseStage(ReleaseStage.BETA)
         .withSuggestedStreams(SUGGESTED_STREAMS)
@@ -159,13 +139,13 @@ internal class ActorDefinitionVersionResolverTest {
     private val REGISTRY_DEF: ConnectorRegistrySourceDefinition =
       ConnectorRegistrySourceDefinition()
         .withSourceDefinitionId(ACTOR_DEFINITION_ID)
-        .withDockerRepository(ACTOR_DEFINITION_VERSION.getDockerRepository())
-        .withDockerImageTag(ACTOR_DEFINITION_VERSION.getDockerImageTag())
-        .withSpec(ACTOR_DEFINITION_VERSION.getSpec())
-        .withProtocolVersion(ACTOR_DEFINITION_VERSION.getProtocolVersion())
-        .withDocumentationUrl(ACTOR_DEFINITION_VERSION.getDocumentationUrl())
-        .withReleaseStage(ACTOR_DEFINITION_VERSION.getReleaseStage())
-        .withSuggestedStreams(ACTOR_DEFINITION_VERSION.getSuggestedStreams())
-        .withAllowedHosts(ACTOR_DEFINITION_VERSION.getAllowedHosts())
+        .withDockerRepository(ACTOR_DEFINITION_VERSION.dockerRepository)
+        .withDockerImageTag(ACTOR_DEFINITION_VERSION.dockerImageTag)
+        .withSpec(ACTOR_DEFINITION_VERSION.spec)
+        .withProtocolVersion(ACTOR_DEFINITION_VERSION.protocolVersion)
+        .withDocumentationUrl(ACTOR_DEFINITION_VERSION.documentationUrl)
+        .withReleaseStage(ACTOR_DEFINITION_VERSION.releaseStage)
+        .withSuggestedStreams(ACTOR_DEFINITION_VERSION.suggestedStreams)
+        .withAllowedHosts(ACTOR_DEFINITION_VERSION.allowedHosts)
   }
 }

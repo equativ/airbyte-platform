@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -16,7 +16,6 @@ import org.jooq.impl.DSL
 import java.io.IOException
 import java.time.OffsetDateTime
 import java.util.UUID
-import java.util.stream.Stream
 
 /**
  * Persistence that contains which streams are marked as needing a reset for a connection.
@@ -33,7 +32,6 @@ class StreamResetPersistence(
    * @return streams marked as needed resets
    * @throws IOException if there is an issue while interacting with the db.
    */
-  @Throws(IOException::class)
   fun getStreamResets(connectionId: UUID?): List<StreamDescriptor> =
     database
       .query { ctx: DSLContext ->
@@ -42,8 +40,7 @@ class StreamResetPersistence(
           .from(Tables.STREAM_RESET)
       }.where(Tables.STREAM_RESET.CONNECTION_ID.eq(connectionId))
       .fetch(getStreamResetRecordMapper())
-      .stream()
-      .flatMap { row: StreamResetRecord -> Stream.of(StreamDescriptor().withName(row.streamName).withNamespace(row.streamNamespace)) }
+      .flatMap { row: StreamResetRecord -> listOf(StreamDescriptor().withName(row.streamName).withNamespace(row.streamNamespace)) }
       .toList()
 
   /**
@@ -54,7 +51,6 @@ class StreamResetPersistence(
    * @param streamsToDelete streams to delete
    * @throws IOException if there is an issue while interacting with the db.
    */
-  @Throws(IOException::class)
   fun deleteStreamResets(
     connectionId: UUID?,
     streamsToDelete: List<StreamDescriptor>,
@@ -86,7 +82,6 @@ class StreamResetPersistence(
    * It will not attempt to create entries for any stream that already exists in the stream_reset
    * table.
    */
-  @Throws(IOException::class)
   fun createStreamResets(
     connectionId: UUID,
     streamsToCreate: List<StreamDescriptor>,

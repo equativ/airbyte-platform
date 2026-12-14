@@ -39,16 +39,18 @@ dependencies {
 
   implementation(platform(libs.micronaut.platform))
   implementation(libs.bundles.micronaut.light)
+  implementation(libs.bundles.micronaut.kotlin) // Explicitly needed for getBean extension (was leaked through api() before)
   implementation(libs.google.cloud.storage)
   implementation(libs.java.jwt)
   implementation(libs.kotlin.logging)
+  implementation(libs.bundles.logback)
   implementation(libs.micronaut.jackson.databind)
   implementation(libs.slf4j.api)
   implementation(libs.bundles.micronaut.metrics)
   implementation(libs.micronaut.http.client)
   implementation(libs.retrofit)
 
-  implementation(project(":oss:airbyte-api:server-api"))
+  implementation(project(":oss:airbyte-api:server-api-client"))
   implementation(project(":oss:airbyte-api:workload-api"))
   implementation(project(":oss:airbyte-commons"))
   implementation(project(":oss:airbyte-commons-converters"))
@@ -64,7 +66,6 @@ dependencies {
 
   runtimeOnly(libs.snakeyaml)
   runtimeOnly(libs.kotlin.reflect)
-  runtimeOnly(libs.bundles.logback)
   runtimeOnly(libs.bundles.bouncycastle) // cryptography package
 
   kspTest(platform(libs.micronaut.platform))
@@ -73,7 +74,7 @@ dependencies {
 
   testImplementation(libs.bundles.micronaut.test)
   testImplementation(libs.mockk)
-  testImplementation(libs.kotlin.test.runner.junit5)
+  testImplementation(libs.kotlin.coroutines)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
   testImplementation(libs.airbyte.protocol)
@@ -87,7 +88,8 @@ dependencies {
 airbyte {
   application {
     mainClass.set("io.airbyte.connectorSidecar.ApplicationKt")
-    defaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=75.0")
+    defaultJvmArgs = listOf("-XX:MaxRAMPercentage=75.0")
+
     localEnvVars.putAll(
       mapOf(
         "AIRBYTE_VERSION" to "dev",

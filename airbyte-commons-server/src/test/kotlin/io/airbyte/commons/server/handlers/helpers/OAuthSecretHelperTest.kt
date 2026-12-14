@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
@@ -14,15 +14,11 @@ import io.airbyte.commons.server.handlers.helpers.OAuthSecretHelper.setSecretsIn
 import io.airbyte.commons.server.handlers.helpers.OAuthSecretHelper.validateOauthParamConfigAndReturnAdvancedAuthSecretSpec
 import io.airbyte.commons.server.helpers.ConnectorSpecificationHelpers
 import io.airbyte.protocol.models.v0.ConnectorSpecification
-import io.airbyte.validation.json.JsonValidationException
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
-import java.io.IOException
 
 internal class OAuthSecretHelperTest {
   @Test
-  @Throws(IOException::class, JsonValidationException::class)
   fun testGetOAuthConfigPaths() {
     val connectorSpecification = ConnectorSpecificationHelpers.generateAdvancedAuthConnectorSpecification()!!
     val result = getOAuthConfigPaths(connectorSpecification)
@@ -36,7 +32,6 @@ internal class OAuthSecretHelperTest {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class)
   fun testGetOAuthInputPathsForNestedAdvancedAuth() {
     val connectorSpecification = ConnectorSpecificationHelpers.generateNestedAdvancedAuthConnectorSpecification()!!
     val result = getOAuthInputPaths(connectorSpecification)
@@ -49,7 +44,6 @@ internal class OAuthSecretHelperTest {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class)
   fun testGetOAuthInputPathsForAdvancedAuth() {
     val connectorSpecification = ConnectorSpecificationHelpers.generateAdvancedAuthConnectorSpecification()!!
     val result = getOAuthInputPaths(connectorSpecification)
@@ -62,7 +56,6 @@ internal class OAuthSecretHelperTest {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class)
   fun testSetSecretsInConnectionConfigurationForAdvancedAuth() {
     val connectorSpecification = ConnectorSpecificationHelpers.generateAdvancedAuthConnectorSpecification()!!
     val connectionConfiguration = JsonNodeFactory.instance.objectNode()
@@ -97,18 +90,16 @@ internal class OAuthSecretHelperTest {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class)
   fun testValidateOauthParamConfigAndReturnAdvancedAuthSecretSpec() {
     val emptyConnectorSpecification = ConnectorSpecification()
-    Assertions.assertThrows<BadObjectSchemaKnownException?>(
+    Assertions.assertThrows(
       BadObjectSchemaKnownException::class.java,
-      Executable {
-        validateOauthParamConfigAndReturnAdvancedAuthSecretSpec(
-          emptyConnectorSpecification,
-          jsonNode(mutableMapOf<Any?, Any?>()),
-        )
-      },
-    )
+    ) {
+      validateOauthParamConfigAndReturnAdvancedAuthSecretSpec(
+        emptyConnectorSpecification,
+        jsonNode(mutableMapOf<Any?, Any?>()),
+      )
+    }
 
     val connectorSpecification = ConnectorSpecificationHelpers.generateNestedAdvancedAuthConnectorSpecification()!!
     val invalidOAuthParamConfig =
@@ -119,10 +110,9 @@ internal class OAuthSecretHelperTest {
         ),
       )
 
-    Assertions.assertThrows<BadObjectSchemaKnownException?>(
+    Assertions.assertThrows(
       BadObjectSchemaKnownException::class.java,
-      Executable { validateOauthParamConfigAndReturnAdvancedAuthSecretSpec(emptyConnectorSpecification, invalidOAuthParamConfig) },
-    )
+    ) { validateOauthParamConfigAndReturnAdvancedAuthSecretSpec(emptyConnectorSpecification, invalidOAuthParamConfig) }
 
     val oneInvalidKeyOAuthParams =
       jsonNode(
@@ -134,10 +124,9 @@ internal class OAuthSecretHelperTest {
         ),
       )
 
-    Assertions.assertThrows<BadObjectSchemaKnownException?>(
+    Assertions.assertThrows(
       BadObjectSchemaKnownException::class.java,
-      Executable { validateOauthParamConfigAndReturnAdvancedAuthSecretSpec(emptyConnectorSpecification, oneInvalidKeyOAuthParams) },
-    )
+    ) { validateOauthParamConfigAndReturnAdvancedAuthSecretSpec(emptyConnectorSpecification, oneInvalidKeyOAuthParams) }
 
     val oauthParamConfig =
       jsonNode(
@@ -170,7 +159,7 @@ internal class OAuthSecretHelperTest {
         ),
       )
 
-    Assertions.assertEquals(newConnectorSpecification.getConnectionSpecification(), expected)
+    Assertions.assertEquals(newConnectorSpecification.connectionSpecification, expected)
   }
 
   companion object {

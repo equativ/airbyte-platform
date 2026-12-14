@@ -1,13 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
-import io.airbyte.api.model.generated.CatalogDiff
-import io.airbyte.api.model.generated.ConnectionRead
-import io.airbyte.api.model.generated.ConnectionUpdate
-import io.airbyte.api.model.generated.StreamTransform
+import io.airbyte.api.server.generated.models.AirbyteCatalog
+import io.airbyte.api.server.generated.models.CatalogDiff
+import io.airbyte.api.server.generated.models.ConnectionRead
+import io.airbyte.api.server.generated.models.ConnectionStatus
+import io.airbyte.api.server.generated.models.ConnectionUpdate
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamTransform
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.server.handlers.PermissionHandler
 import io.airbyte.commons.server.support.CurrentUserService
@@ -24,33 +27,35 @@ import io.airbyte.config.StreamSyncStats
 import io.airbyte.config.SyncMode
 import io.airbyte.config.SyncStats
 import io.airbyte.config.User
-import io.airbyte.config.persistence.OrganizationPersistence
 import io.airbyte.config.persistence.UserPersistence
 import io.airbyte.data.services.ConnectionTimelineEventService
+import io.airbyte.data.services.OrganizationService
 import io.airbyte.data.services.shared.ConnectionAutoUpdatedReason
 import io.airbyte.data.services.shared.ConnectionEvent
 import io.airbyte.data.services.shared.ConnectionSettingsChangedEvent
+import io.airbyte.data.services.shared.FailedEvent
+import io.airbyte.data.services.shared.FinalStatusEvent
+import io.airbyte.data.services.shared.ManuallyStartedEvent
 import io.airbyte.data.services.shared.SchemaChangeAutoPropagationEvent
 import io.airbyte.domain.services.storage.ConnectorObjectStorageService
 import io.airbyte.persistence.job.JobPersistence
-import org.junit.jupiter.api.Assertions
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import io.mockk.verify
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.argumentCaptor
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.whenever
 import java.util.Optional
 import java.util.UUID
 
 class ConnectionTimelineEventHelperTest {
   private lateinit var connectionTimelineEventHelper: ConnectionTimelineEventHelper
   private lateinit var currentUserService: CurrentUserService
-  private lateinit var organizationPersistence: OrganizationPersistence
+  private lateinit var organizationService: OrganizationService
   private lateinit var permissionHandler: PermissionHandler
   private lateinit var userPersistence: UserPersistence
   private lateinit var connectionTimelineEventService: ConnectionTimelineEventService
@@ -62,12 +67,14 @@ class ConnectionTimelineEventHelperTest {
 
   @BeforeEach
   fun setup() {
-    currentUserService = mock()
-    organizationPersistence = mock()
-    permissionHandler = mock()
-    userPersistence = mock()
-    connectionTimelineEventService = mock()
-    connectorObjectStorageService = mock()
+    currentUserService = mockk()
+    organizationService = mockk()
+    permissionHandler = mockk()
+    userPersistence = mockk()
+    connectionTimelineEventService = mockk()
+    connectorObjectStorageService = mockk()
+    every { connectionTimelineEventService.writeEvent(any(), any(), any(), any()) } returns mockk()
+    every { connectorObjectStorageService.getRejectedRecordsForJob(any(), any(), any()) } returns null
   }
 
   @Test
@@ -76,7 +83,7 @@ class ConnectionTimelineEventHelperTest {
       ConnectionTimelineEventHelper(
         setOf(),
         currentUserService,
-        organizationPersistence,
+        organizationService,
         permissionHandler,
         userPersistence,
         connectorObjectStorageService,
@@ -140,9 +147,9 @@ class ConnectionTimelineEventHelperTest {
     val expectedRecordsRejected = (1L + 8L + 7L) + (10L + 80L + 70L)
 
     val result = connectionTimelineEventHelper.buildTimelineJobStats(job, attemptStatsList)
-    Assertions.assertEquals(expectedBytesLoaded, result.loadedBytes)
-    Assertions.assertEquals(expectedRecordsLoaded, result.loadedRecords)
-    Assertions.assertEquals(expectedRecordsRejected, result.rejectedRecords)
+    assertEquals(expectedBytesLoaded, result.loadedBytes)
+    assertEquals(expectedRecordsLoaded, result.loadedRecords)
+    assertEquals(expectedRecordsRejected, result.rejectedRecords)
   }
 
   @Nested
@@ -164,18 +171,18 @@ class ConnectionTimelineEventHelperTest {
         ConnectionTimelineEventHelper(
           ossAirbyteSupportEmailDomain,
           currentUserService,
-          organizationPersistence,
+          organizationService,
           permissionHandler,
           userPersistence,
           connectorObjectStorageService,
           connectionTimelineEventService,
         )
-      whenever(userPersistence.getUser(anyOrNull())).thenReturn(Optional.of(externalUser))
-      whenever(permissionHandler.isUserInstanceAdmin(anyOrNull())).thenReturn(false)
-      whenever(organizationPersistence.getOrganizationByConnectionId(anyOrNull())).thenReturn(Optional.of(Organization().withEmail(userEmail)))
-      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(userId, anyOrNull())
-      Assertions.assertEquals(false, userRead!!.isDeleted)
-      Assertions.assertEquals(userName, userRead!!.name)
+      every { userPersistence.getUser(any()) } returns Optional.of(externalUser)
+      every { permissionHandler.isUserInstanceAdmin(any()) } returns false
+      every { organizationService.getOrganizationForConnectionId(any()) } returns Optional.of(Organization().withEmail(userEmail))
+      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(userId, null)
+      assertEquals(false, userRead!!.isDeleted)
+      assertEquals(userName, userRead.name)
     }
 
     @Test
@@ -184,17 +191,17 @@ class ConnectionTimelineEventHelperTest {
         ConnectionTimelineEventHelper(
           cloudAirbyteSupportEmailDomain,
           currentUserService,
-          organizationPersistence,
+          organizationService,
           permissionHandler,
           userPersistence,
           connectorObjectStorageService,
           connectionTimelineEventService,
         )
-      whenever(userPersistence.getUser(anyOrNull())).thenReturn(Optional.of(airbyteUser))
-      whenever(permissionHandler.isUserInstanceAdmin(anyOrNull())).thenReturn(true)
-      whenever(organizationPersistence.getOrganizationByConnectionId(anyOrNull())).thenReturn(Optional.of(Organization().withEmail(airbyteUserEmail)))
-      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(airbyteUserId, anyOrNull())
-      Assertions.assertEquals(airbyteUserName, userRead!!.name)
+      every { userPersistence.getUser(any()) } returns Optional.of(airbyteUser)
+      every { permissionHandler.isUserInstanceAdmin(any()) } returns true
+      every { organizationService.getOrganizationForConnectionId(any()) } returns Optional.of(Organization().withEmail(airbyteUserEmail))
+      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(airbyteUserId, null)
+      assertEquals(airbyteUserName, userRead!!.name)
     }
 
     @Test
@@ -203,17 +210,17 @@ class ConnectionTimelineEventHelperTest {
         ConnectionTimelineEventHelper(
           cloudAirbyteSupportEmailDomain,
           currentUserService,
-          organizationPersistence,
+          organizationService,
           permissionHandler,
           userPersistence,
           connectorObjectStorageService,
           connectionTimelineEventService,
         )
-      whenever(userPersistence.getUser(anyOrNull())).thenReturn(Optional.of(airbyteUser))
-      whenever(permissionHandler.isUserInstanceAdmin(anyOrNull())).thenReturn(true)
-      whenever(organizationPersistence.getOrganizationByConnectionId(anyOrNull())).thenReturn(Optional.of(Organization().withEmail(userEmail)))
-      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(airbyteUserId, anyOrNull())
-      Assertions.assertEquals(ConnectionTimelineEventHelper.AIRBYTE_SUPPORT_USER_NAME, userRead!!.name)
+      every { userPersistence.getUser(any()) } returns Optional.of(airbyteUser)
+      every { permissionHandler.isUserInstanceAdmin(any()) } returns true
+      every { organizationService.getOrganizationForConnectionId(any()) } returns Optional.of(Organization().withEmail(userEmail))
+      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(airbyteUserId, CONNECTION_ID)
+      assertEquals(ConnectionTimelineEventHelper.AIRBYTE_SUPPORT_USER_NAME, userRead!!.name)
     }
 
     @Test
@@ -222,18 +229,18 @@ class ConnectionTimelineEventHelperTest {
         ConnectionTimelineEventHelper(
           cloudAirbyteSupportEmailDomain,
           currentUserService,
-          organizationPersistence,
+          organizationService,
           permissionHandler,
           userPersistence,
           connectorObjectStorageService,
           connectionTimelineEventService,
         )
-      whenever(userPersistence.getUser(anyOrNull())).thenReturn(Optional.of(externalUser))
-      whenever(permissionHandler.isUserInstanceAdmin(anyOrNull())).thenReturn(true)
-      whenever(organizationPersistence.getOrganizationByConnectionId(anyOrNull())).thenReturn(Optional.of(Organization().withEmail(userEmail)))
-      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(userId, anyOrNull())
-      Assertions.assertEquals(false, userRead!!.isDeleted)
-      Assertions.assertEquals(userName, userRead!!.name)
+      every { userPersistence.getUser(any()) } returns Optional.of(externalUser)
+      every { permissionHandler.isUserInstanceAdmin(any()) } returns true
+      every { organizationService.getOrganizationForConnectionId(any()) } returns Optional.of(Organization().withEmail(userEmail))
+      val userRead = connectionTimelineEventHelper.getUserReadInConnectionEvent(userId, null)
+      assertEquals(false, userRead!!.isDeleted)
+      assertEquals(userName, userRead.name)
     }
   }
 
@@ -243,7 +250,7 @@ class ConnectionTimelineEventHelperTest {
       ConnectionTimelineEventHelper(
         setOf(),
         currentUserService,
-        organizationPersistence,
+        organizationService,
         permissionHandler,
         userPersistence,
         connectorObjectStorageService,
@@ -253,20 +260,27 @@ class ConnectionTimelineEventHelperTest {
     val connectionId = UUID.randomUUID()
     val dataplaneGroupId = UUID.randomUUID()
     val originalConnectionRead =
-      ConnectionRead()
-        .connectionId(connectionId)
-        .name("old name")
-        .prefix("old prefix")
-        .notifySchemaChanges(false)
-        .dataplaneGroupId(dataplaneGroupId)
-        .notifySchemaChangesByEmail(false)
+      ConnectionRead(
+        connectionId = connectionId,
+        name = "old name",
+        prefix = "old prefix",
+        notifySchemaChanges = false,
+        dataplaneGroupId = dataplaneGroupId,
+        notifySchemaChangesByEmail = false,
+        sourceId = UUID.randomUUID(),
+        destinationId = UUID.randomUUID(),
+        syncCatalog = AirbyteCatalog(streams = emptyList()),
+        status = ConnectionStatus.ACTIVE,
+        breakingChange = false,
+      )
     val patch =
-      ConnectionUpdate()
-        .connectionId(connectionId)
-        .name("new name")
-        .prefix("new prefix")
-        .dataplaneGroupId(dataplaneGroupId)
-        .notifySchemaChanges(true)
+      ConnectionUpdate(
+        connectionId = connectionId,
+        name = "new name",
+        prefix = "new prefix",
+        dataplaneGroupId = dataplaneGroupId,
+        notifySchemaChanges = true,
+      )
 
     val expectedPatches =
       mapOf(
@@ -276,13 +290,13 @@ class ConnectionTimelineEventHelperTest {
       )
 
     connectionTimelineEventHelper.logConnectionSettingsChangedEventInConnectionTimeline(connectionId, originalConnectionRead, patch, null, true)
-    val eventCaptor = argumentCaptor<ConnectionSettingsChangedEvent>()
-    verify(connectionTimelineEventService).writeEvent(eq(connectionId), eventCaptor.capture(), anyOrNull())
-    val capturedEvent = eventCaptor.firstValue
-    Assertions.assertNotNull(capturedEvent)
-    Assertions.assertEquals(expectedPatches, capturedEvent.getPatches())
-    Assertions.assertNull(capturedEvent.getUpdateReason())
-    Assertions.assertEquals(ConnectionEvent.Type.CONNECTION_SETTINGS_UPDATE, capturedEvent.getEventType())
+    val eventCaptor = slot<ConnectionSettingsChangedEvent>()
+    verify { connectionTimelineEventService.writeEvent(connectionId, capture(eventCaptor), any(), any()) }
+    val capturedEvent = eventCaptor.captured
+    assertNotNull(capturedEvent)
+    assertEquals(expectedPatches, capturedEvent.getPatches())
+    assertNull(capturedEvent.getUpdateReason())
+    assertEquals(ConnectionEvent.Type.CONNECTION_SETTINGS_UPDATE, capturedEvent.getEventType())
   }
 
   @Test
@@ -291,7 +305,7 @@ class ConnectionTimelineEventHelperTest {
       ConnectionTimelineEventHelper(
         setOf(),
         currentUserService,
-        organizationPersistence,
+        organizationService,
         permissionHandler,
         userPersistence,
         connectorObjectStorageService,
@@ -299,16 +313,142 @@ class ConnectionTimelineEventHelperTest {
       )
 
     val connectionId = UUID.randomUUID()
-    val diff = CatalogDiff().addTransformsItem(StreamTransform().transformType(StreamTransform.TransformTypeEnum.ADD_STREAM))
+    val diff =
+      CatalogDiff(
+        transforms =
+          listOf(StreamTransform(transformType = StreamTransform.TransformType.ADD_STREAM, streamDescriptor = StreamDescriptor(name = "stream"))),
+      )
 
     connectionTimelineEventHelper.logSchemaChangeAutoPropagationEventInConnectionTimeline(connectionId, diff)
-    val eventCaptor = argumentCaptor<SchemaChangeAutoPropagationEvent>()
-    verify(connectionTimelineEventService).writeEvent(eq(connectionId), eventCaptor.capture(), anyOrNull())
-    val capturedEvent: SchemaChangeAutoPropagationEvent = eventCaptor.firstValue
+    val eventCaptor = slot<SchemaChangeAutoPropagationEvent>()
+    verify { connectionTimelineEventService.writeEvent(connectionId, capture(eventCaptor), any(), any()) }
+    val capturedEvent: SchemaChangeAutoPropagationEvent = eventCaptor.captured
 
-    Assertions.assertNotNull(capturedEvent)
-    Assertions.assertEquals(diff, capturedEvent.getCatalogDiff())
-    Assertions.assertEquals(ConnectionAutoUpdatedReason.SCHEMA_CHANGE_AUTO_PROPAGATE.name, capturedEvent.getUpdateReason())
-    Assertions.assertEquals(ConnectionEvent.Type.SCHEMA_UPDATE, capturedEvent.getEventType())
+    assertNotNull(capturedEvent)
+    assertEquals(diff, capturedEvent.getCatalogDiff())
+    assertEquals(ConnectionAutoUpdatedReason.SCHEMA_CHANGE_AUTO_PROPAGATE.name, capturedEvent.getUpdateReason())
+    assertEquals(ConnectionEvent.Type.SCHEMA_UPDATE, capturedEvent.getEventType())
+  }
+
+  @Nested
+  inner class JobEventTests {
+    private val jobId = 12345L
+    private val connectionId = UUID.randomUUID()
+
+    @Test
+    fun testLogJobSuccessEvent() {
+      connectionTimelineEventHelper =
+        ConnectionTimelineEventHelper(
+          setOf(),
+          currentUserService,
+          organizationService,
+          permissionHandler,
+          userPersistence,
+          connectorObjectStorageService,
+          connectionTimelineEventService,
+        )
+
+      val job = Job(jobId, JobConfig.ConfigType.SYNC, connectionId.toString(), JobConfig(), emptyList(), JobStatus.SUCCEEDED, 0L, 0L, 0L, true)
+      val attemptStats = emptyList<JobPersistence.AttemptStats>()
+
+      connectionTimelineEventHelper.logJobSuccessEventInConnectionTimeline(job, connectionId, attemptStats)
+
+      val eventCaptor = slot<FinalStatusEvent>()
+      verify { connectionTimelineEventService.writeEvent(connectionId, capture(eventCaptor), any(), jobId) }
+
+      val capturedEvent = eventCaptor.captured
+      assertEquals(jobId, capturedEvent.getJobId())
+      assertEquals(ConnectionEvent.Type.SYNC_SUCCEEDED, capturedEvent.getEventType())
+    }
+
+    @Test
+    fun testLogJobFailureEvent() {
+      connectionTimelineEventHelper =
+        ConnectionTimelineEventHelper(
+          setOf(),
+          currentUserService,
+          organizationService,
+          permissionHandler,
+          userPersistence,
+          connectorObjectStorageService,
+          connectionTimelineEventService,
+        )
+
+      val job = Job(jobId, JobConfig.ConfigType.SYNC, connectionId.toString(), JobConfig(), emptyList(), JobStatus.FAILED, 0L, 0L, 0L, true)
+      val attemptStats = emptyList<JobPersistence.AttemptStats>()
+
+      connectionTimelineEventHelper.logJobFailureEventInConnectionTimeline(job, connectionId, attemptStats)
+
+      val eventCaptor = slot<FailedEvent>()
+      verify { connectionTimelineEventService.writeEvent(connectionId, capture(eventCaptor), any(), jobId) }
+
+      val capturedEvent = eventCaptor.captured
+      assertEquals(jobId, capturedEvent.getJobId())
+      assertEquals(ConnectionEvent.Type.SYNC_FAILED, capturedEvent.getEventType())
+    }
+
+    @Test
+    fun testLogJobCancellationEvent() {
+      connectionTimelineEventHelper =
+        ConnectionTimelineEventHelper(
+          setOf(),
+          currentUserService,
+          organizationService,
+          permissionHandler,
+          userPersistence,
+          connectorObjectStorageService,
+          connectionTimelineEventService,
+        )
+
+      val job = Job(jobId, JobConfig.ConfigType.SYNC, connectionId.toString(), JobConfig(), emptyList(), JobStatus.CANCELLED, 0L, 0L, 0L, true)
+      val attemptStats = emptyList<JobPersistence.AttemptStats>()
+
+      connectionTimelineEventHelper.logJobCancellationEventInConnectionTimeline(job, attemptStats)
+
+      val eventCaptor = slot<FinalStatusEvent>()
+      verify { connectionTimelineEventService.writeEvent(connectionId, capture(eventCaptor), any(), jobId) }
+
+      val capturedEvent = eventCaptor.captured
+      assertEquals(jobId, capturedEvent.getJobId())
+      assertEquals(ConnectionEvent.Type.SYNC_CANCELLED, capturedEvent.getEventType())
+    }
+
+    @Test
+    fun testLogManuallyStartedEvent() {
+      connectionTimelineEventHelper =
+        ConnectionTimelineEventHelper(
+          setOf(),
+          currentUserService,
+          organizationService,
+          permissionHandler,
+          userPersistence,
+          connectorObjectStorageService,
+          connectionTimelineEventService,
+        )
+
+      val jobInfo =
+        io.airbyte.api.server.generated.models.JobInfoRead(
+          job =
+            io.airbyte.api.server.generated.models.JobRead(
+              id = jobId,
+              configType = io.airbyte.api.server.generated.models.JobConfigType.SYNC,
+              configId = connectionId.toString(),
+              createdAt = System.currentTimeMillis() / 1000,
+              updatedAt = System.currentTimeMillis() / 1000,
+              status = io.airbyte.api.server.generated.models.JobStatus.RUNNING,
+            ),
+          attempts = emptyList(),
+        )
+      val streams = emptyList<io.airbyte.config.StreamDescriptor>()
+
+      connectionTimelineEventHelper.logManuallyStartedEventInConnectionTimeline(connectionId, jobInfo, streams)
+
+      val eventCaptor = slot<ManuallyStartedEvent>()
+      verify { connectionTimelineEventService.writeEvent(connectionId, capture(eventCaptor), any(), jobId) }
+
+      val capturedEvent = eventCaptor.captured
+      assertEquals(jobId, capturedEvent.getJobId())
+      assertEquals(ConnectionEvent.Type.SYNC_STARTED, capturedEvent.getEventType())
+    }
   }
 }

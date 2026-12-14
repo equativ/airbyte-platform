@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.apis.publicapi.controllers
@@ -8,10 +8,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import io.airbyte.api.problems.model.generated.ProblemValueData
 import io.airbyte.api.problems.throwable.generated.UnknownValueProblem
 import io.airbyte.api.problems.throwable.generated.UnprocessableEntityProblem
-import io.airbyte.commons.auth.roles.AuthRoleConstants
-import io.airbyte.commons.server.authorization.RoleResolver
+import io.airbyte.commons.auth.route.AuthorizeOperation
+import io.airbyte.commons.auth.route.RouteAccessPolicy
 import io.airbyte.commons.server.scheduling.AirbyteTaskExecutors
-import io.airbyte.commons.server.support.AuthenticationId
 import io.airbyte.commons.server.support.CurrentUserService
 import io.airbyte.publicApi.server.generated.apis.PublicSourcesApi
 import io.airbyte.publicApi.server.generated.models.InitiateOauthRequest
@@ -31,6 +30,12 @@ import io.airbyte.server.apis.publicapi.constants.SOURCE_TYPE
 import io.airbyte.server.apis.publicapi.helpers.removeSourceTypeNode
 import io.airbyte.server.apis.publicapi.mappers.SOURCE_NAME_TO_DEFINITION_ID
 import io.airbyte.server.apis.publicapi.services.SourceService
+import io.airbyte.server.auth.PublicSourceCreateRule
+import io.airbyte.server.auth.PublicSourceDeleteRule
+import io.airbyte.server.auth.PublicSourceOAuthRule
+import io.airbyte.server.auth.PublicSourceReadRule
+import io.airbyte.server.auth.PublicSourceWriteRule
+import io.airbyte.server.auth.PublicWorkspaceListRule
 import io.micronaut.http.annotation.Controller
 import io.micronaut.http.annotation.Patch
 import io.micronaut.scheduling.annotation.ExecuteOn
@@ -47,10 +52,12 @@ open class SourcesController(
   private val sourceService: SourceService,
   private val trackingHelper: TrackingHelper,
   private val currentUserService: CurrentUserService,
-  private val roleResolver: RoleResolver,
 ) : PublicSourcesApi {
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR, AuthRoleConstants.EMBEDDED_END_USER)
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceCreateRule::class,
+  )
   override fun publicCreateSource(sourceCreateRequest: SourceCreateRequest?): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
 
@@ -107,14 +114,12 @@ open class SourcesController(
   }
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceDeleteRule::class,
+  )
   override fun publicDeleteSource(sourceId: String): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.SOURCE_ID, sourceId)
-      .requireRole(AuthRoleConstants.WORKSPACE_EDITOR)
 
     val sourceResponse: Any? =
       trackingHelper.callWithTracker(
@@ -140,17 +145,15 @@ open class SourcesController(
   }
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceReadRule::class,
+  )
   override fun publicGetSource(
     sourceId: String,
     includeSecretCoordinates: Boolean?,
   ): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.SOURCE_ID, sourceId)
-      .requireRole(AuthRoleConstants.WORKSPACE_READER)
 
     val sourceResponse: Any? =
       trackingHelper.callWithTracker(
@@ -176,11 +179,18 @@ open class SourcesController(
       .build()
   }
 
-  @Secured(AuthRoleConstants.WORKSPACE_EDITOR)
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceOAuthRule::class,
+  )
   override fun initiateOAuth(initiateOauthRequest: InitiateOauthRequest): Response = sourceService.controllerInitiateOAuth(initiateOauthRequest)
 
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicWorkspaceListRule::class,
+  )
   override fun listSources(
     workspaceIds: List<UUID>?,
     includeDeleted: Boolean,
@@ -189,15 +199,7 @@ open class SourcesController(
   ): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
 
-    // If workspace IDs were given, then verify the user has access to those workspaces.
     // If none were given, then the SourceService determine the workspaces for the current user.
-    if (!workspaceIds.isNullOrEmpty()) {
-      roleResolver
-        .newRequest()
-        .withCurrentUser()
-        .withWorkspaces(workspaceIds)
-        .requireRole(AuthRoleConstants.WORKSPACE_READER)
-    }
 
     val safeWorkspaceIds = workspaceIds ?: emptyList()
     val sources: Any? =
@@ -224,17 +226,15 @@ open class SourcesController(
   @Patch
   @Path("$SOURCES_PATH/{sourceId}")
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceWriteRule::class,
+  )
   override fun patchSource(
     sourceId: String,
     sourcePatchRequest: SourcePatchRequest?,
   ): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.SOURCE_ID, sourceId)
-      .requireRole(AuthRoleConstants.WORKSPACE_EDITOR)
 
     val sourceResponse: Any? =
       sourcePatchRequest?.let { request ->
@@ -266,17 +266,15 @@ open class SourcesController(
 
   @Path("$SOURCES_PATH/{sourceId}")
   @ExecuteOn(AirbyteTaskExecutors.PUBLIC_API)
+  @AuthorizeOperation(
+    access = RouteAccessPolicy.PROTECTED,
+    rule = PublicSourceWriteRule::class,
+  )
   override fun putSource(
     sourceId: String,
     sourcePutRequest: SourcePutRequest?,
   ): Response {
     val userId: UUID = currentUserService.getCurrentUser().userId
-
-    roleResolver
-      .newRequest()
-      .withCurrentUser()
-      .withRef(AuthenticationId.SOURCE_ID, sourceId)
-      .requireRole(AuthRoleConstants.WORKSPACE_EDITOR)
 
     val sourceResponse: Any? =
       sourcePutRequest?.let { request ->

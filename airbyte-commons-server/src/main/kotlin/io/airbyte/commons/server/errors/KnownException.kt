@@ -1,24 +1,24 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.errors
 
-import io.airbyte.api.model.generated.KnownExceptionInfo
+import io.airbyte.api.server.generated.models.KnownExceptionInfo
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.LineNumberReader
 import java.io.PrintWriter
 import java.io.StringReader
 import java.io.StringWriter
-import java.util.stream.Collectors
-import java.util.stream.Stream
+import java.util.UUID
 
 /**
  * Exception wrapper to handle formatting API exception outputs nicely.
  */
 abstract class KnownException : RuntimeException {
   val details: Map<String, Any>? // Add an optional details field
+  val errorId: UUID = UUID.randomUUID() // Unique ID for this error instance
 
   constructor(message: String?) : super(message) {
     this.details = null
@@ -47,13 +47,9 @@ abstract class KnownException : RuntimeException {
     fun getStackTraceAsList(throwable: Throwable): List<String> {
       val stringWriter = StringWriter()
       throwable.printStackTrace(PrintWriter(stringWriter))
-      val stackTrace =
-        stringWriter
-          .toString()
-          .split("\n".toRegex())
-          .dropLastWhile { it.isEmpty() }
-          .toTypedArray()
-      return Stream.of(*stackTrace).collect(Collectors.toList())
+      return stringWriter
+        .toString()
+        .split("\n")
     }
 
     /**
@@ -69,30 +65,38 @@ abstract class KnownException : RuntimeException {
       t: Throwable,
       message: String?,
       details: Map<String, Any>? = null,
-    ): KnownExceptionInfo {
-      val exceptionInfo =
-        KnownExceptionInfo()
-          .exceptionClassName(t.javaClass.name)
-          .message(message)
+    ): KnownExceptionInfo =
+      KnownExceptionInfo(
+        message = message,
+        details = details ?: if (t is KnownException) t.details else null,
+        errorId = if (t is KnownException) t.errorId else null,
+      )
 
-      if (details != null) {
-        exceptionInfo.details(details)
-      }
-
-      return exceptionInfo
+    fun infoFromThrowableWithMessageAndStackTrace(t: Throwable): KnownExceptionInfo {
+      val cause = t.cause
+      return KnownExceptionInfo(
+        message = t.message,
+        details = if (t is KnownException) t.details else null,
+        errorId = if (t is KnownException) t.errorId else null,
+        exceptionStack = toStringList(t),
+        rootCauseExceptionClassName = cause?.javaClass?.name,
+        rootCauseExceptionStack = cause?.let { toStringList(it) },
+      )
     }
 
-    private fun infoFromThrowableWithMessageAndStackTrace(t: Throwable): KnownExceptionInfo {
-      val exceptionInfo =
-        KnownExceptionInfo()
-          .exceptionClassName(t.javaClass.name)
-          .message(t.message)
-          .exceptionStack(toStringList(t))
-      if (t.cause != null) {
-        exceptionInfo.rootCauseExceptionClassName(t.javaClass.name)
-        exceptionInfo.rootCauseExceptionStack(toStringList(t.cause!!))
-      }
-      return exceptionInfo
+    fun infoFromThrowableWithMessageAndStackTrace(
+      t: Throwable,
+      message: String?,
+    ): KnownExceptionInfo {
+      val cause = t.cause
+      return KnownExceptionInfo(
+        message = message,
+        details = if (t is KnownException) t.details else null,
+        errorId = if (t is KnownException) t.errorId else null,
+        exceptionStack = toStringList(t),
+        rootCauseExceptionClassName = cause?.javaClass?.name,
+        rootCauseExceptionStack = cause?.let { toStringList(it) },
+      )
     }
 
     fun infoFromThrowable(
@@ -105,7 +109,7 @@ abstract class KnownException : RuntimeException {
       val pw = PrintWriter(sw)
       try {
         throwable.printStackTrace(pw)
-      } catch (ex: RuntimeException) {
+      } catch (_: RuntimeException) {
         // Ignore any exceptions.
       }
       pw.flush()

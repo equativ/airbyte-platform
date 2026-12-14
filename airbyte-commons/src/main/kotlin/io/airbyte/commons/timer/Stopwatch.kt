@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.timer
@@ -29,7 +29,7 @@ class Stopwatch {
    * Represents an instance of stopwatch start/stop. This record log the start time, and will report
    * it back upon close.
    */
-  @JvmRecord
+
   data class StopwatchInstance(
     val parent: Stopwatch,
     val startTime: Long,

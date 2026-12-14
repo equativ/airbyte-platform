@@ -2,17 +2,12 @@ import React, { useMemo } from "react";
 import { FormattedMessage } from "react-intl";
 import { useLocation } from "react-router-dom";
 
-import { ConnectorDefinitionBranding } from "components/ui/ConnectorDefinitionBranding";
-import { FlexContainer } from "components/ui/Flex";
-import { Heading } from "components/ui/Heading";
-
+import { ConnectorCard } from "area/connector/components/ConnectorCard";
+import { ConnectorCardValues } from "area/connector/components/ConnectorForm/types";
 import { ConnectionConfiguration } from "area/connector/types";
 import { useGetSourceDefinitionSpecificationAsync } from "core/api";
-import { SourceDefinitionRead } from "core/api/types/AirbyteClient";
+import { SourceDefinitionRead, SourceRead } from "core/api/types/AirbyteClient";
 import { Connector } from "core/domain/connector";
-import { ForkConnectorButton } from "pages/connectorBuilder/components/ForkConnectorButton";
-import { ConnectorCard } from "views/Connector/ConnectorCard";
-import { ConnectorCardValues } from "views/Connector/ConnectorForm/types";
 
 export interface SourceFormValues {
   name: string;
@@ -25,6 +20,11 @@ interface SourceFormProps {
   onSubmit: (values: SourceFormValues) => Promise<void>;
   sourceDefinitions: SourceDefinitionRead[];
   selectedSourceDefinitionId?: string;
+  leftFooterSlot?: React.ReactNode;
+  contextLayerOptIn?: React.ReactNode;
+  formAutomation?: React.ReactNode;
+  onSaveDraft?: (values: SourceFormValues, existingDraft?: SourceRead) => Promise<SourceRead>;
+  onDraftPromoted?: (draft: SourceRead, values: SourceFormValues) => Promise<void> | void;
 }
 
 const hasSourceDefinitionId = (state: unknown): state is { sourceDefinitionId: string } => {
@@ -35,7 +35,16 @@ const hasSourceDefinitionId = (state: unknown): state is { sourceDefinitionId: s
   );
 };
 
-export const SourceForm: React.FC<SourceFormProps> = ({ onSubmit, sourceDefinitions, selectedSourceDefinitionId }) => {
+export const SourceForm: React.FC<SourceFormProps> = ({
+  onSubmit,
+  sourceDefinitions,
+  selectedSourceDefinitionId,
+  leftFooterSlot = null,
+  contextLayerOptIn,
+  formAutomation,
+  onSaveDraft,
+  onDraftPromoted,
+}) => {
   const location = useLocation();
 
   const sourceDefinitionId =
@@ -58,30 +67,22 @@ export const SourceForm: React.FC<SourceFormProps> = ({ onSubmit, sourceDefiniti
       sourceDefinitionId: sourceDefinitionSpecification?.sourceDefinitionId,
     });
 
-  const HeaderBlock = () => {
-    return (
-      <FlexContainer justifyContent="space-between">
-        <Heading as="h3" size="sm">
-          <FormattedMessage id="onboarding.createSource" />
-        </Heading>
-        {selectedSourceDefinitionId && <ConnectorDefinitionBranding sourceDefinitionId={selectedSourceDefinitionId} />}
-      </FlexContainer>
-    );
-  };
-
   return (
     <ConnectorCard
       formType="source"
       description={<FormattedMessage id="sources.description" />}
-      headerBlock={<HeaderBlock />}
       isLoading={isLoading}
       fetchingConnectorError={sourceDefinitionError instanceof Error ? sourceDefinitionError : null}
       availableConnectorDefinitions={sourceDefinitions}
       selectedConnectorDefinitionSpecification={sourceDefinitionSpecification}
       selectedConnectorDefinitionId={sourceDefinitionId}
       onSubmit={onSubmitForm}
+      onSaveDraft={onSaveDraft}
+      onDraftPromoted={onDraftPromoted}
       supportLevel={selectedSourceDefinition?.supportLevel}
-      leftFooterSlot={selectedSourceDefinition && <ForkConnectorButton sourceDefinition={selectedSourceDefinition} />}
+      preFooterSlot={contextLayerOptIn}
+      leftFooterSlot={leftFooterSlot}
+      formAutomation={formAutomation}
     />
   );
 };

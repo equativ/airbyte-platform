@@ -59,12 +59,8 @@ dataPlane:
       key: clientSecretSecretKey
       defaultValue: DATAPLANE_CLIENT_SECRET
 
-enterprise:
-  keyBasePath: enterprise
-  config:
-    - env: AIRBYTE_LICENSE_KEY
-      key: licenseKey
-      sensitive: true
+    - env: DATAPLANE_DIAGNOSTIC_ID
+      key: id
 
 jobs:
   keyBasePath: jobs
@@ -91,7 +87,7 @@ jobs:
 
     - env: JOB_KUBE_MAIN_CONTAINER_IMAGE_PULL_SECRET
       key: kube.mainContainerImagePullSecret
-      valueExp: join "," (ternary (concat .Values.imagePullSecrets (list .Values.jobs.kube.mainContainerImagePullSecret)) .Values.imagePullSecrets (empty .Values.jobs.kube.mainContainerImagePullSecret))
+      valueExp: include "airbyte-data-plane.imagePullSecretNames" (dict "secrets" .Values.imagePullSecrets "extra" (ternary (list .Values.jobs.kube.mainContainerImagePullSecret) list (not (empty .Values.jobs.kube.mainContainerImagePullSecret))))
 
     - env: JOB_KUBE_ANNOTATIONS
       key: kube.annotations
@@ -155,6 +151,9 @@ logging:
     - env: LOG_LEVEL
       key: level
       defaultValue: INFO
+    - env: PLATFORM_LOG_FORMAT
+      key: platformLogFormat
+      defaultValue: json
 
 metrics:
   keyBasePath: metrics
@@ -264,25 +263,25 @@ secretsManager:
       discriminatorOpts:  
         - AZURE_KEY_VAULT
 
-    - env: AB_AZURE_KEY_CLIENT_ID_REF_NAME
+    - env: AB_AZURE_KEY_VAULT_CLIENT_ID_REF_NAME
       key: azureKeyVault.clientIdRefName
       valueExp: include "airbyte-data-plane.secretsManager.secretName" .
       discriminatorOpts:  
         - AZURE_KEY_VAULT
 
-    - env: AB_AZURE_KEY_CLIENT_ID_REF_KEY
+    - env: AB_AZURE_KEY_VAULT_CLIENT_ID_REF_REF_KEY
       key: azureKeyVault.clientIdRefKey
       valueExp: .Values.secretsManager.azureKeyVault.clientIdSecretKey | default "AB_AZURE_KEY_VAULT_CLIENT_ID"
       discriminatorOpts: 
         - AZURE_KEY_VAULT
 
-    - env: AB_AZURE_KEY_CLIENT_SECRET_REF_NAME
+    - env: AB_AZURE_KEY_VAULT_CLIENT_SECRET_REF_REF_NAME
       key: azureKeyVault.clientSecretRefName
       valueExp: include "airbyte-data-plane.secretsManager.secretName" .
       discriminatorOpts: 
         - AZURE_KEY_VAULT
 
-    - env: AB_AZURE_KEY_CLIENT_SECRET_REF_KEY
+    - env: AB_AZURE_KEY_VAULT_CLIENT_SECRET_REF_REF_KEY
       key: azureKeyVault.clientSecretRefKey
       valueExp: .Values.secretsManager.azureKeyVault.clientSecretSecretKey | default "AB_AZURE_KEY_VAULT_CLIENT_SECRET"
       discriminatorOpts: 
@@ -307,7 +306,7 @@ secretsManager:
 
     - env: VAULT_ADDRESS
       key: vault.address
-      defaultValueExp: (printf "http://airbyte-vault-svc.%s:8200" .Release.Namespace)
+      defaultValueExp: (printf "http://airbyte-vault-svc.%s:8200" (include "airbyte-data-plane.namespace" .))
       discriminatorOpts: 
         - VAULT
 
@@ -338,6 +337,10 @@ storage:
 
     - env: STORAGE_BUCKET_ACTIVITY_PAYLOAD
       key: bucket.activityPayload
+      defaultValue: airbyte-storage
+
+    - env: STORAGE_BUCKET_AUDIT_LOGGING
+      key: bucket.auditLogging
       defaultValue: airbyte-storage
 
     - env: STORAGE_BUCKET_LOG
@@ -411,7 +414,7 @@ storage:
       key: minio.endpoint
       discriminatorOpts: 
         - minio
-      defaultValueExp: (printf "http://airbyte-minio-svc.%s:9000" .Release.Namespace)
+      defaultValueExp: (printf "http://airbyte-minio-svc.%s:9000" (include "airbyte-data-plane.namespace" .))
 
     - env: S3_PATH_STYLE
       key: minio.s3PathStyleAccess
@@ -437,13 +440,15 @@ worker:
   config:
     - env: ACTIVITY_MAX_ATTEMPT
       key: activityMaxAttempt
-      default: ""
+      defaultValue: 5
 
     - env: ACTIVITY_INITIAL_DELAY_BETWEEN_ATTEMPTS_SECONDS
       key: activityInitialDelayBetweenAttemptsSeconds
+      defaultValue: 30
 
     - env: ACTIVITY_MAX_DELAY_BETWEEN_ATTEMPTS_SECONDS
       key: activityMaxDelayBetweenAttemptsSeconds
+      defaultValue: 600
 
     - env: CONFIG_ROOT
       key: configRoot
@@ -507,6 +512,7 @@ worker:
 
     - env: WORKFLOW_FAILURE_RESTART_DELAY_SECONDS
       key: workflowFailureRestartDelaySeconds
+      defaultValue: 600
 
     - env: WORKSPACE_DOCKER_MOUNT
       key: workspaceDockerMount
@@ -605,7 +611,7 @@ workloads:
 
     - env: WORKLOADS_NAMESPACE
       key: namespace
-      defaultValueExp: .Release.Namespace
+      defaultValueExp: (include "airbyte-data-plane.namespace" .)
 
     - env: PUB_SUB_ENABLED
       key: pubSub.enabled
@@ -724,4 +730,3 @@ workloads.queues:
     - env: DATA_SYNC_TASK_QUEUES
       key: sync
       valueExp: join " " .Values.workloads.queues.sync
-

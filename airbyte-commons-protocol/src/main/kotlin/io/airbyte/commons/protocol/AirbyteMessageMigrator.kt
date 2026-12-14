@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.protocol
 
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.protocol.migrations.AirbyteMessageMigration
 import io.airbyte.commons.protocol.migrations.MigrationContainer
 import io.airbyte.commons.version.Version
@@ -94,7 +94,7 @@ class AirbyteMessageMigrator(
      */
     get() = migrationContainer.mostRecentVersion
 
-  @get:VisibleForTesting
+  @get:InternalForTesting
   val migrationKeys: Set<String>
     // Used for inspection of the injection
     get() = migrationContainer.migrationKeys

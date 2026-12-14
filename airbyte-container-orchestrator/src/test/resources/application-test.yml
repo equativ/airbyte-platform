@@ -1,15 +1,13 @@
 micronaut:
   server:
-    port: -1
+    port: -1 # Random port for tests
 
 airbyte:
   edition: COMMUNITY
-  role: ${AIRBYTE_ROLE:}
   version: 0.4128173.0
   acceptance:
     test:
       enabled: false
-  config-dir: src/test/resources/files
   control:
     plane:
       auth-endpoint: ""
@@ -40,3 +38,9 @@ airbyte:
         access-key: ${AWS_ACCESS_KEY_ID:}
         region: ${AWS_DEFAULT_REGION:}
         secret-access-key: ${AWS_SECRET_ACCESS_KEY:}
+  connector:
+    config-dir: src/test/resources/files
+
+endpoints:
+  all:
+    port: -1 # Random port for tests

@@ -1,13 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ScopedConfigurationContextRequestBody
-import io.airbyte.api.model.generated.ScopedConfigurationContextResponse
-import io.airbyte.api.model.generated.ScopedConfigurationCreateRequestBody
-import io.airbyte.api.model.generated.ScopedConfigurationRead
+import io.airbyte.api.server.generated.models.ScopedConfigurationContextRequestBody
+import io.airbyte.api.server.generated.models.ScopedConfigurationContextResponse
+import io.airbyte.api.server.generated.models.ScopedConfigurationCreateRequestBody
+import io.airbyte.api.server.generated.models.ScopedConfigurationRead
 import io.airbyte.commons.server.errors.BadRequestException
 import io.airbyte.commons.server.handlers.helpers.ScopedConfigurationRelationshipResolver
 import io.airbyte.config.ActorDefinitionVersion
@@ -23,6 +23,7 @@ import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.User
 import io.airbyte.config.persistence.UserPersistence
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.OrganizationService
@@ -55,6 +56,32 @@ internal class ScopedConfigurationHandlerTest {
   private val userPersistence = mockk<UserPersistence>()
   private val uuidGenerator = mockk<Supplier<UUID>>()
   private val scopedConfigurationRelationshipResolver = mockk<ScopedConfigurationRelationshipResolver>()
+  private val actorDefinitionVersionUpdater = mockk<ActorDefinitionVersionUpdater>()
+
+  private val configId = UUID.fromString("00000000-0000-0000-0000-000000000001")
+  private val actorId = UUID.fromString("00000000-0000-0000-0000-000000000002")
+  private val actorDefinitionId = UUID.fromString("00000000-0000-0000-0000-000000000003")
+  private val versionId = UUID.fromString("00000000-0000-0000-0000-000000000004")
+  private val scopeId = UUID.fromString("00000000-0000-0000-0000-000000000005")
+
+  private fun baseVersionPinConfig(
+    scopeType: ConfigScopeType = ConfigScopeType.ACTOR,
+    scopeId: UUID = this.actorId,
+    originType: ConfigOriginType = ConfigOriginType.USER,
+    origin: String = "test-origin",
+    value: String = versionId.toString(),
+  ): ScopedConfiguration =
+    ScopedConfiguration()
+      .withId(configId)
+      .withKey(ConnectorVersionKey.key)
+      .withValue(value)
+      .withScopeType(scopeType)
+      .withScopeId(scopeId)
+      .withResourceType(ConfigResourceType.ACTOR_DEFINITION)
+      .withResourceId(actorDefinitionId)
+      .withOriginType(originType)
+      .withOrigin(origin)
+
   private val scopedConfigurationHandler =
     ScopedConfigurationHandler(
       scopedConfigurationService,
@@ -66,6 +93,7 @@ internal class ScopedConfigurationHandlerTest {
       userPersistence,
       uuidGenerator,
       scopedConfigurationRelationshipResolver,
+      actorDefinitionVersionUpdater,
     )
 
   @BeforeEach
@@ -106,25 +134,53 @@ internal class ScopedConfigurationHandlerTest {
     val scopedConfigurationRead = scopedConfigurationHandler.getScopedConfiguration(testId)
 
     val expectedRead =
-      ScopedConfigurationRead()
-        .id(testId.toString())
-        .value(scopedConfiguration.value)
-        .valueName(null)
-        .configKey(scopedConfiguration.key)
-        .description(scopedConfiguration.description)
-        .referenceUrl(scopedConfiguration.referenceUrl)
-        .resourceId(scopedConfiguration.resourceId.toString())
-        .resourceType(scopedConfiguration.resourceType.toString())
-        .resourceName("source name")
-        .scopeId(scopedConfiguration.scopeId.toString())
-        .scopeType(scopedConfiguration.scopeType.toString())
-        .scopeName("workspace name")
-        .origin(scopedConfiguration.origin)
-        .originType(scopedConfiguration.originType.toString())
-        .originName("email@airbyte.io")
-        .expiresAt(scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) })
+      ScopedConfigurationRead(
+        id = testId.toString(),
+        value = scopedConfiguration.value,
+        valueName = null,
+        configKey = scopedConfiguration.key,
+        description = scopedConfiguration.description,
+        referenceUrl = scopedConfiguration.referenceUrl,
+        resourceId = scopedConfiguration.resourceId.toString(),
+        resourceType = scopedConfiguration.resourceType.toString(),
+        resourceName = "source name",
+        scopeId = scopedConfiguration.scopeId.toString(),
+        scopeType = scopedConfiguration.scopeType.toString(),
+        scopeName = "workspace name",
+        origin = scopedConfiguration.origin,
+        originType = scopedConfiguration.originType.toString(),
+        originName = "email@airbyte.io",
+        expiresAt = scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) },
+      )
 
     assertEquals(expectedRead, scopedConfigurationRead)
+  }
+
+  @Test
+  fun `test getScopedConfiguration with null resourceType and resourceId (PrivateLink)`() {
+    val testId = UUID.randomUUID()
+    val workspaceId = UUID.randomUUID()
+    val scopedConfiguration =
+      ScopedConfiguration()
+        .withId(testId)
+        .withValue("token")
+        .withKey("network_security_token")
+        .withScopeId(workspaceId)
+        .withScopeType(ConfigScopeType.WORKSPACE)
+        .withOrigin(UUID.randomUUID().toString())
+        .withOriginType(ConfigOriginType.PRIVATE_LINK)
+
+    every { scopedConfigurationService.getScopedConfiguration(testId) } returns scopedConfiguration
+    every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true) } returns StandardWorkspace().withName("workspace name")
+
+    val scopedConfigurationRead = scopedConfigurationHandler.getScopedConfiguration(testId)
+
+    assertEquals(null, scopedConfigurationRead.resourceType)
+    assertEquals(null, scopedConfigurationRead.resourceId)
+    assertEquals(null, scopedConfigurationRead.resourceName)
+    assertEquals(scopedConfiguration.scopeId.toString(), scopedConfigurationRead.scopeId)
+    verify(exactly = 0) { sourceService.getStandardSourceDefinition(any()) }
+    verify(exactly = 0) { destinationService.getStandardDestinationDefinition(any()) }
   }
 
   @Test
@@ -166,22 +222,23 @@ internal class ScopedConfigurationHandlerTest {
 
     val expectedScopedConfigurationReads =
       scopedConfigurations.map { scopedConfiguration ->
-        ScopedConfigurationRead()
-          .id(scopedConfiguration.id.toString())
-          .value(scopedConfiguration.value)
-          .configKey(scopedConfiguration.key)
-          .description(scopedConfiguration.description)
-          .referenceUrl(scopedConfiguration.referenceUrl)
-          .resourceId(scopedConfiguration.resourceId.toString())
-          .resourceType(scopedConfiguration.resourceType.toString())
-          .resourceName("source def name")
-          .scopeId(scopedConfiguration.scopeId.toString())
-          .scopeType(scopedConfiguration.scopeType.toString())
-          .scopeName(if (scopedConfiguration.scopeType == ConfigScopeType.ORGANIZATION) "org name" else "source actor name")
-          .origin(scopedConfiguration.origin)
-          .originType(scopedConfiguration.originType.toString())
-          .originName("me@airbyte.io")
-          .expiresAt(scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) })
+        ScopedConfigurationRead(
+          id = scopedConfiguration.id.toString(),
+          value = scopedConfiguration.value,
+          configKey = scopedConfiguration.key,
+          description = scopedConfiguration.description,
+          referenceUrl = scopedConfiguration.referenceUrl,
+          resourceId = scopedConfiguration.resourceId.toString(),
+          resourceType = scopedConfiguration.resourceType.toString(),
+          resourceName = "source def name",
+          scopeId = scopedConfiguration.scopeId.toString(),
+          scopeType = scopedConfiguration.scopeType.toString(),
+          scopeName = if (scopedConfiguration.scopeType == ConfigScopeType.ORGANIZATION) "org name" else "source actor name",
+          origin = scopedConfiguration.origin,
+          originType = scopedConfiguration.originType.toString(),
+          originName = "me@airbyte.io",
+          expiresAt = scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) },
+        )
       }
 
     val actualScopedConfigurationReads = scopedConfigurationHandler.listScopedConfigurations(ConfigOriginType.USER)
@@ -228,22 +285,23 @@ internal class ScopedConfigurationHandlerTest {
 
     val expectedScopedConfigurationReads =
       scopedConfigurations.map { scopedConfiguration ->
-        ScopedConfigurationRead()
-          .id(scopedConfiguration.id.toString())
-          .value(scopedConfiguration.value)
-          .configKey(scopedConfiguration.key)
-          .description(scopedConfiguration.description)
-          .referenceUrl(scopedConfiguration.referenceUrl)
-          .resourceId(scopedConfiguration.resourceId.toString())
-          .resourceType(scopedConfiguration.resourceType.toString())
-          .resourceName("source def name")
-          .scopeId(scopedConfiguration.scopeId.toString())
-          .scopeType(scopedConfiguration.scopeType.toString())
-          .scopeName(if (scopedConfiguration.scopeType == ConfigScopeType.ORGANIZATION) "org name" else "source actor name")
-          .origin(scopedConfiguration.origin)
-          .originType(scopedConfiguration.originType.toString())
-          .originName("me@airbyte.io")
-          .expiresAt(scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) })
+        ScopedConfigurationRead(
+          id = scopedConfiguration.id.toString(),
+          value = scopedConfiguration.value,
+          configKey = scopedConfiguration.key,
+          description = scopedConfiguration.description,
+          referenceUrl = scopedConfiguration.referenceUrl,
+          resourceId = scopedConfiguration.resourceId.toString(),
+          resourceType = scopedConfiguration.resourceType.toString(),
+          resourceName = "source def name",
+          scopeId = scopedConfiguration.scopeId.toString(),
+          scopeType = scopedConfiguration.scopeType.toString(),
+          scopeName = if (scopedConfiguration.scopeType == ConfigScopeType.ORGANIZATION) "org name" else "source actor name",
+          origin = scopedConfiguration.origin,
+          originType = scopedConfiguration.originType.toString(),
+          originName = "me@airbyte.io",
+          expiresAt = scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) },
+        )
       }
 
     val actualScopedConfigurationReads = scopedConfigurationHandler.listScopedConfigurations("key1")
@@ -255,18 +313,19 @@ internal class ScopedConfigurationHandlerTest {
   fun `test insertScopedConfiguration all fields`() {
     val scopedConfigUUID = UUID.randomUUID()
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value("value")
-        .configKey("key")
-        .description("description")
-        .referenceUrl("url")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
-        .expiresAt(LocalDate.parse("2023-01-01"))
+      ScopedConfigurationCreateRequestBody(
+        value = "value",
+        configKey = "key",
+        description = "description",
+        referenceUrl = "url",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+        expiresAt = LocalDate.parse("2023-01-01"),
+      )
 
     val scopedConfiguration =
       ScopedConfiguration()
@@ -295,22 +354,23 @@ internal class ScopedConfigurationHandlerTest {
       )
 
     val expectedScopedConfigurationRead =
-      ScopedConfigurationRead()
-        .id(scopedConfiguration.id.toString())
-        .value(scopedConfiguration.value)
-        .configKey(scopedConfiguration.key)
-        .description(scopedConfiguration.description)
-        .referenceUrl(scopedConfiguration.referenceUrl)
-        .resourceId(scopedConfiguration.resourceId.toString())
-        .resourceType(scopedConfiguration.resourceType.toString())
-        .resourceName("source definition name")
-        .scopeId(scopedConfiguration.scopeId.toString())
-        .scopeType(scopedConfiguration.scopeType.toString())
-        .scopeName("wkspc name")
-        .origin(scopedConfiguration.origin)
-        .originType(scopedConfiguration.originType.toString())
-        .originName("user@airbyte.io")
-        .expiresAt(scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) })
+      ScopedConfigurationRead(
+        id = scopedConfiguration.id.toString(),
+        value = scopedConfiguration.value,
+        configKey = scopedConfiguration.key,
+        description = scopedConfiguration.description,
+        referenceUrl = scopedConfiguration.referenceUrl,
+        resourceId = scopedConfiguration.resourceId.toString(),
+        resourceType = scopedConfiguration.resourceType.toString(),
+        resourceName = "source definition name",
+        scopeId = scopedConfiguration.scopeId.toString(),
+        scopeType = scopedConfiguration.scopeType.toString(),
+        scopeName = "wkspc name",
+        origin = scopedConfiguration.origin,
+        originType = scopedConfiguration.originType.toString(),
+        originName = "user@airbyte.io",
+        expiresAt = scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) },
+      )
 
     val actualScopedConfigurationRead = scopedConfigurationHandler.insertScopedConfiguration(scopedConfigurationCreate)
 
@@ -321,15 +381,16 @@ internal class ScopedConfigurationHandlerTest {
   fun `test insertScopedConfiguration only required`() {
     val scopedConfigUUID = UUID.randomUUID()
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value("value")
-        .configKey("key")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
+      ScopedConfigurationCreateRequestBody(
+        value = "value",
+        configKey = "key",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+      )
 
     val scopedConfiguration =
       ScopedConfiguration()
@@ -358,22 +419,23 @@ internal class ScopedConfigurationHandlerTest {
       )
 
     val expectedScopedConfigurationRead =
-      ScopedConfigurationRead()
-        .id(scopedConfiguration.id.toString())
-        .value(scopedConfiguration.value)
-        .configKey(scopedConfiguration.key)
-        .description(scopedConfiguration.description)
-        .referenceUrl(scopedConfiguration.referenceUrl)
-        .resourceId(scopedConfiguration.resourceId.toString())
-        .resourceType(scopedConfiguration.resourceType.toString())
-        .resourceName("source definition name")
-        .scopeId(scopedConfiguration.scopeId.toString())
-        .scopeType(scopedConfiguration.scopeType.toString())
-        .scopeName("organization name")
-        .origin(scopedConfiguration.origin)
-        .originType(scopedConfiguration.originType.toString())
-        .originName("user@airbyte.io")
-        .expiresAt(scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) })
+      ScopedConfigurationRead(
+        id = scopedConfiguration.id.toString(),
+        value = scopedConfiguration.value,
+        configKey = scopedConfiguration.key,
+        description = scopedConfiguration.description,
+        referenceUrl = scopedConfiguration.referenceUrl,
+        resourceId = scopedConfiguration.resourceId.toString(),
+        resourceType = scopedConfiguration.resourceType.toString(),
+        resourceName = "source definition name",
+        scopeId = scopedConfiguration.scopeId.toString(),
+        scopeType = scopedConfiguration.scopeType.toString(),
+        scopeName = "organization name",
+        origin = scopedConfiguration.origin,
+        originType = scopedConfiguration.originType.toString(),
+        originName = "user@airbyte.io",
+        expiresAt = scopedConfiguration.expiresAt?.let { LocalDate.parse(scopedConfiguration.expiresAt) },
+      )
 
     val actualScopedConfigurationRead = scopedConfigurationHandler.insertScopedConfiguration(scopedConfigurationCreate)
 
@@ -386,18 +448,19 @@ internal class ScopedConfigurationHandlerTest {
     every { uuidGenerator.get() } returns scopedConfigUUID
 
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value("value")
-        .configKey("key")
-        .description("description")
-        .referenceUrl("url")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
-        .expiresAt(LocalDate.parse("2023-01-01"))
+      ScopedConfigurationCreateRequestBody(
+        value = "value",
+        configKey = "key",
+        description = "description",
+        referenceUrl = "url",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+        expiresAt = LocalDate.parse("2023-01-01"),
+      )
 
     val expectedScopedConfiguration =
       ScopedConfiguration()
@@ -428,52 +491,183 @@ internal class ScopedConfigurationHandlerTest {
     val updatedScopedConfiguration = scopedConfigurationHandler.updateScopedConfiguration(scopedConfigUUID, scopedConfigurationCreate)
 
     val expectedUpdatedConfigurationRead =
-      ScopedConfigurationRead()
-        .id(expectedScopedConfiguration.id.toString())
-        .value(expectedScopedConfiguration.value)
-        .configKey(expectedScopedConfiguration.key)
-        .description(expectedScopedConfiguration.description)
-        .referenceUrl(expectedScopedConfiguration.referenceUrl)
-        .resourceId(expectedScopedConfiguration.resourceId.toString())
-        .resourceType(expectedScopedConfiguration.resourceType.toString())
-        .resourceName("source definition name")
-        .scopeId(expectedScopedConfiguration.scopeId.toString())
-        .scopeType(expectedScopedConfiguration.scopeType.toString())
-        .scopeName("organization name")
-        .origin(expectedScopedConfiguration.origin)
-        .originType(expectedScopedConfiguration.originType.toString())
-        .originName("user@airbyte.io")
-        .expiresAt(expectedScopedConfiguration.expiresAt?.let { LocalDate.parse(expectedScopedConfiguration.expiresAt) })
+      ScopedConfigurationRead(
+        id = expectedScopedConfiguration.id.toString(),
+        value = expectedScopedConfiguration.value,
+        configKey = expectedScopedConfiguration.key,
+        description = expectedScopedConfiguration.description,
+        referenceUrl = expectedScopedConfiguration.referenceUrl,
+        resourceId = expectedScopedConfiguration.resourceId.toString(),
+        resourceType = expectedScopedConfiguration.resourceType.toString(),
+        resourceName = "source definition name",
+        scopeId = expectedScopedConfiguration.scopeId.toString(),
+        scopeType = expectedScopedConfiguration.scopeType.toString(),
+        scopeName = "organization name",
+        origin = expectedScopedConfiguration.origin,
+        originType = expectedScopedConfiguration.originType.toString(),
+        originName = "user@airbyte.io",
+        expiresAt = expectedScopedConfiguration.expiresAt?.let { LocalDate.parse(expectedScopedConfiguration.expiresAt) },
+      )
 
     assertEquals(expectedUpdatedConfigurationRead, updatedScopedConfiguration)
   }
 
   @Test
-  fun `test deleteScopedConfiguration`() {
-    val testId = UUID.randomUUID()
+  fun `test deleteScopedConfiguration non-version pin`() {
+    val config = baseVersionPinConfig().withKey("some_other_key").withValue("some_value")
 
-    justRun { scopedConfigurationService.deleteScopedConfiguration(testId) }
+    every { scopedConfigurationService.getScopedConfiguration(configId) } returns config
+    justRun { scopedConfigurationService.deleteScopedConfiguration(configId) }
 
-    scopedConfigurationHandler.deleteScopedConfiguration(testId)
+    scopedConfigurationHandler.deleteScopedConfiguration(configId)
 
-    verify { scopedConfigurationService.deleteScopedConfiguration(testId) }
+    verify { scopedConfigurationService.deleteScopedConfiguration(configId) }
+    verify(exactly = 0) { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(any(), any(), any()) }
+  }
+
+  @Test
+  fun `test deleteScopedConfiguration connector version pin with breaking change converts pin`() {
+    val config = baseVersionPinConfig(originType = ConfigOriginType.CONNECTOR_ROLLOUT)
+
+    every { scopedConfigurationService.getScopedConfiguration(configId) } returns config
+    // Protection is needed — the pin was converted to BREAKING_CHANGE via upsert
+    every { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, versionId, actorId) } returns true
+
+    scopedConfigurationHandler.deleteScopedConfiguration(configId)
+
+    verify { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, versionId, actorId) }
+    // The pin should NOT be deleted since it was converted to a BREAKING_CHANGE pin
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfiguration(any()) }
+  }
+
+  @Test
+  fun `test deleteScopedConfiguration connector version pin without breaking change deletes pin`() {
+    val config = baseVersionPinConfig(originType = ConfigOriginType.CONNECTOR_ROLLOUT)
+
+    every { scopedConfigurationService.getScopedConfiguration(configId) } returns config
+    // No protection needed — no breaking change would be crossed
+    every { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, versionId, actorId) } returns false
+    justRun { scopedConfigurationService.deleteScopedConfiguration(configId) }
+
+    scopedConfigurationHandler.deleteScopedConfiguration(configId)
+
+    verify { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, versionId, actorId) }
+    // The pin should be deleted since no protection was needed
+    verify { scopedConfigurationService.deleteScopedConfiguration(configId) }
+  }
+
+  @Test
+  fun `test deleteScopedConfiguration breaking change pin with no subsequent breaking changes deletes pin`() {
+    val bcVersionId = UUID.randomUUID()
+    val bcVersion = ActorDefinitionVersion().withVersionId(bcVersionId).withDockerImageTag("5.0.0")
+    val config = baseVersionPinConfig(originType = ConfigOriginType.BREAKING_CHANGE, origin = "5.0.0")
+
+    every { scopedConfigurationService.getScopedConfiguration(configId) } returns config
+    every { actorDefinitionService.getActorDefinitionVersion(actorDefinitionId, "5.0.0") } returns Optional.of(bcVersion)
+    // No subsequent breaking changes — no protection needed
+    every { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, bcVersionId, actorId) } returns false
+    justRun { scopedConfigurationService.deleteScopedConfiguration(configId) }
+
+    scopedConfigurationHandler.deleteScopedConfiguration(configId)
+
+    // Protection check should use the BC version ID (not the safe version ID)
+    verify { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, bcVersionId, actorId) }
+    verify { scopedConfigurationService.deleteScopedConfiguration(configId) }
+  }
+
+  @Test
+  fun `test deleteScopedConfiguration breaking change pin with subsequent breaking changes creates new pin`() {
+    val bcVersionId = UUID.randomUUID()
+    val bcVersion = ActorDefinitionVersion().withVersionId(bcVersionId).withDockerImageTag("1.0.0")
+    val config = baseVersionPinConfig(originType = ConfigOriginType.BREAKING_CHANGE, origin = "1.0.0")
+
+    every { scopedConfigurationService.getScopedConfiguration(configId) } returns config
+    every { actorDefinitionService.getActorDefinitionVersion(actorDefinitionId, "1.0.0") } returns Optional.of(bcVersion)
+    // Subsequent breaking change exists (e.g., 2.0.0) — protection needed, pin converted in-place
+    every { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, bcVersionId, actorId) } returns true
+
+    scopedConfigurationHandler.deleteScopedConfiguration(configId)
+
+    // Protection check should use the BC version ID (checking from 1.0.0 forward)
+    verify { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(actorDefinitionId, bcVersionId, actorId) }
+    // Pin should NOT be deleted — it was converted to the next BREAKING_CHANGE pin
+    verify(exactly = 0) { scopedConfigurationService.deleteScopedConfiguration(any()) }
+  }
+
+  @Test
+  fun `test deleteScopedConfiguration workspace scope pin triggers scope protection and deletes`() {
+    val config = baseVersionPinConfig(scopeType = ConfigScopeType.WORKSPACE, scopeId = scopeId)
+
+    every { scopedConfigurationService.getScopedConfiguration(configId) } returns config
+    every {
+      actorDefinitionVersionUpdater.createBreakingChangePinsForScopeIfNeeded(
+        actorDefinitionId,
+        versionId,
+        ConfigScopeType.WORKSPACE,
+        scopeId,
+      )
+    } returns true
+    justRun { scopedConfigurationService.deleteScopedConfiguration(configId) }
+
+    scopedConfigurationHandler.deleteScopedConfiguration(configId)
+
+    verify {
+      actorDefinitionVersionUpdater.createBreakingChangePinsForScopeIfNeeded(
+        actorDefinitionId,
+        versionId,
+        ConfigScopeType.WORKSPACE,
+        scopeId,
+      )
+    }
+    verify { scopedConfigurationService.deleteScopedConfiguration(configId) }
+    verify(exactly = 0) { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(any(), any(), any()) }
+  }
+
+  @Test
+  fun `test deleteScopedConfiguration organization scope pin triggers scope protection and deletes`() {
+    val config = baseVersionPinConfig(scopeType = ConfigScopeType.ORGANIZATION, scopeId = scopeId)
+
+    every { scopedConfigurationService.getScopedConfiguration(configId) } returns config
+    every {
+      actorDefinitionVersionUpdater.createBreakingChangePinsForScopeIfNeeded(
+        actorDefinitionId,
+        versionId,
+        ConfigScopeType.ORGANIZATION,
+        scopeId,
+      )
+    } returns true
+    justRun { scopedConfigurationService.deleteScopedConfiguration(configId) }
+
+    scopedConfigurationHandler.deleteScopedConfiguration(configId)
+
+    verify {
+      actorDefinitionVersionUpdater.createBreakingChangePinsForScopeIfNeeded(
+        actorDefinitionId,
+        versionId,
+        ConfigScopeType.ORGANIZATION,
+        scopeId,
+      )
+    }
+    verify { scopedConfigurationService.deleteScopedConfiguration(configId) }
+    verify(exactly = 0) { actorDefinitionVersionUpdater.createBreakingChangePinIfNeeded(any(), any(), any()) }
   }
 
   @Test
   fun `test assertCreateRelatedRecordsExist`() {
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value(UUID.randomUUID().toString())
-        .configKey("connector_version")
-        .description("description")
-        .referenceUrl("url")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
-        .expiresAt(LocalDate.parse("2023-01-01"))
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "connector_version",
+        description = "description",
+        referenceUrl = "url",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+        expiresAt = LocalDate.parse("2023-01-01"),
+      )
 
     every { sourceService.getStandardSourceDefinition(any()) } returns StandardSourceDefinition().withName("source definition name")
     every { organizationService.getOrganization(any()) } returns Optional.of(Organization().withName("organization name"))
@@ -491,17 +685,86 @@ internal class ScopedConfigurationHandlerTest {
   }
 
   @Test
+  fun `test assertCreateRelatedRecordsExist skips resource lookup when resourceType and resourceId are null`() {
+    val scopedConfigurationCreate =
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "network_security_token",
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.WORKSPACE.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.PRIVATE_LINK.toString(),
+      )
+
+    every { workspaceService.getStandardWorkspaceNoSecrets(any(), any()) } returns
+      io.airbyte.config
+        .StandardWorkspace()
+        .withName("workspace name")
+
+    scopedConfigurationHandler.assertCreateRelatedRecordsExist(scopedConfigurationCreate)
+
+    verify(exactly = 0) { sourceService.getStandardSourceDefinition(any()) }
+    verify(exactly = 0) { destinationService.getStandardDestinationDefinition(any()) }
+    verify(exactly = 0) { actorDefinitionService.getActorDefinitionVersion(any()) }
+  }
+
+  @Test
+  fun `test assertCreateRelatedRecordsExist rejects partial resource (resourceType set, resourceId null)`() {
+    val scopedConfigurationCreate =
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "network_security_token",
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.WORKSPACE.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.PRIVATE_LINK.toString(),
+      )
+
+    assertThrows<BadRequestException> {
+      scopedConfigurationHandler.assertCreateRelatedRecordsExist(scopedConfigurationCreate)
+    }
+
+    verify(exactly = 0) { sourceService.getStandardSourceDefinition(any()) }
+    verify(exactly = 0) { destinationService.getStandardDestinationDefinition(any()) }
+    verify(exactly = 0) { workspaceService.getStandardWorkspaceNoSecrets(any(), any()) }
+  }
+
+  @Test
+  fun `test assertCreateRelatedRecordsExist rejects partial resource (resourceId set, resourceType null)`() {
+    val scopedConfigurationCreate =
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "network_security_token",
+        resourceId = UUID.randomUUID().toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.WORKSPACE.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.PRIVATE_LINK.toString(),
+      )
+
+    assertThrows<BadRequestException> {
+      scopedConfigurationHandler.assertCreateRelatedRecordsExist(scopedConfigurationCreate)
+    }
+
+    verify(exactly = 0) { sourceService.getStandardSourceDefinition(any()) }
+    verify(exactly = 0) { destinationService.getStandardDestinationDefinition(any()) }
+    verify(exactly = 0) { workspaceService.getStandardWorkspaceNoSecrets(any(), any()) }
+  }
+
+  @Test
   fun `test assertCreateRelatedRecordsExist with missing resource`() {
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value(UUID.randomUUID().toString())
-        .configKey("connector_version")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "connector_version",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+      )
 
     every { sourceService.getStandardSourceDefinition(any()) } throws
       ConfigNotFoundException(
@@ -527,15 +790,16 @@ internal class ScopedConfigurationHandlerTest {
   @Test
   fun `test assertCreateRelatedRecordsExist with missing scope`() {
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value(UUID.randomUUID().toString())
-        .configKey("connector_version")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "connector_version",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+      )
 
     every { sourceService.getStandardSourceDefinition(any()) } returns StandardSourceDefinition().withName("source definition name")
     every { organizationService.getOrganization(any()) } returns Optional.empty()
@@ -553,15 +817,16 @@ internal class ScopedConfigurationHandlerTest {
   @Test
   fun `test assertCreateRelatedRecordsExist with missing origin`() {
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value(UUID.randomUUID().toString())
-        .configKey("connector_version")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "connector_version",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+      )
 
     every { sourceService.getStandardSourceDefinition(any()) } returns StandardSourceDefinition().withName("source definition name")
     every { organizationService.getOrganization(any()) } returns Optional.of(Organization().withName("organization name"))
@@ -581,15 +846,16 @@ internal class ScopedConfigurationHandlerTest {
   @Test
   fun `test assertCreateRelatedRecordsExist with missing actor definition version`() {
     val scopedConfigurationCreate =
-      ScopedConfigurationCreateRequestBody()
-        .value(UUID.randomUUID().toString())
-        .configKey("connector_version")
-        .resourceId(UUID.randomUUID().toString())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .scopeId(UUID.randomUUID().toString())
-        .scopeType(ConfigScopeType.ORGANIZATION.toString())
-        .origin(UUID.randomUUID().toString())
-        .originType(ConfigOriginType.USER.toString())
+      ScopedConfigurationCreateRequestBody(
+        value = UUID.randomUUID().toString(),
+        configKey = "connector_version",
+        resourceId = UUID.randomUUID().toString(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        scopeId = UUID.randomUUID().toString(),
+        scopeType = ConfigScopeType.ORGANIZATION.toString(),
+        origin = UUID.randomUUID().toString(),
+        originType = ConfigOriginType.USER.toString(),
+      )
 
     every { sourceService.getStandardSourceDefinition(any()) } returns StandardSourceDefinition().withName("source definition name")
     every { organizationService.getOrganization(any()) } returns Optional.of(Organization().withName("organization name"))
@@ -615,12 +881,13 @@ internal class ScopedConfigurationHandlerTest {
   @Test
   fun `test get scoped configuration context for non-existent key throws`() {
     val contextReq =
-      ScopedConfigurationContextRequestBody()
-        .scopeType(ConfigScopeType.WORKSPACE.toString())
-        .scopeId(UUID.randomUUID())
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .resourceId(UUID.randomUUID())
-        .configKey("non_existent_key")
+      ScopedConfigurationContextRequestBody(
+        scopeType = ConfigScopeType.WORKSPACE.toString(),
+        scopeId = UUID.randomUUID(),
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        resourceId = UUID.randomUUID(),
+        configKey = "non_existent_key",
+      )
 
     assertThrows<BadRequestException> {
       scopedConfigurationHandler.getScopedConfigurationContext(contextReq)
@@ -750,80 +1017,85 @@ internal class ScopedConfigurationHandlerTest {
       )
 
     val contextReq =
-      ScopedConfigurationContextRequestBody()
-        .scopeType(ConfigScopeType.WORKSPACE.toString())
-        .scopeId(workspaceId)
-        .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-        .resourceId(actorDefId)
-        .configKey("connector_version")
+      ScopedConfigurationContextRequestBody(
+        scopeType = ConfigScopeType.WORKSPACE.toString(),
+        scopeId = workspaceId,
+        resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+        resourceId = actorDefId,
+        configKey = "connector_version",
+      )
     val scopedConfigurationContext = scopedConfigurationHandler.getScopedConfigurationContext(contextReq)
 
     val expectedRes =
-      ScopedConfigurationContextResponse()
-        .activeConfiguration(
-          ScopedConfigurationRead()
-            .id(workspaceId.toString())
-            .value(workspaceVersionId.toString())
-            .valueName(workspaceVersion)
-            .configKey(ConnectorVersionKey.key)
-            .resourceId(actorDefId.toString())
-            .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-            .resourceName(actorDefName)
-            .scopeId(workspaceId.toString())
-            .scopeType(ConfigScopeType.WORKSPACE.toString())
-            .scopeName("workspace name")
-            .origin(origin)
-            .originType(ConfigOriginType.USER.toString())
-            .originName(originName),
-        ).ancestorConfigurations(
-          listOf(
-            ScopedConfigurationRead()
-              .id(orgId.toString())
-              .value(orgVersionId.toString())
-              .valueName(orgVersion)
-              .scopeId(orgId.toString())
-              .scopeType(ConfigScopeType.ORGANIZATION.toString())
-              .scopeName("org name")
-              .configKey(ConnectorVersionKey.key)
-              .resourceId(actorDefId.toString())
-              .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-              .resourceName(actorDefName)
-              .origin(origin)
-              .originType(ConfigOriginType.USER.toString())
-              .originName(originName),
+      ScopedConfigurationContextResponse(
+        activeConfiguration =
+          ScopedConfigurationRead(
+            id = workspaceId.toString(),
+            value = workspaceVersionId.toString(),
+            valueName = workspaceVersion,
+            configKey = ConnectorVersionKey.key,
+            resourceId = actorDefId.toString(),
+            resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+            resourceName = actorDefName,
+            scopeId = workspaceId.toString(),
+            scopeType = ConfigScopeType.WORKSPACE.toString(),
+            scopeName = "workspace name",
+            origin = origin,
+            originType = ConfigOriginType.USER.toString(),
+            originName = originName,
           ),
-        ).descendantConfigurations(
+        ancestorConfigurations =
           listOf(
-            ScopedConfigurationRead()
-              .id(sourceId.toString())
-              .value(sourceVersionId.toString())
-              .valueName(sourceVersion)
-              .scopeType(ConfigScopeType.ACTOR.toString())
-              .scopeId(sourceId.toString())
-              .scopeName("source actor")
-              .configKey(ConnectorVersionKey.key)
-              .resourceId(actorDefId.toString())
-              .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-              .resourceName(actorDefName)
-              .origin(origin)
-              .originType(ConfigOriginType.USER.toString())
-              .originName(originName),
-            ScopedConfigurationRead()
-              .id(sourceId2.toString())
-              .value(sourceVersionId.toString())
-              .valueName(sourceVersion)
-              .configKey(ConnectorVersionKey.key)
-              .scopeType(ConfigScopeType.ACTOR.toString())
-              .scopeId(sourceId2.toString())
-              .scopeName("source actor 2")
-              .resourceId(actorDefId.toString())
-              .resourceType(ConfigResourceType.ACTOR_DEFINITION.toString())
-              .resourceName(actorDefName)
-              .origin(origin)
-              .originType(ConfigOriginType.USER.toString())
-              .originName(originName),
+            ScopedConfigurationRead(
+              id = orgId.toString(),
+              value = orgVersionId.toString(),
+              valueName = orgVersion,
+              scopeId = orgId.toString(),
+              scopeType = ConfigScopeType.ORGANIZATION.toString(),
+              scopeName = "org name",
+              configKey = ConnectorVersionKey.key,
+              resourceId = actorDefId.toString(),
+              resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+              resourceName = actorDefName,
+              origin = origin,
+              originType = ConfigOriginType.USER.toString(),
+              originName = originName,
+            ),
           ),
-        )
+        descendantConfigurations =
+          listOf(
+            ScopedConfigurationRead(
+              id = sourceId.toString(),
+              value = sourceVersionId.toString(),
+              valueName = sourceVersion,
+              scopeType = ConfigScopeType.ACTOR.toString(),
+              scopeId = sourceId.toString(),
+              scopeName = "source actor",
+              configKey = ConnectorVersionKey.key,
+              resourceId = actorDefId.toString(),
+              resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+              resourceName = actorDefName,
+              origin = origin,
+              originType = ConfigOriginType.USER.toString(),
+              originName = originName,
+            ),
+            ScopedConfigurationRead(
+              id = sourceId2.toString(),
+              value = sourceVersionId.toString(),
+              valueName = sourceVersion,
+              configKey = ConnectorVersionKey.key,
+              scopeType = ConfigScopeType.ACTOR.toString(),
+              scopeId = sourceId2.toString(),
+              scopeName = "source actor 2",
+              resourceId = actorDefId.toString(),
+              resourceType = ConfigResourceType.ACTOR_DEFINITION.toString(),
+              resourceName = actorDefName,
+              origin = origin,
+              originType = ConfigOriginType.USER.toString(),
+              originName = originName,
+            ),
+          ),
+      )
 
     assertEquals(expectedRes, scopedConfigurationContext)
 

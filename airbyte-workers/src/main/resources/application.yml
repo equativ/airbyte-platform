@@ -4,8 +4,13 @@ micronaut:
   server:
     netty:
       aggregator:
-        max-content-length: 52428800 # 50MB
-    max-request-size: 10485760 # 10MB the micronaut default. If we want to bump, double check it works for nginx.
+        max-content-length: ${NETTY_AGGREGATOR_MAX_CONTENT_LENGTH:52428800} # 50MB
+    # Keep both limits in step with the aggregator above. Since Micronaut 4.5 the buffered-body limit
+    # (max-request-buffer-size) is separate from max-request-size; raising only one still gives 413.
+    # Internal clients post discovered catalogs, per-stream state and job outputs here, and 10MB was
+    # too small for wide schemas and large per-partition cursors (airbytehq/airbyte#4564).
+    max-request-size: ${MICRONAUT_SERVER_MAX_REQUEST_SIZE:52428800}
+    max-request-buffer-size: ${MICRONAUT_SERVER_MAX_REQUEST_BUFFER_SIZE:52428800}
     port: 9000
   caches:
     # used by the analytics tracking client to cache calls to resolve the deployment and identity (workspace) for
@@ -41,7 +46,6 @@ micronaut:
 
 airbyte:
   airbyte-url: ${AIRBYTE_URL:}
-  license-key: ${AIRBYTE_LICENSE_KEY:empty}
   activity:
     initial-delay: ${ACTIVITY_INITIAL_DELAY_BETWEEN_ATTEMPTS_SECONDS:30}
     max-attempts: ${ACTIVITY_MAX_ATTEMPT:5}
@@ -62,7 +66,7 @@ airbyte:
         activity-payload: ${STORAGE_BUCKET_ACTIVITY_PAYLOAD}
         audit-logging: ${STORAGE_BUCKET_AUDIT_LOGGING}
       azure:
-        connection-string: ${AZURE_STORAGE_CONNECTION_STRING}
+        connection-string: ${AZURE_STORAGE_CONNECTION_STRING:}
       gcs:
         application-credentials: ${GOOGLE_APPLICATION_CREDENTIALS:}
       minio:
@@ -82,20 +86,21 @@ airbyte:
   control:
     plane:
       auth-endpoint: ${CONTROL_PLANE_AUTH_ENDPOINT:}
-  data:
+  data-plane:
     check:
       task-queue: ${DATA_CHECK_TASK_QUEUES:CHECK_CONNECTION}
     discover:
       task-queue: ${DATA_DISCOVER_TASK_QUEUES:DISCOVER_SCHEMA}
     sync:
       task-queue: ${DATA_SYNC_TASK_QUEUES:SYNC}
+  data:
     plane:
       service-account:
         credentials-path: ${DATA_PLANE_SERVICE_ACCOUNT_CREDENTIALS_PATH:}
         email: ${DATA_PLANE_SERVICE_ACCOUNT_EMAIL:}
   edition: ${AIRBYTE_EDITION:COMMUNITY}
   feature-flag:
-    client: ${FEATURE_FLAG_CLIENT:}
+    client: ${FEATURE_FLAG_CLIENT:CONFIGFILE}
     path: ${FEATURE_FLAG_PATH:/flags}
     api-key: ${LAUNCHDARKLY_KEY:}
     base-url: ${FEATURE_FLAG_BASEURL:}
@@ -118,14 +123,14 @@ airbyte:
   retries:
     complete-failures:
       max-successive: ${SYNC_JOB_RETRIES_COMPLETE_FAILURES_MAX_SUCCESSIVE:5}
-      max-total: ${SYNC_JOB_RETRIES_COMPLETE_FAILURES_MAX_TOTAL:10}
+      max-total: ${SYNC_JOB_RETRIES_COMPLETE_FAILURES_MAX_TOTAL:5}
       backoff:
         min-interval-s: ${SYNC_JOB_RETRIES_COMPLETE_FAILURES_BACKOFF_MIN_INTERVAL_S:10}
         max-interval-s: ${SYNC_JOB_RETRIES_COMPLETE_FAILURES_BACKOFF_MAX_INTERVAL_S:1800} # 30 minutes
         base: ${SYNC_JOB_RETRIES_COMPLETE_FAILURES_BACKOFF_BASE:3} # 10s, 30s, 90s, 4.5m
     partial-failures:
       max-successive: ${SYNC_JOB_RETRIES_PARTIAL_FAILURES_MAX_SUCCESSIVE:1000}
-      max-total: ${SYNC_JOB_RETRIES_PARTIAL_FAILURES_MAX_TOTAL:20}
+      max-total: ${SYNC_JOB_RETRIES_PARTIAL_FAILURES_MAX_TOTAL:10}
   worker:
     check:
       enabled: ${SHOULD_RUN_CHECK_CONNECTION_WORKFLOWS:true}
@@ -156,7 +161,7 @@ airbyte:
     job:
       error-reporting:
         sentry:
-          dsn: ${JOB_ERROR_REPORTING_SENTRY_DSN}
+          dsn: ${JOB_ERROR_REPORTING_SENTRY_DSN:}
         strategy: ${JOB_ERROR_REPORTING_STRATEGY:LOGGING}
     spec:
       enabled: ${SHOULD_RUN_GET_SPEC_WORKFLOWS:true}
@@ -170,7 +175,6 @@ airbyte:
     notify:
       enabled: ${SHOULD_RUN_NOTIFY_WORKFLOWS:true}
       max-workers: ${MAX_NOTIFY_WORKERS:5}
-  role: ${AIRBYTE_ROLE:dev}
   secret:
     persistence: ${SECRET_PERSISTENCE:TESTING_CONFIG_DB_TABLE}
     store:
@@ -195,14 +199,26 @@ airbyte:
         client-secret: ${AB_AZURE_KEY_VAULT_CLIENT_SECRET:}
         tags: ${AB_AZURE_KEY_VAULT_TAGS:}
   temporal:
-    worker:
-      ports: ${TEMPORAL_WORKER_PORTS:}
+    cloud:
+      client:
+        cert: ${TEMPORAL_CLOUD_CLIENT_CERT:}
+        key: ${TEMPORAL_CLOUD_CLIENT_KEY:}
+      enabled: ${TEMPORAL_CLOUD_ENABLED:false}
+      host: ${TEMPORAL_CLOUD_HOST:}
+      namespace: ${TEMPORAL_CLOUD_NAMESPACE:}
+    host: ${TEMPORAL_HOST:`airbyte-temporal:7233`}
+    retention: ${TEMPORAL_HISTORY_RETENTION_IN_DAYS:30}
+    sdk:
+      timeouts:
+        rpc-timeout: ${TEMPORAL_SDK_RPC_TIMEOUT:60s}
+        rpc-long-poll-timeout: ${TEMPORAL_SDK_RPC_LONG_POLL_TIMEOUT:70s}
+        rpc-query-timeout: ${TEMPORAL_SDK_RPC_QUERY_TIMEOUT:10s}
   tracking:
     strategy: ${TRACKING_STRATEGY:LOGGING}
     write-key: ${SEGMENT_WRITE_KEY:}
   version: ${AIRBYTE_VERSION:dev}
   web-app:
-    url: ${WEBAPP_URL:}
+    url: ${AIRBYTE_URL:}
   workflow:
     failure:
       restart-delay: ${WORKFLOW_FAILURE_RESTART_DELAY_SECONDS:600}
@@ -213,22 +229,11 @@ airbyte:
     retries:
       delay-seconds: ${WORKLOAD_API_RETRY_DELAY_SECONDS:2}
       max: ${WORKLOAD_API_MAX_RETRIES:5}
-  workspace:
-    docker-mount: ${WORKSPACE_DOCKER_MOUNT:}
-    root: ${WORKSPACE_ROOT}
-
-datadog:
-  agent:
-    host: ${DD_AGENT_HOST:}
-    port: ${DD_DOGSTATSD_PORT:}
-  orchestrator:
-    disabled:
-      integrations: ${DD_ORCHESTRATOR_DISABLED_INTEGRATIONS:GRPC,GRPC_CLIENT,GRPC_SERVER,NETTY,NETTY_4_1,GOOGLE_HTTP_CLIENT,HTTPURLCONNECTION,URLCONNECTION}
-
-docker:
-  network: ${DOCKER_NETWORK:host}
+  workspace-root: ${WORKSPACE_ROOT}
 
 endpoints:
+  all:
+    port: 8085
   beans:
     enabled: true
     sensitive: false
@@ -265,22 +270,6 @@ endpoints:
 google:
   application:
     credentials: ${GOOGLE_APPLICATION_CREDENTIALS:}
-
-temporal:
-  cloud:
-    client:
-      cert: ${TEMPORAL_CLOUD_CLIENT_CERT:}
-      key: ${TEMPORAL_CLOUD_CLIENT_KEY:}
-    enabled: ${TEMPORAL_CLOUD_ENABLED:false}
-    host: ${TEMPORAL_CLOUD_HOST:}
-    namespace: ${TEMPORAL_CLOUD_NAMESPACE:}
-  host: ${TEMPORAL_HOST:`airbyte-temporal:7233`}
-  retention: ${TEMPORAL_HISTORY_RETENTION_IN_DAYS:30}
-  sdk:
-    timeouts:
-      rpc-timeout: ${TEMPORAL_SDK_RPC_TIMEOUT:60s}
-      rpc-long-poll-timeout: ${TEMPORAL_SDK_RPC_LONG_POLL_TIMEOUT:70s}
-      rpc-query-timeout: ${TEMPORAL_SDK_RPC_QUERY_TIMEOUT:10s}
 
 logger:
   levels:

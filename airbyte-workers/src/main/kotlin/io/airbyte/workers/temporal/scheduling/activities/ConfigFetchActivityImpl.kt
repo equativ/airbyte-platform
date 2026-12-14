@@ -1,35 +1,30 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling.activities
 
-import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
-import datadog.trace.api.Trace
 import io.airbyte.api.client.AirbyteApiClient
 import io.airbyte.api.client.model.generated.ConnectionContextRead
 import io.airbyte.api.client.model.generated.ConnectionIdRequestBody
 import io.airbyte.api.client.model.generated.ConnectionRead
-import io.airbyte.api.client.model.generated.ConnectionSchedule
 import io.airbyte.api.client.model.generated.ConnectionScheduleDataBasicSchedule
 import io.airbyte.api.client.model.generated.ConnectionScheduleType
 import io.airbyte.api.client.model.generated.ConnectionStatus
 import io.airbyte.api.client.model.generated.GetWebhookConfigRequest
-import io.airbyte.api.client.model.generated.SourceIdRequestBody
+import io.airbyte.api.client.model.generated.OrganizationIdRequestBody
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.converters.toInternal
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.temporal.exception.RetryableException
 import io.airbyte.config.JobWebhookConfig
+import io.airbyte.featureflag.AddSchedulingJitter
 import io.airbyte.featureflag.Connection
-import io.airbyte.featureflag.Context
 import io.airbyte.featureflag.FeatureFlagClient
-import io.airbyte.featureflag.FieldSelectionWorkspaces.AddSchedulingJitter
 import io.airbyte.featureflag.LoadShedSchedulerBackoffMinutes
 import io.airbyte.featureflag.Multi
 import io.airbyte.featureflag.UseNewCronScheduleCalculation
 import io.airbyte.featureflag.Workspace
-import io.airbyte.metrics.lib.ApmTraceConstants.ACTIVITY_TRACE_OPERATION_NAME
 import io.airbyte.metrics.lib.ApmTraceConstants.Tags.CONNECTION_ID_KEY
 import io.airbyte.metrics.lib.ApmTraceUtils
 import io.airbyte.workers.helpers.CronSchedulingHelper
@@ -46,6 +41,7 @@ import io.airbyte.workers.temporal.scheduling.activities.ConfigFetchActivity.Sch
 import io.airbyte.workers.temporal.scheduling.activities.ConfigFetchActivity.ScheduleRetrieverOutput
 import io.micronaut.context.annotation.Value
 import io.micronaut.http.HttpStatus
+import io.opentelemetry.instrumentation.annotations.WithSpan
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import org.joda.time.DateTimeZone
@@ -59,10 +55,7 @@ import java.text.ParseException
 import java.time.DateTimeException
 import java.time.Duration
 import java.util.Date
-import java.util.List
-import java.util.Map
 import java.util.Optional
-import java.util.Set
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.function.Supplier
@@ -73,7 +66,7 @@ import kotlin.math.max
  */
 @Singleton
 class ConfigFetchActivityImpl
-  @VisibleForTesting
+  @InternalForTesting
   constructor(
     private val airbyteApiClient: AirbyteApiClient,
     @param:Value("\${airbyte.worker.sync.max-attempts}") private val syncJobMaxAttempts: Int,
@@ -82,17 +75,17 @@ class ConfigFetchActivityImpl
     private val scheduleJitterHelper: ScheduleJitterHelper,
     private val ffContextMapper: InputFeatureFlagContextMapper,
   ) : ConfigFetchActivity {
-    @Trace(operationName = ACTIVITY_TRACE_OPERATION_NAME)
+    @WithSpan
     override fun getTimeToWait(input: ScheduleRetrieverInput): ScheduleRetrieverOutput {
       try {
-        ApmTraceUtils.addTagsToTrace(Map.of<String?, UUID?>(CONNECTION_ID_KEY, input.connectionId))
+        ApmTraceUtils.addTagsToTrace(mapOf(CONNECTION_ID_KEY to input.connectionId))
         val connectionIdRequestBody = ConnectionIdRequestBody(input.connectionId!!)
         val connectionRead = airbyteApiClient.connectionApi.getConnection(connectionIdRequestBody)
         val workspaceId = airbyteApiClient.workspaceApi.getWorkspaceByConnectionId(connectionIdRequestBody).workspaceId
         val timeToWait = getTimeToWaitFromScheduleType(connectionRead, input.connectionId!!, workspaceId)
         val timeToWaitWithSchedulingJitter =
           applyJitterRules(timeToWait, input.connectionId!!, connectionRead.scheduleType, workspaceId)
-        return ScheduleRetrieverOutput(timeToWaitWithSchedulingJitter)
+        return ScheduleRetrieverOutput(timeToWaitWithSchedulingJitter, connectionRead.scheduleType)
       } catch (e: ClientException) {
         if (e.statusCode == HttpStatus.NOT_FOUND.getCode()) {
           throw e
@@ -143,7 +136,7 @@ class ConfigFetchActivityImpl
       if (featureFlagClient.boolVariation(
           AddSchedulingJitter,
           Multi(
-            List.of<Context?>(
+            listOf(
               Workspace(workspaceId),
               Connection(connectionId),
             ),
@@ -165,7 +158,6 @@ class ConfigFetchActivityImpl
      * @return time to wait
      * @throws IOException exception while interacting with db
      */
-    @Throws(IOException::class)
     private fun getTimeToWaitFromScheduleType(
       connectionRead: ConnectionRead,
       connectionId: UUID,
@@ -188,19 +180,19 @@ class ConfigFetchActivityImpl
         val nextRunStart = prevRunStart + getIntervalInSecond(connectionRead.scheduleData!!.basicSchedule!!)
         val timeToWait =
           Duration.ofSeconds(
-            max(0, nextRunStart - currentSecondsSupplier.get()!!),
+            max(0, nextRunStart - currentSecondsSupplier.get()),
           )
         return timeToWait
-      } else { // connectionRead.getScheduleType() == ConnectionScheduleType.CRON
+      } else {
         val scheduleCron = connectionRead.scheduleData!!.cron
         val timeZone = DateTimeZone.forID(scheduleCron!!.cronTimeZone).toTimeZone()
         try {
           val cronExpression = CronExpression(scheduleCron.cronExpression)
-          cronExpression.setTimeZone(timeZone)
+          cronExpression.timeZone = timeZone
           if (featureFlagClient.boolVariation(
               UseNewCronScheduleCalculation,
               Multi(
-                List.of<Context?>(
+                listOf(
                   Workspace(workspaceId),
                   Connection(connectionId),
                 ),
@@ -218,7 +210,7 @@ class ConfigFetchActivityImpl
             // resolution.
             val earliestNextRun: Long =
               max(
-                currentSecondsSupplier.get()!! * MS_PER_SECOND,
+                currentSecondsSupplier.get() * MS_PER_SECOND,
                 (
                   if (previousJobOptional.job != null) {
                     if (previousJobOptional.job!!.startedAt != null) {
@@ -232,11 +224,11 @@ class ConfigFetchActivityImpl
                   } else {
                     currentSecondsSupplier.get()
                   }
-                )!! * MS_PER_SECOND,
+                ) * MS_PER_SECOND,
               )
             val nextRunStart = cronExpression.getNextValidTimeAfter(Date(earliestNextRun))
             return Duration.ofSeconds(
-              max(0, nextRunStart.getTime() / MS_PER_SECOND - currentSecondsSupplier.get()!!),
+              max(0, nextRunStart.time / MS_PER_SECOND - currentSecondsSupplier.get()),
             )
           }
         } catch (e: ParseException) {
@@ -266,22 +258,37 @@ class ConfigFetchActivityImpl
       return timeToWait.plusMinutes(minutesToWait).plusSeconds(1)
     }
 
-    @Trace(operationName = ACTIVITY_TRACE_OPERATION_NAME)
+    @WithSpan
     override fun getMaxAttempt(): GetMaxAttemptOutput = GetMaxAttemptOutput(syncJobMaxAttempts)
 
     override fun isWorkspaceTombstone(connectionId: UUID): Boolean {
-      try {
-        val workspaceRead =
+      val workspaceRead =
+        try {
           airbyteApiClient.workspaceApi.getWorkspaceByConnectionIdWithTombstone(ConnectionIdRequestBody(connectionId))
-        return workspaceRead.tombstone == true
+        } catch (e: ClientException) {
+          if (e.statusCode == HttpStatus.NOT_FOUND.getCode()) {
+            throw e
+          }
+          throw RetryableException(e)
+        } catch (e: IOException) {
+          log.warn("Fail to get the workspace.", e)
+          return false
+        }
+
+      if (workspaceRead.tombstone == true) {
+        return true
+      }
+
+      try {
+        airbyteApiClient.organizationApi.getOrganization(OrganizationIdRequestBody(workspaceRead.organizationId))
+        return false
       } catch (e: ClientException) {
         if (e.statusCode == HttpStatus.NOT_FOUND.getCode()) {
-          throw e
+          return true
         }
         throw RetryableException(e)
       } catch (e: IOException) {
-        log.warn("Fail to get the workspace.", e)
-        return false
+        throw RetryableException(e)
       }
     }
 
@@ -292,34 +299,9 @@ class ConfigFetchActivityImpl
             airbyteApiClient.jobsApi.getWebhookConfig(GetWebhookConfigRequest(input.jobId)).value,
             JobWebhookConfig::class.java,
           )
-        return GetWebhookConfigOutput(jobWebhookConfig.getOperationSequence(), jobWebhookConfig.getWebhookOperationConfigs())
+        return GetWebhookConfigOutput(jobWebhookConfig.operationSequence, jobWebhookConfig.webhookOperationConfigs)
       } catch (e: Exception) {
         log.warn("Fail to get the webhook config.", e)
-        throw RuntimeException(e)
-      }
-    }
-
-    override fun getSourceId(connectionId: UUID): Optional<UUID> {
-      try {
-        val requestBody =
-          ConnectionIdRequestBody(connectionId)
-        val connectionRead = airbyteApiClient.connectionApi.getConnection(requestBody)
-        return Optional.ofNullable<UUID?>(connectionRead.sourceId)
-      } catch (e: ClientException) {
-        if (e.statusCode == HttpStatus.NOT_FOUND.getCode()) {
-          throw e
-        }
-        throw RetryableException(e)
-      } catch (e: IOException) {
-        log.info("Encountered an error fetching the connection's Source ID: ", e)
-        return Optional.empty<UUID?>()
-      }
-    }
-
-    override fun getSourceConfig(sourceId: UUID): JsonNode {
-      try {
-        return airbyteApiClient.sourceApi.getSource(SourceIdRequestBody(sourceId)).connectionConfiguration
-      } catch (e: IOException) {
         throw RuntimeException(e)
       }
     }
@@ -350,7 +332,7 @@ class ConfigFetchActivityImpl
         ConnectionScheduleDataBasicSchedule.TimeUnit.DAYS -> return TimeUnit.DAYS.toSeconds(1)
         ConnectionScheduleDataBasicSchedule.TimeUnit.WEEKS -> return TimeUnit.DAYS.toSeconds(1) * 7
         ConnectionScheduleDataBasicSchedule.TimeUnit.MONTHS -> return TimeUnit.DAYS.toSeconds(1) * 30
-        else -> throw RuntimeException("Unhandled TimeUnitEnum: " + timeUnitEnum)
+        else -> throw RuntimeException("Unhandled TimeUnitEnum: $timeUnitEnum")
       }
     }
 
@@ -360,7 +342,7 @@ class ConfigFetchActivityImpl
       private const val MS_PER_SECOND = 1000L
       private const val MIN_CRON_INTERVAL_SECONDS: Long = 60
       private val SCHEDULING_NOISE_WORKSPACE_IDS: MutableSet<UUID?> =
-        Set.of<UUID?>( // Testing
+        mutableSetOf( // Testing
           UUID.fromString("0ace5e1f-4787-43df-8919-456f5f4d03d1"),
           UUID.fromString("20810d92-41a4-4cfd-85db-fb50e77cf36b"), // Prod
           UUID.fromString("226edbc1-4a9c-4401-95a9-90435d667d9d"),

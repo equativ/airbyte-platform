@@ -1,18 +1,25 @@
 import dayjs from "dayjs";
 import { useMemo } from "react";
 
-import { useCurrentOrganizationId } from "area/organization/utils/useCurrentOrganizationId";
-import { useOrganizationTrialStatus, useOrgInfo } from "core/api";
+import { useOrganizationPlan } from "area/organization/utils";
+import { useOrganizationTrialStatus, useOrgInfo, useCurrentOrganizationInfo } from "core/api";
 import {
   OrganizationTrialStatusReadTrialStatus,
   OrganizationPaymentConfigReadPaymentStatus,
   OrganizationPaymentConfigReadSubscriptionStatus,
   ISO8601DateTime,
-  OrganizationTrialStatusRead,
 } from "core/api/types/AirbyteClient";
 import { Intent, useGeneratedIntent } from "core/utils/rbac";
+import { wholeDaysUntil } from "core/utils/time";
 
 export interface UseOrganizationSubscriptionStatusReturn {
+  // Organization plan information
+  isStiggPlanEnabled: boolean;
+  isStandardTrialPlan: boolean;
+  isStandardPlan: boolean;
+  isFlexPlan: boolean;
+  isProPlan: boolean;
+
   // Trial Information
   trialStatus: OrganizationTrialStatusReadTrialStatus | undefined;
   trialEndsAt: ISO8601DateTime | undefined;
@@ -36,37 +43,26 @@ export interface UseOrganizationSubscriptionStatusReturn {
  * Follows the same logic as useBillingStatusBanner but focuses on data retrieval.
  */
 export const useOrganizationSubscriptionStatus = (options?: {
-  refetchWithInterval?: boolean;
-  onSuccessGetTrialStatusClb?: (isTrialEndedAndLockedOrDisabled: boolean) => void;
+  refetchWithInterval?: number;
 }): UseOrganizationSubscriptionStatusReturn => {
-  const organizationId = useCurrentOrganizationId();
+  const organizationInfo = useCurrentOrganizationInfo();
+  const organizationId = organizationInfo?.organizationId;
 
   // Permission checks
   const canViewTrialStatus = useGeneratedIntent(Intent.ViewOrganizationTrialStatus, { organizationId });
   const canManageOrganizationBilling = useGeneratedIntent(Intent.ManageOrganizationBilling, { organizationId });
 
-  const { billing } = useOrgInfo(organizationId, canManageOrganizationBilling) || {};
+  const { billing } = useOrgInfo(organizationId ?? "", canManageOrganizationBilling) || {};
 
-  // Conditional trial status fetching - only when payment status allows it and user has permissions
-  const shouldFetchTrialStatus =
-    (billing?.paymentStatus === "uninitialized" ||
-      billing?.paymentStatus === "okay" ||
-      billing?.paymentStatus === "disabled" ||
-      billing?.paymentStatus === "locked") &&
-    canViewTrialStatus;
+  const { isStiggPlanEnabled, isStandardTrialPlan, isStandardPlan, isFlexPlan, isProPlan } = useOrganizationPlan();
 
-  const trialStatus = useOrganizationTrialStatus(organizationId, {
+  // Conditional trial status fetching - only when user has permissions and organization's plan is a standard trial plan
+  const shouldFetchTrialStatus = canViewTrialStatus && isStandardTrialPlan;
+
+  const trialStatus = useOrganizationTrialStatus(organizationId ?? "", {
     enabled: shouldFetchTrialStatus,
     ...(options?.refetchWithInterval && {
       refetchInterval: options?.refetchWithInterval,
-    }),
-    ...(options?.onSuccessGetTrialStatusClb && {
-      onSuccess: (data: OrganizationTrialStatusRead) => {
-        const isTrialEndedAndLockedOrDisabled =
-          data.trialStatus === "post_trial" &&
-          (billing?.paymentStatus === "locked" || billing?.paymentStatus === "disabled");
-        options?.onSuccessGetTrialStatusClb?.(isTrialEndedAndLockedOrDisabled);
-      },
     }),
   });
 
@@ -76,7 +72,7 @@ export const useOrganizationSubscriptionStatus = (options?: {
       return 0;
     }
     try {
-      return Math.max(dayjs(trialStatus.trialEndsAt).diff(dayjs(), "days"), 0);
+      return wholeDaysUntil(trialStatus.trialEndsAt);
     } catch {
       return 0;
     }
@@ -98,6 +94,13 @@ export const useOrganizationSubscriptionStatus = (options?: {
   const isInTrial = trialStatus?.trialStatus === "in_trial";
 
   return {
+    // Organization plan information
+    isStiggPlanEnabled,
+    isStandardTrialPlan,
+    isStandardPlan,
+    isFlexPlan,
+    isProPlan,
+
     // Trial Information
     trialStatus: trialStatus?.trialStatus,
     trialEndsAt: trialStatus?.trialEndsAt,

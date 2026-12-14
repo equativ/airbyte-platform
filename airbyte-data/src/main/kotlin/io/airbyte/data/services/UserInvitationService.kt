@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services
@@ -17,6 +17,8 @@ interface UserInvitationService {
    */
   fun getUserInvitationByInviteCode(inviteCode: String): UserInvitation
 
+  fun getUserInvitationById(id: UUID): UserInvitation
+
   /**
    * Get a list of pending invitations for a given scope type and scope id.
    */
@@ -28,13 +30,11 @@ interface UserInvitationService {
   /**
    * Create a new user invitation.
    */
-  @Throws(InvitationDuplicateException::class)
   fun createUserInvitation(invitation: UserInvitation): UserInvitation
 
   /**
    * Accept a user invitation and create resulting permission record.
    */
-  @Throws(InvitationStatusUnexpectedException::class)
   fun acceptUserInvitation(
     inviteCode: String,
     acceptingUserId: UUID,
@@ -51,8 +51,11 @@ interface UserInvitationService {
   /**
    * Cancel a user invitation.
    */
-  @Throws(InvitationStatusUnexpectedException::class)
+  fun cancelUserInvitation(id: UUID): UserInvitation
+
   fun cancelUserInvitation(inviteCode: String): UserInvitation
+
+  fun updateUserInvitations(invitations: List<UserInvitation>)
 }
 
 /**

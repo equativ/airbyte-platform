@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.test.utils
@@ -210,8 +210,8 @@ object AcceptanceTestUtils {
       val response: Response = chain.proceed(request)
 
       if (!isJobStatus) {
-        // we don't log the response body because it can be very large which can heavily increase
-        // the test duration + it doesn't add a lot of information
+        // we don't log the response body because it can be very large which can heavily increase the test duration + it doesn't add a lot of
+        // information
         logger.info { "Response: ${response.code} ${request.url} " }
       }
 

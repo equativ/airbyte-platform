@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.init
@@ -77,7 +77,6 @@ interface DatabaseInitializer {
    *
    * @throws DatabaseInitializationException if unable to verify the database availability.
    */
-  @Throws(DatabaseInitializationException::class)
   fun initialize() {
     // Verify that the database is up and reachable first
     val availabilityCheck = databaseAvailabilityCheck ?: throw DatabaseInitializationException("Availability check not configured.")

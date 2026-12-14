@@ -2,9 +2,8 @@ import { Dispatch, SetStateAction } from "react";
 // eslint-disable-next-line no-restricted-imports
 import { useLocalStorage as useLocalStorageWithUndefinedBug } from "react-use";
 
-import { BuilderState } from "components/connectorBuilder/types";
-
-import { Theme } from "hooks/theme/useAirbyteTheme";
+import { BuilderState } from "area/connectorBuilder/components/types";
+import { Theme } from "core/utils/useAirbyteTheme";
 
 export interface AssistLocalStorageProject {
   sessionId: string;
@@ -25,10 +24,18 @@ interface AirbyteLocalStorage {
   "airbyte_connection-additional-details": boolean;
   "airbyte_ai-assist-projects": Record<string, AssistLocalStorageProject>;
   "airbyte_last-sso-company-identifier": string;
+  "airbyte_redirect-to-sso-after-logout": string;
   "airbyte_connector-builder-modes": Record<string, BuilderState["mode"]>;
   "airbyte_license-check-dismissed-at": string | null;
-  "airbyte_connector-builder-advanced-mode": boolean;
+  "airbyte_organization-workspace-map": Record<string, string>;
+  "airbyte_last-visited-organization-id": string;
   "airbyte_new-signup": boolean;
+  "airbyte_pro-features-shown": Record<string, string>;
+  "airbyte_support-chat-autoscroll": boolean;
+  "airbyte_support-chat-thread-id": string;
+  "airbyte_capacity-reached-banner-dismissed": Record<string, boolean>;
+  "airbyte_context-layer-skip-disable-confirmation": boolean;
+  "airbyte_banner-group-state": Record<string, { isCollapsed: boolean; seenIds: string[] }>;
 }
 
 /*

@@ -1,17 +1,21 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.temporal
 
-import com.google.common.annotations.VisibleForTesting
 import com.google.protobuf.ByteString
 import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.temporal.config.TemporalQueueConfiguration
 import io.airbyte.commons.temporal.exception.DeletedWorkflowException
 import io.airbyte.commons.temporal.exception.UnreachableWorkflowException
+import io.airbyte.commons.temporal.scheduling.ActorDefinitionUpdateInput
+import io.airbyte.commons.temporal.scheduling.ActorDefinitionUpdateOutput
+import io.airbyte.commons.temporal.scheduling.ActorDefinitionUpdateWorkflow
+import io.airbyte.commons.temporal.scheduling.ActorDefinitionWorkflowOwner
 import io.airbyte.commons.temporal.scheduling.CheckCommandInput
 import io.airbyte.commons.temporal.scheduling.ConnectionManagerWorkflow
+import io.airbyte.commons.temporal.scheduling.ConnectionManagerWorkflow.JobInformation
 import io.airbyte.commons.temporal.scheduling.ConnectorCommandInput
 import io.airbyte.commons.temporal.scheduling.ConnectorCommandWorkflow
 import io.airbyte.commons.temporal.scheduling.DiscoverCommandInput
@@ -20,7 +24,9 @@ import io.airbyte.commons.temporal.scheduling.state.WorkflowState
 import io.airbyte.config.ActorContext
 import io.airbyte.config.ConfigScopeType
 import io.airbyte.config.ConnectorJobOutput
+import io.airbyte.config.FailureReason
 import io.airbyte.config.JobCheckConnectionConfig
+import io.airbyte.config.JobConfig.ConfigType
 import io.airbyte.config.JobDiscoverCatalogConfig
 import io.airbyte.config.JobGetSpecConfig
 import io.airbyte.config.RefreshStream
@@ -34,7 +40,6 @@ import io.airbyte.config.persistence.saveStreamsToRefresh
 import io.airbyte.config.secrets.toInlined
 import io.airbyte.data.services.ScopedConfigurationService
 import io.airbyte.data.services.shared.NetworkSecurityTokenKey
-import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
@@ -42,21 +47,31 @@ import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.persistence.job.models.IntegrationLauncherConfig
 import io.airbyte.persistence.job.models.JobRunConfig
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.grpc.Status
+import io.grpc.StatusRuntimeException
+import io.temporal.api.common.v1.WorkflowExecution
 import io.temporal.api.common.v1.WorkflowType
+import io.temporal.api.enums.v1.EventType
+import io.temporal.api.enums.v1.HistoryEventFilterType
 import io.temporal.api.enums.v1.WorkflowExecutionStatus
 import io.temporal.api.filter.v1.StatusFilter
 import io.temporal.api.filter.v1.WorkflowTypeFilter
+import io.temporal.api.workflowservice.v1.GetWorkflowExecutionHistoryRequest
 import io.temporal.api.workflowservice.v1.ListClosedWorkflowExecutionsRequest
 import io.temporal.api.workflowservice.v1.ListOpenWorkflowExecutionsRequest
+import io.temporal.client.WorkflowClient
 import io.temporal.client.WorkflowOptions
+import io.temporal.client.WorkflowStub
 import io.temporal.common.RetryOptions
 import io.temporal.workflow.Functions
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.io.IOException
 import java.nio.file.Path
+import java.util.Optional
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -73,6 +88,7 @@ private const val SAFE_TERMINATE_MESSAGE = "Terminating workflow in unreachable 
  * use the queries to make sure that we are in a state in which we want to continue with.
  */
 private const val DELAY_BETWEEN_QUERY_MS = 10
+private const val START_MANUAL_SYNC_JOB_ID_WAIT_TIMEOUT_MS = 60_000L
 private val logger = KotlinLogging.logger { }
 
 /**
@@ -98,7 +114,6 @@ class TemporalClient(
   private val connectionManagerUtils: ConnectionManagerUtils,
   private val streamResetRecordsHelper: StreamResetRecordsHelper,
   private val metricClient: MetricClient,
-  private val featureFlagClient: FeatureFlagClient,
   private val scopedConfigurationService: ScopedConfigurationService,
 ) {
   private val workflowNames = mutableSetOf<String>()
@@ -160,9 +175,8 @@ class TemporalClient(
     return workflowExecutionInfos
   }
 
-  // once tests have been migrated to kotlin, mark internal
   @InternalForTesting
-  fun filterOutRunningWorkspaceId(workflowIds: MutableSet<UUID>): Set<UUID> {
+  internal fun filterOutRunningWorkspaceId(workflowIds: MutableSet<UUID>): Set<UUID> {
     refreshRunningWorkflow()
 
     val runningWorkflowByUUID =
@@ -173,9 +187,8 @@ class TemporalClient(
     return workflowIds - runningWorkflowByUUID
   }
 
-  // once tests have been migrated to kotlin, mark internal
   @InternalForTesting
-  fun refreshRunningWorkflow() {
+  internal fun refreshRunningWorkflow() {
     workflowNames.clear()
 
     var openWorkflowExecutionsRequest =
@@ -220,7 +233,7 @@ class TemporalClient(
    * @return sync result
    */
   fun startNewManualSync(connectionId: UUID): ManualOperationResult {
-    logger.info { "Manual sync request" }
+    logger.info { "Manual sync request for connection $connectionId" }
 
     if (connectionManagerUtils.isWorkflowStateRunning(connectionId)) {
       // TODO Bmoric: Error is running
@@ -245,7 +258,7 @@ class TemporalClient(
     do {
       try {
         Thread.sleep(DELAY_BETWEEN_QUERY_MS.toLong())
-      } catch (e: InterruptedException) {
+      } catch (_: InterruptedException) {
         return ManualOperationResult(
           failingReason = "Didn't managed to start a sync for: $connectionId",
           errorCode = ErrorCode.UNKNOWN,
@@ -255,6 +268,80 @@ class TemporalClient(
 
     logger.info { "end of manual schedule" }
     return ManualOperationResult(jobId = connectionManagerUtils.getCurrentJobId(connectionId))
+  }
+
+  /**
+   * Start a manual sync and return as soon as the workflow exposes the created job id.
+   *
+   * This is used by request paths that should not wait for the sync attempt to start.
+   *
+   * @param connectionId connection id
+   * @return sync result
+   */
+  fun startNewManualSyncAndWaitForJobId(connectionId: UUID): ManualOperationResult =
+    startNewManualSyncAndWaitForJobId(connectionId, START_MANUAL_SYNC_JOB_ID_WAIT_TIMEOUT_MS)
+
+  @InternalForTesting
+  internal fun startNewManualSyncAndWaitForJobId(
+    connectionId: UUID,
+    waitTimeoutMs: Long,
+  ): ManualOperationResult {
+    logger.info { "Manual sync request for connection $connectionId" }
+
+    val workflowState = connectionManagerUtils.getWorkflowState(connectionId).getOrNull()
+    if (workflowState?.isRunning == true) {
+      return ManualOperationResult(
+        failingReason = "A sync is already running for: $connectionId",
+        errorCode = ErrorCode.WORKFLOW_RUNNING,
+      )
+    }
+
+    val currentJobInformation = connectionManagerUtils.getJobInformation(connectionId)
+    if (workflowState?.isDoneWaiting == true &&
+      !workflowState.hasCapacityWaitInterruption() &&
+      currentJobInformation?.isQueuedPreAttempt() == true
+    ) {
+      logger.info { "manual sync job already created" }
+      return ManualOperationResult(jobId = currentJobInformation.jobId)
+    }
+    val oldJobId = currentJobInformation?.jobId ?: ConnectionManagerWorkflow.NON_RUNNING_JOB_ID
+
+    try {
+      connectionManagerUtils.signalWorkflowAndRepairIfNecessary(connectionId) {
+        Functions.Proc { it.submitManualSync() }
+      }
+    } catch (e: DeletedWorkflowException) {
+      logger.error(e) { "Can't sync a deleted connection." }
+      return ManualOperationResult(
+        failingReason = e.message,
+        errorCode = ErrorCode.WORKFLOW_DELETED,
+      )
+    }
+
+    val waitDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitTimeoutMs)
+    var jobId: Long?
+    do {
+      try {
+        Thread.sleep(DELAY_BETWEEN_QUERY_MS.toLong())
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        return ManualOperationResult(
+          failingReason = "Didn't manage to start a sync for: $connectionId",
+          errorCode = ErrorCode.UNKNOWN,
+        )
+      }
+      jobId = getNewJobId(connectionId, oldJobId)
+    } while (jobId == null && System.nanoTime() < waitDeadlineNanos)
+
+    if (jobId == null) {
+      return ManualOperationResult(
+        failingReason = "Timed out waiting for a sync job to be created for: $connectionId",
+        errorCode = ErrorCode.UNKNOWN,
+      )
+    }
+
+    logger.info { "manual sync job created" }
+    return ManualOperationResult(jobId = jobId)
   }
 
   /**
@@ -283,7 +370,7 @@ class TemporalClient(
     do {
       try {
         Thread.sleep(DELAY_BETWEEN_QUERY_MS.toLong())
-      } catch (e: InterruptedException) {
+      } catch (_: InterruptedException) {
         return ManualOperationResult(
           failingReason = "Didn't manage to cancel a sync for: $connectionId",
           errorCode = ErrorCode.UNKNOWN,
@@ -397,6 +484,17 @@ class TemporalClient(
     }
   }
 
+  private fun JobInformation.isQueuedPreAttempt(): Boolean =
+    jobId != ConnectionManagerWorkflow.NON_RUNNING_JOB_ID &&
+      attemptId == ConnectionManagerWorkflow.NON_RUNNING_ATTEMPT_ID &&
+      configType == ConfigType.SYNC
+
+  private fun WorkflowState.hasCapacityWaitInterruption(): Boolean =
+    isDeleted ||
+      isUpdated ||
+      isCancelled ||
+      isCancelledForReset
+
   /**
    * Submit a spec job to temporal.
    *
@@ -429,7 +527,6 @@ class TemporalClient(
    *
    * @param jobId job id
    * @param attempt attempt
-   * @param taskQueue task queue to submit the job to
    * @param config check config
    * @return check output
    */
@@ -437,7 +534,6 @@ class TemporalClient(
     jobId: UUID,
     attempt: Int,
     workspaceId: UUID,
-    taskQueue: String?,
     config: JobCheckConnectionConfig,
     context: ActorContext?,
   ): TemporalResponse<ConnectorJobOutput> {
@@ -447,9 +543,9 @@ class TemporalClient(
         .withJobId(jobId.toString())
         .withAttemptId(attempt.toLong())
         .withWorkspaceId(workspaceId)
-        .withDockerImage(config.getDockerImage())
-        .withProtocolVersion(config.getProtocolVersion())
-        .withIsCustomConnector(config.getIsCustomConnector())
+        .withDockerImage(config.dockerImage)
+        .withProtocolVersion(config.protocolVersion)
+        .withIsCustomConnector(config.isCustomConnector)
         .withPriority(WorkloadPriority.HIGH)
 
     val input =
@@ -472,7 +568,6 @@ class TemporalClient(
    *
    * @param jobId job id
    * @param attempt attempt
-   * @param taskQueue task queue to submit the job to
    * @param config discover config
    * @param context actor context
    * @return discover output
@@ -481,7 +576,6 @@ class TemporalClient(
     jobId: UUID,
     attempt: Int,
     workspaceId: UUID,
-    taskQueue: String?,
     config: JobDiscoverCatalogConfig,
     context: ActorContext?,
     priority: WorkloadPriority?,
@@ -538,11 +632,11 @@ class TemporalClient(
               }
             }
 
-          logger.info { "Sync migration took: " + singleMigrationTime.formatTime() }
+          logger.info { "Sync migration took: ${singleMigrationTime.formatTime()}" }
         }
       }
 
-    logger.info { "The migration to the new scheduler took: " + globalMigrationTime.formatTime() }
+    logger.info { "The migration to the new scheduler took: ${globalMigrationTime.formatTime()}" }
   }
 
   // formatTime exists to mimic the previous apache StopWatch.formatTime method
@@ -551,7 +645,7 @@ class TemporalClient(
       "%02d:%02d:%02d.%03d".format(hours, minutes, seconds, nano / 1_000_000)
     }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun <T : Any> execute(
     jobRunConfig: JobRunConfig,
     executor: Supplier<T>,
@@ -586,27 +680,15 @@ class TemporalClient(
         .newBuilder()
         .setTaskQueue(queueConfiguration.uiCommandsQueue)
         .setRetryOptions(RetryOptions.newBuilder().setMaximumAttempts(1).build())
-        .setWorkflowId(String.format("%s_%s", input.type, jobRunConfig.jobId))
+        .setWorkflowId("${input.type}_${jobRunConfig.jobId}")
         .build()
 
-    return execute<ConnectorJobOutput>(jobRunConfig) {
+    return execute(jobRunConfig) {
       workflowClientWrapped
-        .newWorkflowStub<ConnectorCommandWorkflow>(ConnectorCommandWorkflow::class.java, workflowOptions)
+        .newWorkflowStub(ConnectorCommandWorkflow::class.java, workflowOptions)
         .run(input)
     }
   }
-
-  private fun <T> getWorkflowStub(
-    workflowClass: Class<T>,
-    jobType: TemporalJobType,
-    jobId: UUID,
-  ): T = workflowClientWrapped.newWorkflowStub<T>(workflowClass, TemporalWorkflowUtils.buildWorkflowOptions(jobType, jobId))
-
-  private fun <T> getWorkflowStubWithTaskQueue(
-    workflowClass: Class<T>,
-    taskQueue: String,
-    jobId: UUID,
-  ): T = workflowClientWrapped.newWorkflowStub<T>(workflowClass, TemporalWorkflowUtils.buildWorkflowOptionsWithTaskQueue(taskQueue, jobId))
 
   /**
    * Signal to the connection manager workflow asynchronously that there has been a change to the
@@ -708,4 +790,102 @@ class TemporalClient(
       logger.error { e.message }
       emptyList()
     }
+
+  /**
+   * Start an actor definition update workflow asynchronously.
+   *
+   * @param input workflow input containing actor definition update details
+   */
+  fun submitActorDefinitionUpdateAsync(input: ActorDefinitionUpdateInput) {
+    logger.info { "Starting actor definition update workflow for requestId: ${input.requestId}" }
+
+    val workflowOptions =
+      WorkflowOptions
+        .newBuilder()
+        .setTaskQueue(queueConfiguration.uiCommandsQueue)
+        .setRetryOptions(RetryOptions.newBuilder().setMaximumAttempts(1).build())
+        .setWorkflowId(input.requestId)
+        .build()
+
+    val workflow =
+      workflowClientWrapped.newWorkflowStub(
+        ActorDefinitionUpdateWorkflow::class.java,
+        workflowOptions,
+      )
+
+    // Start workflow asynchronously
+    WorkflowClient.start(workflow::run, input)
+  }
+
+  /** Read saved ownership from the parent start event, before polling its potentially sensitive result. */
+  fun getActorDefinitionWorkflowOwner(requestId: String): ActorDefinitionWorkflowOwner {
+    val request =
+      GetWorkflowExecutionHistoryRequest
+        .newBuilder()
+        .setNamespace(workflowClientWrapped.namespace)
+        .setExecution(WorkflowExecution.newBuilder().setWorkflowId(requestId))
+        .setHistoryEventFilterType(HistoryEventFilterType.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+        .setMaximumPageSize(1)
+        .setWaitNewEvent(false)
+        .build()
+    val history =
+      try {
+        workflowClientWrapped.blockingGetWorkflowExecutionHistory(request).history
+      } catch (failure: StatusRuntimeException) {
+        if (failure.status.code != Status.Code.NOT_FOUND) throw failure
+        throw NoSuchElementException("Actor definition workflow not found").apply { initCause(failure) }
+      }
+    val first = history.eventsList.firstOrNull() ?: error("Workflow start event missing")
+    check(first.eventType == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED) { "Workflow start event missing" }
+    val start = first.workflowExecutionStartedEventAttributes
+    check(
+      start.workflowType.name == "ActorDefinitionUpdateWorkflow" && start.input.payloadsCount == 1,
+    ) { "Unexpected actor definition workflow input" }
+    val input: ActorDefinitionUpdateInput? =
+      workflowClientWrapped.dataConverter.fromPayloads(
+        0,
+        Optional.of(start.input),
+        ActorDefinitionUpdateInput::class.java,
+        ActorDefinitionUpdateInput::class.java,
+      )
+    check(input != null && input.requestId == requestId && requestId.isNotBlank()) { "Mismatched actor definition workflow input" }
+    return ActorDefinitionWorkflowOwner(input.specRequest.workspaceId, input.actorType, Optional.ofNullable(input.actorDefinitionId))
+  }
+
+  /**
+   * Attempts to retrieve the result of an actor definition update workflow based on the provided request ID.
+   * If the workflow is still running, it will return null. If an error occurs, it will return an
+   * `ActorDefinitionUpdateOutput` containing relevant failure details.
+   *
+   * @param requestId the unique identifier of the workflow to retrieve the result for
+   * @return an `ActorDefinitionUpdateOutput` if the workflow is complete and successful,
+   *         null if the workflow is still running, or an `ActorDefinitionUpdateOutput` with failure details if an error occurred
+   */
+  fun tryGetActorDefinitionWorkflowResult(requestId: String): ActorDefinitionUpdateOutput? {
+    val workflow = workflowClientWrapped.newWorkflowStub(ActorDefinitionUpdateWorkflow::class.java, requestId)
+    // Use WorkflowStub to get the result
+    val untypedWorkflowStub = WorkflowStub.fromTyped(workflow)
+    val resultFuture = untypedWorkflowStub.getResultAsync(ActorDefinitionUpdateOutput::class.java)
+    return try {
+      // Using get with a timeout because getNow tend to always return incomplete.
+      resultFuture.get(500, TimeUnit.MILLISECONDS)
+    } catch (_: TimeoutException) {
+      // we hit the timeout from the get so we assume the workflow is still running.
+      return null
+    } catch (e: CompletionException) {
+      logger.warn(e) { "Failed to retrieve the actor definition workflow for request $requestId." }
+      ActorDefinitionUpdateOutput(
+        actorDefinitionId = null,
+        commandId = null,
+        failureReason =
+          FailureReason()
+            // This isn't the most accurate; on a bad config where the image doesn't exist, we fail hard from a timeout.
+            // A further improvement is to catch those and report them as config errors.
+            .withFailureOrigin(FailureReason.FailureOrigin.AIRBYTE_PLATFORM)
+            .withFailureType(FailureReason.FailureType.SYSTEM_ERROR)
+            .withStacktrace(e.stackTraceToString())
+            .withTimestamp(System.currentTimeMillis()),
+      )
+    }
+  }
 }

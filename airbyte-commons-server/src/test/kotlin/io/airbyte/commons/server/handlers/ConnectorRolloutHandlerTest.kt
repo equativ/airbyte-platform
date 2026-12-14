@@ -1,15 +1,15 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ConnectorRolloutFinalizeRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutStartRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutStateTerminal
-import io.airbyte.api.model.generated.ConnectorRolloutStrategy
 import io.airbyte.api.problems.throwable.generated.ConnectorRolloutInvalidRequestProblem
+import io.airbyte.api.server.generated.models.ConnectorRolloutFinalizeRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutStartRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutStateTerminal
+import io.airbyte.api.server.generated.models.ConnectorRolloutStrategy
 import io.airbyte.commons.server.handlers.helpers.ConnectorRolloutHelper
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.ConnectorEnumRolloutState
@@ -37,6 +37,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
 import java.time.OffsetDateTime
 import java.util.Optional
@@ -118,12 +119,15 @@ internal class ConnectorRolloutHandlerTest {
   @BeforeEach
   fun reset() {
     clearAllMocks()
+    every { connectorRolloutService.listConnectorRollouts(any()) } returns emptyList()
+    every { actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(any(), any(), any()) } returns Unit
   }
 
-  @Test
-  fun `test getConnectorRollout by id`() {
+  @ParameterizedTest
+  @EnumSource(ConnectorRolloutStrategy::class)
+  fun `test getConnectorRollout by id`(rolloutStrategy: ConnectorRolloutStrategy) {
     val rolloutId = UUID.randomUUID()
-    val expectedRollout = createMockConnectorRollout(rolloutId)
+    val expectedRollout = createMockConnectorRollout(rolloutId, rolloutStrategy = ConnectorEnumRolloutStrategy.fromValue(rolloutStrategy.toString()))
 
     every { connectorRolloutService.getConnectorRollout(rolloutId) } returns expectedRollout
     every { actorDefinitionService.getActorDefinitionVersion(any()) } returns createMockActorDefinitionVersion()
@@ -132,13 +136,18 @@ internal class ConnectorRolloutHandlerTest {
 
     val rolloutRead = connectorRolloutHandler.getConnectorRollout(rolloutId)
 
-    assertEquals(connectorRolloutHelper.buildConnectorRolloutRead(expectedRollout, true), rolloutRead)
+    assertEquals(
+      connectorRolloutHelper.buildConnectorRolloutRead(expectedRollout, rolloutStrategy == ConnectorRolloutStrategy.AUTOMATED),
+      rolloutRead,
+    )
 
     verify {
       connectorRolloutService.getConnectorRollout(rolloutId)
       actorDefinitionService.getActorDefinitionVersion(any())
-      rolloutActorFinder.getActorSelectionInfo(any(), any(), any())
-      rolloutActorFinder.getSyncInfoForPinnedActors(any())
+      if (rolloutStrategy == ConnectorRolloutStrategy.AUTOMATED) {
+        rolloutActorFinder.getActorSelectionInfo(any(), any(), any())
+        rolloutActorFinder.getSyncInfoForPinnedActors(any())
+      }
     }
   }
 
@@ -160,9 +169,7 @@ internal class ConnectorRolloutHandlerTest {
       }
 
     val connectorRolloutRequestBody =
-      createMockConnectorRolloutRequestBody(rolloutId, rolloutStrategy, actorIds, null).apply {
-        this.actorIds = actorIds
-      }
+      createMockConnectorRolloutRequestBody(rolloutId, rolloutStrategy, actorIds, null)
 
     every { connectorRolloutService.getConnectorRollout(any()) } returns initialRollout
     every { actorDefinitionVersionUpdater.createReleaseCandidatePinsForActors(any(), any(), any(), any()) } returns Unit
@@ -225,12 +232,18 @@ internal class ConnectorRolloutHandlerTest {
         retainPinsOnCancellation = true,
       )
     every { connectorRolloutService.getConnectorRollout(any()) } returns initialRollout
+    every { connectorRolloutService.listConnectorRollouts(actorDefinitionId) } returns listOf(initialRollout)
     every { actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(any(), any()) } returns Unit
 
     val finalizedRollout = connectorRolloutHandler.getAndValidateFinalizeRequest(connectorRolloutFinalizeRequestBody)
 
     verify {
       actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(any(), any())
+      actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(
+        actorDefinitionId,
+        listOf(rolloutId.toString()),
+        releaseCandidateVersionId,
+      )
     }
 
     assertEquals(state.toString(), finalizedRollout.state.toString())
@@ -276,6 +289,7 @@ internal class ConnectorRolloutHandlerTest {
 
     verify(exactly = 0) {
       actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(any(), any())
+      actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(any(), any(), any())
     }
 
     assertEquals(state.toString(), finalizedRollout.state.toString())
@@ -322,6 +336,9 @@ internal class ConnectorRolloutHandlerTest {
     verify {
       actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(any(), any())
     }
+    verify(exactly = 0) {
+      actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(any(), any(), any())
+    }
 
     assertEquals(state.toString(), finalizedRollout.state.toString())
     assertEquals(rolloutStrategy.toString(), finalizedRollout.rolloutStrategy.toString())
@@ -367,6 +384,15 @@ internal class ConnectorRolloutHandlerTest {
     verify {
       actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(any(), any())
     }
+    if (state == ConnectorRolloutStateTerminal.SUCCEEDED) {
+      verify {
+        actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(any(), any(), any())
+      }
+    } else {
+      verify(exactly = 0) {
+        actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(any(), any(), any())
+      }
+    }
 
     assertEquals(state.toString(), finalizedRollout.state.toString())
     assertEquals(rolloutStrategy.toString(), finalizedRollout.rolloutStrategy.toString())
@@ -376,6 +402,40 @@ internal class ConnectorRolloutHandlerTest {
       finalizedRollout.updatedAt >= initialRollout.updatedAt,
       "updatedAt from finalizedRollout should be more recent than updatedAt from initialRollout",
     )
+  }
+
+  @Test
+  fun `test finalizeConnectorRollout does not sweep obsolete pins when failed rolled back`() {
+    val rolloutId = UUID.randomUUID()
+    val actorDefinitionId = UUID.randomUUID()
+    val releaseCandidateVersionId = UUID.randomUUID()
+    val initialRollout =
+      createMockConnectorRollout(
+        id = rolloutId,
+        actorDefinitionId = actorDefinitionId,
+        releaseCandidateVersionId = releaseCandidateVersionId,
+      )
+    val finalizeRequest =
+      createMockConnectorRolloutFinalizeRequestBody(
+        rolloutId = rolloutId,
+        state = ConnectorRolloutStateTerminal.FAILED_ROLLED_BACK,
+        rolloutStrategy = ConnectorRolloutStrategy.MANUAL,
+        errorMsg = "error",
+        failedReason = "failure",
+        retainPinsOnCancellation = false,
+      )
+
+    every { connectorRolloutService.getConnectorRollout(rolloutId) } returns initialRollout
+    every { actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(any(), any()) } returns Unit
+
+    connectorRolloutHandler.getAndValidateFinalizeRequest(finalizeRequest)
+
+    verify {
+      actorDefinitionVersionUpdater.removeReleaseCandidatePinsForVersion(actorDefinitionId, releaseCandidateVersionId)
+    }
+    verify(exactly = 0) {
+      actorDefinitionVersionUpdater.removeObsoleteReleaseCandidatePins(any(), any(), any())
+    }
   }
 
   @Test
@@ -409,9 +469,11 @@ internal class ConnectorRolloutHandlerTest {
     verify { actorDefinitionService.getActorDefinitionVersion(actorDefinitionId, DOCKER_IMAGE_TAG) }
   }
 
-  @Test
-  fun `test startConnectorRollout with pin migration`() {
+  @ParameterizedTest
+  @EnumSource(ConnectorRolloutStrategy::class)
+  fun `test startConnectorRollout with pin migration`(rolloutStrategy: ConnectorRolloutStrategy) {
     val rolloutId = UUID.randomUUID()
+    val pinnedActorIds = setOf(UUID.randomUUID(), UUID.randomUUID())
     val connectorRollout = createMockConnectorRollout(rolloutId).apply { this.state = state }
 
     every { connectorRolloutService.getConnectorRollout(rolloutId) } returns connectorRollout
@@ -419,22 +481,35 @@ internal class ConnectorRolloutHandlerTest {
     every { rolloutActorFinder.getActorSelectionInfo(any(), any(), any()) } returns ActorSelectionInfo(listOf(), 0, 0, 0, 0)
     every { rolloutActorFinder.getSyncInfoForPinnedActors(any()) } returns emptyMap()
     every { actorDefinitionService.getActorDefinitionVersion(any()) } returns createMockActorDefinitionVersion()
-    every { actorDefinitionVersionUpdater.migrateReleaseCandidatePins(any(), any(), any(), any()) } just Runs
+    every { actorDefinitionVersionUpdater.getActorsPinnedByRollouts(any(), any()) } returns pinnedActorIds
+    every { rolloutActorFinder.getActorIdsWithFailingLatestJob(any(), any()) } returns emptySet()
+    every { actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(any(), any(), any(), any(), any()) } just Runs
     every { connectorRolloutService.writeConnectorRollout(any()) } returns connectorRollout
 
     connectorRolloutHandler.startConnectorRollout(
-      ConnectorRolloutStartRequestBody()
-        .id(rolloutId)
-        .workflowRunId(UUID.randomUUID().toString())
-        .rolloutStrategy(ConnectorRolloutStrategy.MANUAL)
-        .migratePins(true),
+      ConnectorRolloutStartRequestBody(
+        id = rolloutId,
+        workflowRunId = UUID.randomUUID().toString(),
+        rolloutStrategy = rolloutStrategy,
+        migratePins = true,
+      ),
     )
 
     verify {
       connectorRolloutService.getConnectorRollout(rolloutId)
-      actorDefinitionVersionUpdater.migrateReleaseCandidatePins(any(), any(), any(), any())
-      rolloutActorFinder.getActorSelectionInfo(any(), any(), any())
-      rolloutActorFinder.getSyncInfoForPinnedActors(any())
+      actorDefinitionVersionUpdater.getActorsPinnedByRollouts(any(), any())
+      rolloutActorFinder.getActorIdsWithFailingLatestJob(any(), any())
+      actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(
+        connectorRollout.actorDefinitionId,
+        emptyList(),
+        pinnedActorIds,
+        connectorRollout.id.toString(),
+        connectorRollout.releaseCandidateVersionId,
+      )
+      if (rolloutStrategy == ConnectorRolloutStrategy.AUTOMATED) {
+        rolloutActorFinder.getActorSelectionInfo(any(), any(), any())
+        rolloutActorFinder.getSyncInfoForPinnedActors(any())
+      }
       actorDefinitionService.getActorDefinitionVersion(any())
       connectorRolloutService.listConnectorRollouts(any())
       connectorRolloutService.writeConnectorRollout(any())
@@ -442,9 +517,98 @@ internal class ConnectorRolloutHandlerTest {
   }
 
   @Test
-  fun `test startConnectorRollout without pin migration`() {
+  fun `test startConnectorRollout excludes actors with failing latest syncs from migration`() {
     val rolloutId = UUID.randomUUID()
-    val connectorRollout = createMockConnectorRollout(rolloutId).apply { this.state = state }
+    val previousRolloutId = UUID.randomUUID()
+    val failingActorIds = setOf(UUID.randomUUID())
+    val passingActorIds = setOf(UUID.randomUUID())
+    val pinnedActorIds = failingActorIds + passingActorIds
+    val connectorRollout = createMockConnectorRollout(rolloutId)
+    val previousRollout = createMockConnectorRollout(previousRolloutId)
+
+    every { connectorRolloutService.getConnectorRollout(rolloutId) } returns connectorRollout
+    every { connectorRolloutService.listConnectorRollouts(connectorRollout.actorDefinitionId) } returns listOf(previousRollout)
+    every { rolloutActorFinder.getActorSelectionInfo(any(), any(), any()) } returns ActorSelectionInfo(listOf(), 0, 0, 0, 0)
+    every { rolloutActorFinder.getSyncInfoForPinnedActors(any()) } returns emptyMap()
+    every { actorDefinitionService.getActorDefinitionVersion(any()) } returns createMockActorDefinitionVersion()
+    every { actorDefinitionVersionUpdater.getActorsPinnedByRollouts(any(), any()) } returns pinnedActorIds
+    every { rolloutActorFinder.getActorIdsWithFailingLatestJob(any(), any()) } returns failingActorIds
+    every { actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(any(), any(), any(), any(), any()) } just Runs
+    every { connectorRolloutService.writeConnectorRollout(any()) } returns connectorRollout
+
+    connectorRolloutHandler.startConnectorRollout(
+      ConnectorRolloutStartRequestBody(
+        id = rolloutId,
+        workflowRunId = UUID.randomUUID().toString(),
+        rolloutStrategy = ConnectorRolloutStrategy.MANUAL,
+        migratePins = true,
+      ),
+    )
+
+    verify {
+      actorDefinitionVersionUpdater.getActorsPinnedByRollouts(
+        connectorRollout.actorDefinitionId,
+        listOf(previousRolloutId.toString()),
+      )
+      rolloutActorFinder.getActorIdsWithFailingLatestJob(connectorRollout, pinnedActorIds.toList())
+      actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(
+        connectorRollout.actorDefinitionId,
+        listOf(previousRolloutId.toString()),
+        passingActorIds,
+        connectorRollout.id.toString(),
+        connectorRollout.releaseCandidateVersionId,
+      )
+    }
+  }
+
+  @Test
+  fun `test startConnectorRollout excludes all pinned actors when all latest syncs fail`() {
+    val rolloutId = UUID.randomUUID()
+    val previousRolloutId = UUID.randomUUID()
+    val failingActorIds = setOf(UUID.randomUUID(), UUID.randomUUID())
+    val connectorRollout = createMockConnectorRollout(rolloutId)
+    val previousRollout = createMockConnectorRollout(previousRolloutId)
+    val rolloutOrigins = listOf(previousRolloutId.toString())
+
+    every { connectorRolloutService.getConnectorRollout(rolloutId) } returns connectorRollout
+    every { connectorRolloutService.listConnectorRollouts(connectorRollout.actorDefinitionId) } returns listOf(previousRollout)
+    every { rolloutActorFinder.getActorSelectionInfo(any(), any(), any()) } returns ActorSelectionInfo(listOf(), 0, 0, 0, 0)
+    every { rolloutActorFinder.getSyncInfoForPinnedActors(any()) } returns emptyMap()
+    every { actorDefinitionService.getActorDefinitionVersion(any()) } returns createMockActorDefinitionVersion()
+    every { actorDefinitionVersionUpdater.getActorsPinnedByRollouts(any(), any()) } returns failingActorIds
+    every { rolloutActorFinder.getActorIdsWithFailingLatestJob(any(), any()) } returns failingActorIds
+    every { actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(any(), any(), any(), any(), any()) } just Runs
+    every { connectorRolloutService.writeConnectorRollout(any()) } returns connectorRollout
+
+    connectorRolloutHandler.startConnectorRollout(
+      ConnectorRolloutStartRequestBody(
+        id = rolloutId,
+        workflowRunId = UUID.randomUUID().toString(),
+        rolloutStrategy = ConnectorRolloutStrategy.MANUAL,
+        migratePins = true,
+      ),
+    )
+
+    verify {
+      actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(
+        connectorRollout.actorDefinitionId,
+        rolloutOrigins,
+        emptySet(),
+        connectorRollout.id.toString(),
+        connectorRollout.releaseCandidateVersionId,
+      )
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(ConnectorRolloutStrategy::class)
+  fun `test startConnectorRollout without pin migration`(rolloutStrategy: ConnectorRolloutStrategy) {
+    val rolloutId = UUID.randomUUID()
+    val connectorRollout =
+      createMockConnectorRollout(rolloutId, rolloutStrategy = ConnectorEnumRolloutStrategy.fromValue(rolloutStrategy.toString())).apply {
+        this.state =
+          state
+      }
 
     every { connectorRolloutService.getConnectorRollout(rolloutId) } returns connectorRollout
     every { connectorRolloutService.listConnectorRollouts(any()) } returns emptyList()
@@ -454,21 +618,24 @@ internal class ConnectorRolloutHandlerTest {
     every { connectorRolloutService.writeConnectorRollout(any()) } returns connectorRollout
 
     connectorRolloutHandler.startConnectorRollout(
-      ConnectorRolloutStartRequestBody()
-        .id(rolloutId)
-        .workflowRunId(UUID.randomUUID().toString())
-        .rolloutStrategy(ConnectorRolloutStrategy.MANUAL)
-        .migratePins(false),
+      ConnectorRolloutStartRequestBody(
+        id = rolloutId,
+        workflowRunId = UUID.randomUUID().toString(),
+        rolloutStrategy = rolloutStrategy,
+        migratePins = false,
+      ),
     )
 
     verify(exactly = 0) {
-      actorDefinitionVersionUpdater.migrateReleaseCandidatePins(any(), any(), any(), any())
+      actorDefinitionVersionUpdater.migrateReleaseCandidatePinsForActors(any(), any(), any(), any(), any())
       connectorRolloutService.listConnectorRollouts(any())
     }
     verify {
       connectorRolloutService.getConnectorRollout(rolloutId)
-      rolloutActorFinder.getActorSelectionInfo(any(), any(), any())
-      rolloutActorFinder.getSyncInfoForPinnedActors(any())
+      if (rolloutStrategy == ConnectorRolloutStrategy.AUTOMATED) {
+        rolloutActorFinder.getActorSelectionInfo(any(), any(), any())
+        rolloutActorFinder.getSyncInfoForPinnedActors(any())
+      }
       actorDefinitionService.getActorDefinitionVersion(any())
       connectorRolloutService.writeConnectorRollout(any())
     }
@@ -484,10 +651,11 @@ internal class ConnectorRolloutHandlerTest {
 
     val result =
       connectorRolloutHandler.getAndValidateStartRequest(
-        ConnectorRolloutStartRequestBody()
-          .id(rolloutId)
-          .workflowRunId(UUID.randomUUID().toString())
-          .rolloutStrategy(ConnectorRolloutStrategy.MANUAL),
+        ConnectorRolloutStartRequestBody(
+          id = rolloutId,
+          workflowRunId = UUID.randomUUID().toString(),
+          rolloutStrategy = ConnectorRolloutStrategy.MANUAL,
+        ),
       )
 
     assertEquals(connectorRollout, result)
@@ -512,10 +680,11 @@ internal class ConnectorRolloutHandlerTest {
 
     val result =
       connectorRolloutHandler.getAndValidateStartRequest(
-        ConnectorRolloutStartRequestBody()
-          .id(rolloutId)
-          .workflowRunId(runId)
-          .rolloutStrategy(rolloutStrategy),
+        ConnectorRolloutStartRequestBody(
+          id = rolloutId,
+          workflowRunId = runId,
+          rolloutStrategy = rolloutStrategy,
+        ),
       )
 
     assertEquals(connectorRollout.workflowRunId, result.workflowRunId)
@@ -882,11 +1051,12 @@ internal class ConnectorRolloutHandlerTest {
     actorIds: List<UUID>?,
     targetPercentage: Int?,
   ): ConnectorRolloutRequestBody =
-    ConnectorRolloutRequestBody()
-      .id(rolloutId)
-      .rolloutStrategy(rolloutStrategy)
-      .actorIds(actorIds)
-      .targetPercentage(targetPercentage)
+    ConnectorRolloutRequestBody(
+      id = rolloutId,
+      rolloutStrategy = rolloutStrategy,
+      actorIds = actorIds,
+      targetPercentage = targetPercentage,
+    )
 
   private fun createMockConnectorRolloutFinalizeRequestBody(
     rolloutId: UUID,
@@ -896,13 +1066,14 @@ internal class ConnectorRolloutHandlerTest {
     failedReason: String,
     retainPinsOnCancellation: Boolean,
   ): ConnectorRolloutFinalizeRequestBody =
-    ConnectorRolloutFinalizeRequestBody()
-      .id(rolloutId)
-      .state(state)
-      .rolloutStrategy(rolloutStrategy)
-      .errorMsg(errorMsg)
-      .failedReason(failedReason)
-      .retainPinsOnCancellation(retainPinsOnCancellation)
+    ConnectorRolloutFinalizeRequestBody(
+      id = rolloutId,
+      state = state,
+      rolloutStrategy = rolloutStrategy,
+      errorMsg = errorMsg,
+      failedReason = failedReason,
+      retainPinsOnCancellation = retainPinsOnCancellation,
+    )
 
   private fun createMockActorDefinitionVersion(): ActorDefinitionVersion =
     ActorDefinitionVersion()

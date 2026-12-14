@@ -1,13 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.entitlements
 
-import io.airbyte.commons.license.ActiveAirbyteLicense
-import io.airbyte.commons.license.annotation.RequiresAirbyteProEnabled
 import io.airbyte.config.ActorType
+import io.airbyte.domain.models.OrganizationId
 import io.airbyte.featureflag.AllowConfigTemplateEndpoints
+import io.airbyte.featureflag.AllowDataplaneAndDataplaneGroupManagement
 import io.airbyte.featureflag.DestinationDefinition
 import io.airbyte.featureflag.EnableSsoConfigUpdate
 import io.airbyte.featureflag.FeatureFlagClient
@@ -24,16 +24,18 @@ import java.util.UUID
 @Deprecated("Please use EntitlementService in place of this")
 interface EntitlementProvider {
   fun hasEnterpriseConnectorEntitlements(
-    organizationId: UUID,
+    organizationId: OrganizationId,
     actorType: ActorType,
     actorDefinitionIds: List<UUID>,
   ): Map<UUID, Boolean>
 
-  fun hasConfigTemplateEntitlements(organizationId: UUID): Boolean
+  fun hasConfigTemplateEntitlements(organizationId: OrganizationId): Boolean
 
-  fun hasDestinationObjectStorageEntitlement(organizationId: UUID): Boolean
+  fun hasDestinationObjectStorageEntitlement(organizationId: OrganizationId): Boolean
 
-  fun hasSsoConfigUpdateEntitlement(organizationId: UUID): Boolean
+  fun hasSsoConfigUpdateEntitlement(organizationId: OrganizationId): Boolean
+
+  fun hasManageDataplanesAndDataplaneGroupsEntitlement(organizationId: OrganizationId): Boolean
 }
 
 /**
@@ -42,46 +44,18 @@ interface EntitlementProvider {
 @Singleton
 class DefaultEntitlementProvider : EntitlementProvider {
   override fun hasEnterpriseConnectorEntitlements(
-    organizationId: UUID,
+    organizationId: OrganizationId,
     actorType: ActorType,
     actorDefinitionIds: List<UUID>,
   ): Map<UUID, Boolean> = actorDefinitionIds.associateWith { _ -> false }
 
-  override fun hasConfigTemplateEntitlements(organizationId: UUID): Boolean = false
+  override fun hasConfigTemplateEntitlements(organizationId: OrganizationId): Boolean = false
 
-  override fun hasDestinationObjectStorageEntitlement(organizationId: UUID): Boolean = false
+  override fun hasDestinationObjectStorageEntitlement(organizationId: OrganizationId): Boolean = false
 
-  override fun hasSsoConfigUpdateEntitlement(organizationId: UUID): Boolean = false
-}
+  override fun hasSsoConfigUpdateEntitlement(organizationId: OrganizationId): Boolean = false
 
-/**
- * An [EntitlementProvider] for Airbyte Enterprise edition, which uses the active license to determine access.
- */
-@Singleton
-@Replaces(DefaultEntitlementProvider::class)
-@RequiresAirbyteProEnabled
-class EnterpriseEntitlementProvider(
-  private val activeLicense: ActiveAirbyteLicense,
-) : EntitlementProvider {
-  override fun hasEnterpriseConnectorEntitlements(
-    organizationId: UUID,
-    actorType: ActorType,
-    actorDefinitionIds: List<UUID>,
-  ): Map<UUID, Boolean> {
-    activeLicense.license?.let { license ->
-      return actorDefinitionIds.associateWith {
-        license.enterpriseConnectorIds.contains(it)
-      }
-    }
-
-    return actorDefinitionIds.associateWith { _ -> false }
-  }
-
-  override fun hasConfigTemplateEntitlements(organizationId: UUID): Boolean = activeLicense.license?.isEmbedded ?: false
-
-  override fun hasDestinationObjectStorageEntitlement(organizationId: UUID): Boolean = true
-
-  override fun hasSsoConfigUpdateEntitlement(organizationId: UUID): Boolean = false
+  override fun hasManageDataplanesAndDataplaneGroupsEntitlement(organizationId: OrganizationId): Boolean = false
 }
 
 /**
@@ -94,13 +68,13 @@ class CloudEntitlementProvider(
   private val featureFlagClient: FeatureFlagClient,
 ) : EntitlementProvider {
   private fun hasEnterpriseConnector(
-    organizationId: UUID,
+    organizationId: OrganizationId,
     actorType: ActorType,
     actorDefinitionId: UUID,
   ): Boolean {
     val contexts =
       listOf(
-        Organization(organizationId),
+        Organization(organizationId.value),
         when (actorType) {
           ActorType.SOURCE -> SourceDefinition(actorDefinitionId)
           ActorType.DESTINATION -> DestinationDefinition(actorDefinitionId)
@@ -111,17 +85,23 @@ class CloudEntitlementProvider(
   }
 
   override fun hasEnterpriseConnectorEntitlements(
-    organizationId: UUID,
+    organizationId: OrganizationId,
     actorType: ActorType,
     actorDefinitionIds: List<UUID>,
   ): Map<UUID, Boolean> = actorDefinitionIds.associateWith { hasEnterpriseConnector(organizationId, actorType, it) }
 
-  override fun hasConfigTemplateEntitlements(organizationId: UUID): Boolean =
-    featureFlagClient.boolVariation(AllowConfigTemplateEndpoints, Organization(organizationId))
+  override fun hasConfigTemplateEntitlements(organizationId: OrganizationId): Boolean =
+    featureFlagClient.boolVariation(AllowConfigTemplateEndpoints, Organization(organizationId.value))
 
-  override fun hasDestinationObjectStorageEntitlement(organizationId: UUID): Boolean =
-    featureFlagClient.boolVariation(flag = LicenseAllowDestinationObjectStorageConfig, Organization(organizationId))
+  override fun hasDestinationObjectStorageEntitlement(organizationId: OrganizationId): Boolean =
+    featureFlagClient.boolVariation(flag = LicenseAllowDestinationObjectStorageConfig, Organization(organizationId.value))
 
-  override fun hasSsoConfigUpdateEntitlement(organizationId: UUID): Boolean =
-    featureFlagClient.boolVariation(EnableSsoConfigUpdate, Organization(organizationId))
+  override fun hasSsoConfigUpdateEntitlement(organizationId: OrganizationId): Boolean =
+    featureFlagClient.boolVariation(EnableSsoConfigUpdate, Organization(organizationId.value))
+
+  override fun hasManageDataplanesAndDataplaneGroupsEntitlement(organizationId: OrganizationId): Boolean =
+    featureFlagClient.boolVariation(
+      AllowDataplaneAndDataplaneGroupManagement,
+      Organization(organizationId.value),
+    )
 }

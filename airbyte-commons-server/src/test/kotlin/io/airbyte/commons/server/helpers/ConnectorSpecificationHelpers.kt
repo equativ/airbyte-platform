@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.helpers
@@ -8,7 +8,6 @@ import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.json.Jsons.deserialize
 import io.airbyte.protocol.models.v0.AdvancedAuth
 import io.airbyte.protocol.models.v0.ConnectorSpecification
-import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
 import java.nio.file.Files
@@ -25,7 +24,6 @@ object ConnectorSpecificationHelpers {
     )
   private const val DOCUMENTATION_URL = "https://airbyte.io"
 
-  @Throws(IOException::class)
   fun generateConnectorSpecification(): ConnectorSpecification {
     val path =
       Paths.get(
@@ -46,7 +44,6 @@ object ConnectorSpecificationHelpers {
     }
   }
 
-  @Throws(IOException::class)
   fun generateAdvancedAuthConnectorSpecification(): ConnectorSpecification? {
     val advancedAuthPath =
       Paths.get(
@@ -69,7 +66,6 @@ object ConnectorSpecificationHelpers {
     }
   }
 
-  @Throws(IOException::class)
   fun generateNestedAdvancedAuthConnectorSpecification(): ConnectorSpecification? {
     val advancedAuthPath =
       Paths.get(

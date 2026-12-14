@@ -7,6 +7,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import omit from "lodash/omit";
 import { useCallback } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 import { useNavigate } from "react-router-dom";
@@ -15,12 +16,12 @@ import { ExternalLink } from "components/ui/Link";
 
 import { useCurrentConnectionId } from "area/connection/utils/useCurrentConnectionId";
 import { useCurrentWorkspaceId } from "area/workspace/utils";
+import { CloudSettingsRoutePaths } from "cloud/views/settings/routePaths";
 import { useFormatError } from "core/errors";
 import { getFrequencyFromScheduleData, useAnalyticsService, Action, Namespace } from "core/services/analytics";
+import { useNotificationService } from "core/services/Notification";
 import { trackError } from "core/utils/datadog";
 import { links } from "core/utils/links";
-import { useNotificationService } from "hooks/services/Notification";
-import { CloudSettingsRoutePaths } from "packages/cloud/views/settings/routePaths";
 import { RoutePaths } from "pages/routePaths";
 
 import { useCurrentWorkspace, useInvalidateWorkspaceStateQuery } from "./workspaces";
@@ -57,7 +58,6 @@ import {
   ConnectionScheduleData,
   ConnectionScheduleType,
   ConnectionStateCreateOrUpdate,
-  ConnectionStatusesRead,
   ConnectionStatusRead,
   ConnectionStream,
   ConnectionSyncStatus,
@@ -81,7 +81,8 @@ import { useSuspenseQuery } from "../useSuspenseQuery";
 
 export const connectionsKeys = {
   all: [SCOPE_WORKSPACE, "connections"] as const,
-  lists: (filters: Array<string | string[]> = []) => [...connectionsKeys.all, "list", ...filters],
+  lists: () => [...connectionsKeys.all, "list"],
+  list: (filters: Array<string | string[]> = []) => [...connectionsKeys.lists(), "list", ...filters],
   detail: (connectionId: string) => [...connectionsKeys.all, "details", connectionId] as const,
   dataHistory: (connectionId: string, jobCount?: number) =>
     [...connectionsKeys.all, "dataHistory", connectionId, ...(jobCount == null ? [] : [jobCount])] as const,
@@ -112,6 +113,8 @@ export const connectionsKeys = {
     ] as const,
   event: (eventId: string) => [...connectionsKeys.all, "event", eventId] as const,
   statusCounts: (workspaceId: string) => [...connectionsKeys.all, "statusCounts", workspaceId] as const,
+  firstBetween: (sourceId: string, destinationId: string) =>
+    [...connectionsKeys.all, "firstBetween", sourceId, destinationId] as const,
 };
 
 export interface ConnectionValues {
@@ -133,6 +136,7 @@ export interface CreateConnectionProps {
   destinationDefinition?: { name: string; destinationDefinitionId: string };
   sourceCatalogId?: string;
   destinationCatalogId?: string;
+  isDataActivationConnection?: boolean;
 }
 
 export const useListConnectionEventsInfinite = (
@@ -337,51 +341,64 @@ export const useCreateConnection = () => {
       destinationDefinition,
       sourceCatalogId,
       destinationCatalogId,
+      isDataActivationConnection = false,
     }: CreateConnectionProps) => {
-      const response = await webBackendCreateConnection(
-        {
-          sourceId: source.sourceId,
-          destinationId: destination.destinationId,
-          ...values,
-          status: "active",
-          sourceCatalogId,
-          destinationCatalogId,
-        },
-        requestOptions
-      );
-
-      const enabledStreams = values.syncCatalog.streams
-        .map((stream) => stream.config?.selected && stream.stream?.name)
-        .filter(Boolean);
-
-      analyticsService.track(Namespace.CONNECTION, Action.CREATE, {
-        actionDescription: "New connection created",
-        frequency: getFrequencyFromScheduleData(values.scheduleData),
-        connector_source_definition: source?.sourceName,
-        connector_source_definition_id: sourceDefinition?.sourceDefinitionId,
-        connector_destination_definition: destination?.destinationName,
-        connector_destination_definition_id: destinationDefinition?.destinationDefinitionId,
-        available_streams: values.syncCatalog.streams.length,
-        enabled_streams: enabledStreams.length,
-        enabled_streams_list: JSON.stringify(enabledStreams),
-        connection_id: response.connectionId,
-      });
-
-      return response;
-    },
-    {
-      onSuccess: (data) => {
-        queryClient.setQueryData(
-          connectionsKeys.lists(),
-          (connectionList: WebBackendConnectionReadList | undefined) => ({
-            ...connectionList,
-            // TODO: not sure this is correct, as we would need to place the new connection in the right place in the
-            // list. Might be easier to just invalidate the query
-            connections: [{ ...(data as WebBackendConnectionListItem) }, ...(connectionList?.connections ?? [])],
-          })
+      try {
+        const response = await webBackendCreateConnection(
+          {
+            sourceId: source.sourceId,
+            destinationId: destination.destinationId,
+            // Semantic search is not a connection field. The create form saves it after create.
+            ...omit(values, "geography", "semanticSearch"),
+            status: "active",
+            sourceCatalogId,
+            destinationCatalogId,
+          },
+          requestOptions
         );
 
+        const enabledStreams = values.syncCatalog.streams
+          .map((stream) => stream.config?.selected && stream.stream?.name)
+          .filter(Boolean);
+
+        analyticsService.track(Namespace.CONNECTION, Action.CREATE, {
+          actionDescription: "New connection created",
+          frequency: getFrequencyFromScheduleData(values.scheduleData),
+          connector_source_definition: source?.sourceName,
+          connector_source_definition_id: sourceDefinition?.sourceDefinitionId,
+          connector_destination_definition: destination?.destinationName,
+          connector_destination_definition_id: destinationDefinition?.destinationDefinitionId,
+          available_streams: values.syncCatalog.streams.length,
+          enabled_streams: enabledStreams.length,
+          enabled_streams_list: JSON.stringify(enabledStreams),
+          connection_id: response.connectionId,
+          is_data_activation_connection: isDataActivationConnection,
+        });
+
+        return response;
+      } catch (e) {
+        analyticsService.track(Namespace.CONNECTION, Action.CREATE_FAILURE, {
+          actionDescription: "Connection creation failure",
+          source_id: source.sourceId,
+          source_catalog_id: sourceCatalogId,
+          source_definition_id: sourceDefinition?.sourceDefinitionId,
+          destination_id: destination.destinationId,
+          destination_catalog_id: destinationCatalogId,
+          destination_definition_id: destinationDefinition?.destinationDefinitionId,
+          error_message: e instanceof Error ? e.message : "unknown",
+          error_status: e instanceof HttpError ? e.status : "unknown",
+          is_data_activation_connection: isDataActivationConnection,
+        });
+        throw e;
+      }
+    },
+    {
+      onSuccess: (_connection, { source, destination }) => {
+        queryClient.resetQueries({ queryKey: connectionsKeys.lists() });
         invalidateWorkspaceSummary();
+        // Returning the promise makes `mutateAsync` wait for this refresh, so `useFirstConnectionBetween` finds the new
+        // connection before the create resolves.
+        return queryClient.invalidateQueries(connectionsKeys.firstBetween(source.sourceId, destination.destinationId));
       },
     }
   );
@@ -450,7 +467,7 @@ export const useUpdateConnectionOptimistically = () => {
 
       return {
         pageParams: oldData.pageParams,
-        pages: oldData.pages.map((page) => {
+        pages: oldData.pages?.map((page) => {
           return {
             connectionsByConnectorId: page.connectionsByConnectorId,
             connections: page.connections.map((connection) =>
@@ -516,23 +533,32 @@ export const useUpdateConnection = () => {
   const { registerNotification } = useNotificationService();
 
   return useMutation(
-    (connectionUpdate: WebBackendConnectionUpdate) => webBackendUpdateConnection(connectionUpdate, requestOptions),
+    (connectionUpdate: WebBackendConnectionUpdate) =>
+      webBackendUpdateConnection(omit(connectionUpdate, "geography"), requestOptions),
     {
       onSuccess: (updatedConnection) => {
         queryClient.setQueryData(connectionsKeys.detail(updatedConnection.connectionId), updatedConnection);
         // Update the connection inside the connections list response
-        queryClient.setQueryData(
+        queryClient.setQueriesData(
           connectionsKeys.lists(),
-          (connectionList: WebBackendConnectionReadList | undefined) => {
+          (oldData: InfiniteData<WebBackendConnectionReadList> | undefined) => {
+            if (!oldData) {
+              return oldData;
+            }
             return {
-              ...connectionList,
-              connections:
-                connectionList?.connections.map((connection) => {
+              ...oldData,
+              pages: oldData.pages?.map((page) => ({
+                ...page,
+                connections: page.connections.map((connection) => {
                   if (connection.connectionId === updatedConnection.connectionId) {
-                    return updatedConnection as WebBackendConnectionListItem;
+                    return {
+                      ...connection,
+                      ...updatedConnection,
+                    };
                   }
                   return connection;
-                }) ?? [],
+                }),
+              })),
             };
           }
         );
@@ -633,7 +659,22 @@ interface ConnectionListFilters {
   sourceDefinitionIds: string[];
   destinationDefinitionIds: string[];
   tagIds: string[];
+  onDemandEnabled?: boolean | null;
 }
+
+/**
+ * Returns the cursor for the next page of a connection list: the last connection ID of a full page. Returns
+ * undefined when the page is empty or shorter than its page size, because no more pages exist.
+ */
+export const getNextConnectionListCursor = (lastPage: WebBackendConnectionReadList) => {
+  if (
+    (lastPage.page_size !== undefined && lastPage.connections.length < lastPage.page_size) ||
+    lastPage.connections.length === 0
+  ) {
+    return undefined;
+  }
+  return lastPage.connections.at(-1)?.connectionId;
+};
 
 export const useConnectionList = ({
   sourceId,
@@ -648,7 +689,7 @@ export const useConnectionList = ({
   const requestOptions = useRequestOptions();
 
   // Create a comprehensive query key that includes all filter parameters
-  const queryKey = connectionsKeys.lists([
+  const queryKey = connectionsKeys.list([
     ...(sourceId ? [`source-${sourceId.join(",")}`] : []),
     ...(destinationId ? [`destination-${destinationId.join(",")}`] : []),
     ...(filters?.search ? [`search-${filters.search}`] : []),
@@ -657,6 +698,9 @@ export const useConnectionList = ({
     ...(filters?.sourceDefinitionIds?.length ? [`sourceDef-${filters.sourceDefinitionIds.join(",")}`] : []),
     ...(filters?.destinationDefinitionIds?.length ? [`destDef-${filters.destinationDefinitionIds.join(",")}`] : []),
     ...(filters?.tagIds?.length ? [`tags-${filters.tagIds.join(",")}`] : []),
+    ...(filters?.onDemandEnabled !== undefined && filters?.onDemandEnabled !== null
+      ? [`onDemand-${filters.onDemandEnabled}`]
+      : []),
     `sort-${sortKey}`,
     `pageSize-${pageSize}`,
   ]);
@@ -679,22 +723,32 @@ export const useConnectionList = ({
             statuses: filters.status ? [filters.status] : undefined,
             states: filters.state ? [filters.state] : undefined,
             tagIds: filters.tagIds,
+            ...(filters.onDemandEnabled != null && { onDemandEnabled: filters.onDemandEnabled }),
           },
         },
         requestOptions
       ),
     {
-      getNextPageParam: (lastPage) => {
-        if (
-          (lastPage.page_size !== undefined && lastPage.connections.length < lastPage.page_size) ||
-          lastPage.connections.length === 0
-        ) {
-          return undefined;
-        }
-        return lastPage.connections.at(-1)?.connectionId;
-      },
+      getNextPageParam: getNextConnectionListCursor,
     }
   );
+};
+
+/**
+ * The first connection from the source to the destination, or `null` when none exists. The key is outside `lists()`,
+ * because the list updaters expect pages. Creating a connection refreshes it before the create resolves.
+ */
+export const useFirstConnectionBetween = (sourceId: string, destinationId: string) => {
+  const { workspaceId } = useCurrentWorkspace();
+  const requestOptions = useRequestOptions();
+
+  return useSuspenseQuery(connectionsKeys.firstBetween(sourceId, destinationId), async () => {
+    const { connections } = await webBackendListConnectionsForWorkspace(
+      { workspaceId, sourceId: [sourceId], destinationId: [destinationId], pageSize: 1 },
+      requestOptions
+    );
+    return connections.at(0) ?? null;
+  });
 };
 
 export const useWorkspaceConnectionStatusCounts = (workspaceId: string) => {
@@ -702,7 +756,7 @@ export const useWorkspaceConnectionStatusCounts = (workspaceId: string) => {
   const REFETCH_CONNECTION_LIST_INTERVAL = 60_000;
 
   return useQuery(
-    connectionsKeys.lists([`workspace-${workspaceId}`]),
+    connectionsKeys.list([`workspace-${workspaceId}`]),
     async (): Promise<{ pendingCount: number; successCount: number; failedCount: number }> => {
       const { connections } = await webBackendListConnectionsForWorkspace({ workspaceId }, requestOptions);
 
@@ -808,29 +862,6 @@ export const useListConnectionsStatuses = (connectionIds: string[]) => {
   );
 };
 
-export const useListConnectionsStatusesAsync = (connectionIds: string[], enabled: boolean = true) => {
-  const requestOptions = useRequestOptions();
-  const queryKey = connectionsKeys.statuses(connectionIds);
-
-  return (
-    useQuery(queryKey, async () => getConnectionStatuses({ connectionIds }, requestOptions), {
-      enabled,
-      refetchInterval: CONNECTION_STATUS_REFETCH_INTERVAL,
-    }) ?? []
-  );
-};
-
-export const useGetCachedConnectionStatusesById = (connectionIds: string[]) => {
-  const queryClient = useQueryClient();
-  const queryData = queryClient.getQueriesData<ConnectionStatusesRead>(connectionsKeys.statuses());
-  const allStatuses = queryData.flatMap(([_, data]) => data ?? []);
-
-  return connectionIds.reduce<Record<string, ConnectionStatusRead | undefined>>((acc, connectionId) => {
-    acc[connectionId] = allStatuses.find((status) => status.connectionId === connectionId);
-    return acc;
-  }, {});
-};
-
 export const useSetConnectionStatusActiveJob = () => {
   const queryClient = useQueryClient();
 
@@ -877,7 +908,7 @@ export const useGetConnectionStatusesCounts = () => {
   const workspaceId = useCurrentWorkspaceId();
   const requestOptions = useRequestOptions();
 
-  return useQuery(connectionsKeys.statusCounts(workspaceId), () =>
+  return useQuery(connectionsKeys.statusCounts(workspaceId), async () =>
     webBackendGetConnectionStatusCounts({ workspaceId }, requestOptions)
   );
 };
@@ -897,7 +928,7 @@ export const useGetWorkspacesStatusesCounts = (
       }),
       staleTime: 1000 * 60, // 1 minute
       cacheTime: 1000 * 60 * 2, // 2 minutes
-      refetchInterval: options?.refetchInterval ? 1000 * 60 : undefined, // 1 minute if enabled
+      refetchInterval: 1000 * 60,
       enabled: options?.enabled ?? true,
     })),
   });

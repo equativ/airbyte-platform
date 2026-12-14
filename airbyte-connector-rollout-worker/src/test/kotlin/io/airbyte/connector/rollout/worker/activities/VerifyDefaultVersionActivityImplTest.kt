@@ -1,6 +1,8 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
+
+package io.airbyte.connector.rollout.worker.activities
 
 import io.airbyte.api.client.AirbyteApiClient
 import io.airbyte.api.client.generated.ActorDefinitionVersionApi
@@ -8,7 +10,6 @@ import io.airbyte.api.client.model.generated.ActorDefinitionVersionRead
 import io.airbyte.api.client.model.generated.SupportState
 import io.airbyte.config.ConnectorEnumRolloutStrategy
 import io.airbyte.connector.rollout.shared.models.ConnectorRolloutActivityInputVerifyDefaultVersion
-import io.airbyte.connector.rollout.worker.activities.VerifyDefaultVersionActivityImpl
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -16,12 +17,13 @@ import io.mockk.mockk
 import io.mockk.spyk
 import io.mockk.verify
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.util.UUID
 
-class VerifyDefaultVersionActivityImplTest {
+internal class VerifyDefaultVersionActivityImplTest {
   private lateinit var airbyteApiClient: AirbyteApiClient
   private lateinit var actorDefinitionVersionApi: ActorDefinitionVersionApi
   private lateinit var verifyDefaultVersionActivity: VerifyDefaultVersionActivityImpl
@@ -184,6 +186,6 @@ class VerifyDefaultVersionActivityImplTest {
       }
 
     verify(atLeast = 1) { actorDefinitionVersionApi.getActorDefinitionVersionDefault(any()) }
-    assert(exception.message!!.contains("Timed out"))
+    assertTrue(exception.message!!.contains("Timed out"))
   }
 }

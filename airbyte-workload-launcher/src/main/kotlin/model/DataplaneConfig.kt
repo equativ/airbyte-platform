@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.model
@@ -12,4 +12,8 @@ data class DataplaneConfig(
   val dataplaneEnabled: Boolean,
   val dataplaneGroupId: UUID,
   val dataplaneGroupName: String,
+  // Nullable for backwards compatibility.
+  // This field was added later, so if we run against an older control-plane,
+  // the CP will not return org ID.
+  val organizationId: UUID?,
 )

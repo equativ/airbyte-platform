@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.models
@@ -15,6 +15,7 @@ data class SidecarInput(
   val integrationLauncherConfig: IntegrationLauncherConfig,
   val operationType: OperationType,
   val logPath: String,
+  val logDeliveryMode: String? = null,
 ) {
   enum class OperationType {
     CHECK,

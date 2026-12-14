@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.repositories
@@ -136,7 +136,7 @@ class SecretReferenceRepositoryTest : AbstractConfigRepositoryTest() {
 
     val secretReference2 =
       SecretReference(
-        secretConfigId = persistedSecretConfig.id!!,
+        secretConfigId = persistedSecretConfig.id,
         scopeType = SecretReferenceScopeType.secret_storage,
         scopeId = secretStorageId,
         hydrationPath = "$.foo.bar",
@@ -147,7 +147,7 @@ class SecretReferenceRepositoryTest : AbstractConfigRepositoryTest() {
     assertThrows<DataAccessException> {
       secretReferenceRepository.save(
         SecretReference(
-          secretConfigId = persistedSecretConfig.id!!,
+          secretConfigId = persistedSecretConfig.id,
           scopeType = SecretReferenceScopeType.secret_storage,
           scopeId = secretStorageId,
           hydrationPath = "$.foo.bar",
@@ -159,7 +159,7 @@ class SecretReferenceRepositoryTest : AbstractConfigRepositoryTest() {
     assertThrows<DataAccessException> {
       secretReferenceRepository.save(
         SecretReference(
-          secretConfigId = persistedSecretConfig.id!!,
+          secretConfigId = persistedSecretConfig.id,
           scopeType = SecretReferenceScopeType.secret_storage,
           scopeId = secretStorageId,
           hydrationPath = null,
@@ -214,7 +214,7 @@ class SecretReferenceRepositoryTest : AbstractConfigRepositoryTest() {
 
     val secretRef2 =
       SecretReference(
-        secretConfigId = persistedSecretConfig.id!!,
+        secretConfigId = persistedSecretConfig.id,
         scopeType = SecretReferenceScopeType.actor,
         scopeId = actorId,
         hydrationPath = "$.foo.baz",
@@ -223,7 +223,7 @@ class SecretReferenceRepositoryTest : AbstractConfigRepositoryTest() {
 
     val secretRef3 =
       SecretReference(
-        secretConfigId = persistedSecretConfig.id!!,
+        secretConfigId = persistedSecretConfig.id,
         scopeType = SecretReferenceScopeType.secret_storage,
         scopeId = secretStorageId,
       )
@@ -244,5 +244,57 @@ class SecretReferenceRepositoryTest : AbstractConfigRepositoryTest() {
       .usingRecursiveComparison()
       .ignoringFields("createdAt", "updatedAt")
       .isEqualTo(persistedSecretRef2)
+  }
+
+  @Test
+  fun `test existsBySecretConfigId`() {
+    val persistedOrg = organizationRepository.save(Organization(name = "Airbyte Inc.", email = "contact@airbyte.io"))
+    val persistedSecretStorage =
+      secretStorageRepository.save(
+        SecretStorage(
+          scopeType = SecretStorageScopeType.organization,
+          scopeId = persistedOrg.id!!,
+          descriptor = "test",
+          storageType = SecretStorageType.aws_secrets_manager,
+          configuredFromEnvironment = true,
+          createdBy = userId,
+          updatedBy = userId,
+        ),
+      )
+
+    val referencedConfig =
+      secretConfigRepository.save(
+        SecretConfig(
+          secretStorageId = persistedSecretStorage.id!!,
+          descriptor = "referenced",
+          externalCoordinate = "referenced.coordinate",
+          airbyteManaged = true,
+          createdBy = userId,
+          updatedBy = userId,
+        ),
+      )
+    val orphanedConfig =
+      secretConfigRepository.save(
+        SecretConfig(
+          secretStorageId = persistedSecretStorage.id!!,
+          descriptor = "orphaned",
+          externalCoordinate = "orphaned.coordinate",
+          airbyteManaged = true,
+          createdBy = userId,
+          updatedBy = userId,
+        ),
+      )
+
+    secretReferenceRepository.save(
+      SecretReference(
+        secretConfigId = referencedConfig.id!!,
+        scopeType = SecretReferenceScopeType.actor,
+        scopeId = UUID.randomUUID(),
+        hydrationPath = "$.foo.bar",
+      ),
+    )
+
+    assertThat(secretReferenceRepository.existsBySecretConfigId(referencedConfig.id)).isTrue()
+    assertThat(secretReferenceRepository.existsBySecretConfigId(orphanedConfig.id!!)).isFalse()
   }
 }

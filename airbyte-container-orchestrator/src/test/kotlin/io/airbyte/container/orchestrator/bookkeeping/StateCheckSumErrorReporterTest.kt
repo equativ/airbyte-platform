@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
@@ -19,6 +19,8 @@ import io.airbyte.commons.json.Jsons
 import io.airbyte.config.Configs
 import io.airbyte.config.FailureReason
 import io.airbyte.config.State
+import io.airbyte.micronaut.runtime.AirbyteConfig
+import io.airbyte.micronaut.runtime.AirbyteContextConfig
 import io.airbyte.persistence.job.errorreporter.AttemptConfigReportingContext
 import io.airbyte.persistence.job.errorreporter.JobErrorReporter
 import io.airbyte.persistence.job.errorreporter.JobErrorReportingClient
@@ -30,6 +32,8 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.net.URI
@@ -50,6 +54,7 @@ class StateCheckSumErrorReporterTest {
 
   private val airbyteVersion = "0.1.0"
   private val airbyteEdition = Configs.AirbyteEdition.CLOUD
+  private val airbyteConfig = AirbyteConfig(version = airbyteVersion, edition = airbyteEdition)
 
   @BeforeEach
   fun setup() {
@@ -60,8 +65,7 @@ class StateCheckSumErrorReporterTest {
     stateCheckSumErrorReporter =
       StateCheckSumErrorReporter(
         Optional.of(jobErrorReportingClient),
-        airbyteVersion,
-        airbyteEdition,
+        airbyteConfig,
         airbyteApiClient,
         webUrlHelper,
       )
@@ -126,10 +130,13 @@ class StateCheckSumErrorReporterTest {
     every { airbyteApiClient.sourceDefinitionApi.getSourceDefinition(any()) } returns sourceDefinition
 
     stateCheckSumErrorReporter.reportError(
-      workspaceId,
-      connectionId,
-      jobId,
-      attemptNumber,
+      airbyteContextConfig =
+        AirbyteContextConfig(
+          attemptId = attemptNumber,
+          connectionId = connectionId.toString(),
+          jobId = jobId,
+          workspaceId = workspaceId.toString(),
+        ),
       origin,
       internalMessage,
       externalMessage,
@@ -194,10 +201,13 @@ class StateCheckSumErrorReporterTest {
     every { airbyteApiClient.destinationDefinitionApi.getDestinationDefinition(any()) } returns destinationDefinition
 
     stateCheckSumErrorReporter.reportError(
-      workspaceId,
-      connectionId,
-      jobId,
-      attemptNumber,
+      airbyteContextConfig =
+        AirbyteContextConfig(
+          attemptId = attemptNumber,
+          connectionId = connectionId.toString(),
+          jobId = jobId,
+          workspaceId = workspaceId.toString(),
+        ),
       origin,
       internalMessage,
       externalMessage,
@@ -221,17 +231,19 @@ class StateCheckSumErrorReporterTest {
     stateCheckSumErrorReporter =
       StateCheckSumErrorReporter(
         Optional.of(jobErrorReportingClient),
-        airbyteVersion,
-        airbyteEdition,
+        airbyteConfig,
         airbyteApiClient,
         webUrlHelper,
       )
 
     stateCheckSumErrorReporter.reportError(
-      UUID.randomUUID(),
-      UUID.randomUUID(),
-      123L,
-      1,
+      airbyteContextConfig =
+        AirbyteContextConfig(
+          attemptId = 1,
+          connectionId = UUID.randomUUID().toString(),
+          jobId = 123L,
+          workspaceId = UUID.randomUUID().toString(),
+        ),
       FailureReason.FailureOrigin.SOURCE,
       "Internal message",
       "External message",
@@ -259,13 +271,20 @@ class StateCheckSumErrorReporterTest {
     val jobId = 123L
     val attemptNumber = 1
 
-    val failureReason = stateCheckSumErrorReporter.createFailureReason(origin, internalMessage, externalMessage, exception, jobId, attemptNumber)
+    val failureReason =
+      stateCheckSumErrorReporter.createFailureReason(
+        origin,
+        internalMessage,
+        externalMessage,
+        exception,
+        AirbyteContextConfig(jobId = jobId, attemptId = attemptNumber),
+      )
 
-    assert(failureReason.failureOrigin == origin)
-    assert(failureReason.internalMessage == internalMessage)
-    assert(failureReason.externalMessage == externalMessage)
-    assert(failureReason.timestamp <= Instant.now().toEpochMilli())
-    assert(failureReason.stacktrace == ExceptionUtils.exceptionStackTrace(exception))
+    assertEquals(origin, failureReason.failureOrigin)
+    assertEquals(internalMessage, failureReason.internalMessage)
+    assertEquals(externalMessage, failureReason.externalMessage)
+    assertTrue(failureReason.timestamp <= Instant.now().toEpochMilli(), "expected timestamp ${failureReason.timestamp} <= now")
+    assertEquals(ExceptionUtils.exceptionStackTrace(exception), failureReason.stacktrace)
   }
 
   @Test
@@ -274,15 +293,15 @@ class StateCheckSumErrorReporterTest {
     val dockerImageTag = "0.1.0"
     val dockerImageName = stateCheckSumErrorReporter.getDockerImageName(dockerRepository, dockerImageTag)
 
-    assert(dockerImageName == "$dockerRepository:$dockerImageTag")
+    assertEquals("$dockerRepository:$dockerImageTag", dockerImageName)
   }
 
   @Test
   fun `test airbyteMetadata`() {
     val metadata = stateCheckSumErrorReporter.airbyteMetadata()
 
-    assert(metadata[JobErrorReporter.AIRBYTE_VERSION_META_KEY] == airbyteVersion)
-    assert(metadata[JobErrorReporter.AIRBYTE_EDITION_META_KEY] == airbyteEdition.name)
+    assertEquals(airbyteVersion, metadata[JobErrorReporter.AIRBYTE_VERSION_META_KEY])
+    assertEquals(airbyteEdition.name, metadata[JobErrorReporter.AIRBYTE_EDITION_META_KEY])
   }
 
   @Test
@@ -294,8 +313,8 @@ class StateCheckSumErrorReporterTest {
       }
     val metadata = stateCheckSumErrorReporter.getFailureReasonMetadata(failureReason)
 
-    assert(metadata[JobErrorReporter.FAILURE_ORIGIN_META_KEY] == "source")
-    assert(metadata[JobErrorReporter.FAILURE_TYPE_META_KEY] == "system_error")
+    assertEquals("source", metadata[JobErrorReporter.FAILURE_ORIGIN_META_KEY])
+    assertEquals("system_error", metadata[JobErrorReporter.FAILURE_TYPE_META_KEY])
   }
 
   @Test
@@ -306,10 +325,10 @@ class StateCheckSumErrorReporterTest {
     val releaseStage = ReleaseStage.BETA
     val metadata = stateCheckSumErrorReporter.getDefinitionMetadata(definitionId, name, dockerImage, releaseStage)
 
-    assert(metadata[JobErrorReporter.CONNECTOR_DEFINITION_ID_META_KEY] == definitionId.toString())
-    assert(metadata[JobErrorReporter.CONNECTOR_NAME_META_KEY] == name)
-    assert(metadata[JobErrorReporter.CONNECTOR_REPOSITORY_META_KEY] == "test-repo")
-    assert(metadata[JobErrorReporter.CONNECTOR_RELEASE_STAGE_META_KEY] == "beta")
+    assertEquals(definitionId.toString(), metadata[JobErrorReporter.CONNECTOR_DEFINITION_ID_META_KEY])
+    assertEquals(name, metadata[JobErrorReporter.CONNECTOR_NAME_META_KEY])
+    assertEquals("test-repo", metadata[JobErrorReporter.CONNECTOR_REPOSITORY_META_KEY])
+    assertEquals("beta", metadata[JobErrorReporter.CONNECTOR_RELEASE_STAGE_META_KEY])
   }
 
   @Test
@@ -321,8 +340,8 @@ class StateCheckSumErrorReporterTest {
 
     val metadata = stateCheckSumErrorReporter.getConnectionMetadata(workspaceId, connectionId)
 
-    assert(metadata[JobErrorReporter.CONNECTION_ID_META_KEY] == connectionId.toString())
-    assert(metadata[JobErrorReporter.CONNECTION_URL_META_KEY] == connectionUrl)
+    assertEquals(connectionId.toString(), metadata[JobErrorReporter.CONNECTION_ID_META_KEY])
+    assertEquals(connectionUrl, metadata[JobErrorReporter.CONNECTION_URL_META_KEY])
   }
 
   @Test
@@ -333,7 +352,7 @@ class StateCheckSumErrorReporterTest {
 
     val metadata = stateCheckSumErrorReporter.getWorkspaceMetadata(workspaceId)
 
-    assert(metadata[JobErrorReporter.WORKSPACE_ID_META_KEY] == workspaceId.toString())
-    assert(metadata[JobErrorReporter.WORKSPACE_URL_META_KEY] == workspaceUrl)
+    assertEquals(workspaceId.toString(), metadata[JobErrorReporter.WORKSPACE_ID_META_KEY])
+    assertEquals(workspaceUrl, metadata[JobErrorReporter.WORKSPACE_URL_META_KEY])
   }
 }

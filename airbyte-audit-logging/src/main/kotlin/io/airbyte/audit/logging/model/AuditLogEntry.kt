@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.audit.logging.model
@@ -15,4 +15,6 @@ data class AuditLogEntry(
   val response: Any? = null,
   val success: Boolean,
   val errorMessage: String? = null,
+  val organizationId: UUID? = null,
+  val workspaceId: UUID? = null,
 )

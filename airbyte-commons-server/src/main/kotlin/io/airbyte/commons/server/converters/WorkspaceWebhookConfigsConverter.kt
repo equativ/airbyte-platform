@@ -1,12 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.converters
 
 import com.fasterxml.jackson.databind.JsonNode
-import io.airbyte.api.model.generated.WebhookConfigRead
-import io.airbyte.api.model.generated.WebhookConfigWrite
+import com.fasterxml.jackson.databind.node.ObjectNode
+import io.airbyte.api.problems.throwable.generated.BadRequestProblem
+import io.airbyte.api.server.generated.models.WebhookConfigRead
+import io.airbyte.api.server.generated.models.WebhookConfigWrite
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.WebhookConfig
 import io.airbyte.config.WebhookOperationConfigs
@@ -40,6 +42,35 @@ object WorkspaceWebhookConfigsConverter {
         )
 
     return Jsons.jsonNode(configs)
+  }
+
+  fun toPersistenceUpdate(
+    apiWebhookConfigs: List<WebhookConfigWrite>,
+    persistedWebhookConfigs: JsonNode,
+    uuidSupplier: Supplier<UUID>,
+  ): JsonNode {
+    val existingConfigs = persistedWebhookConfigs.path("webhookConfigs").toList()
+    val configs =
+      apiWebhookConfigs.map { input ->
+        val existingConfig =
+          if (input.id != null) {
+            existingConfigs.find { it.path("id").asText() == input.id.toString() }
+              ?: throw BadRequestProblem("Webhook configuration ID does not belong to this workspace.", null)
+          } else {
+            // Older clients do not send IDs when replacing a token.
+            existingConfigs.filter { it.path("name").asText() == input.name }.singleOrNull()
+          }
+        val id = existingConfig?.path("id")?.asText()?.let(UUID::fromString) ?: uuidSupplier.get()
+        val config = Jsons.jsonNode(toPersistenceConfig(Supplier { id }, input)) as ObjectNode
+        if (input.authToken == null && existingConfig != null) {
+          existingConfig.get("authToken")?.let { config.set<JsonNode>("authToken", it) }
+        }
+        config
+      }
+    if (configs.map { it.path("id").asText() }.distinct().size != configs.size) {
+      throw BadRequestProblem("Webhook configuration IDs must be unique.", null)
+    }
+    return Jsons.jsonNode(mapOf("webhookConfigs" to configs))
   }
 
   /**
@@ -88,12 +119,16 @@ object WorkspaceWebhookConfigsConverter {
       .withCustomDbtHost(input.customDbtHost)
 
   private fun toApiRead(configJson: JsonNode): WebhookConfigRead {
-    val read = WebhookConfigRead()
-    read.id = UUID.fromString(configJson.findValue("id").asText())
-    read.name = configJson.findValue("name").asText()
-    if (configJson.has("customDbtHost") && configJson.findValue("customDbtHost").isTextual) {
-      read.customDbtHost = configJson.findValue("customDbtHost").asText()
-    }
-    return read
+    val customDbtHost =
+      if (configJson.has("customDbtHost") && configJson.findValue("customDbtHost").isTextual) {
+        configJson.findValue("customDbtHost").asText()
+      } else {
+        null
+      }
+    return WebhookConfigRead(
+      id = UUID.fromString(configJson.findValue("id").asText()),
+      name = configJson.findValue("name").asText(),
+      customDbtHost = customDbtHost,
+    )
   }
 }

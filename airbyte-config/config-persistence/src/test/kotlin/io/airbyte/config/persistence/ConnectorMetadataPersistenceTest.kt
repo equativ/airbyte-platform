@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -17,7 +17,6 @@ import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.SupportLevel
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectionService
@@ -41,24 +40,18 @@ import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.test.utils.BaseConfigDatabaseTest
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.verify
 import org.jooq.exception.DataAccessException
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
-import org.mockito.Mockito
-import org.mockito.Mockito.mock
-import org.mockito.Mockito.spy
-import java.io.IOException
-import java.sql.SQLException
-import java.util.List
-import java.util.Map
 import java.util.UUID
-import org.mockito.Mockito.`when` as whenever
 
 /**
  * Tests for configRepository methods that write connector metadata together. Includes writing
@@ -75,33 +68,28 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
   private var workspaceService: WorkspaceService? = null
 
   @BeforeEach
-  @Throws(SQLException::class, JsonValidationException::class, IOException::class)
   fun setup() {
     truncateAllTables()
 
-    val featureFlagClient = mock(TestClient::class.java)
-    whenever(
-      featureFlagClient.stringVariation(org.mockito.kotlin.eq(HeartbeatMaxSecondsBetweenMessages), org.mockito.kotlin.any<SourceDefinition>()),
-    ).thenReturn("3600")
+    val featureFlagClient = mockk<TestClient>(relaxed = true)
+    every { featureFlagClient.stringVariation(HeartbeatMaxSecondsBetweenMessages, any<SourceDefinition>()) } returns "3600"
 
-    val secretsRepositoryReader = mock(SecretsRepositoryReader::class.java)
-    val secretsRepositoryWriter = mock(SecretsRepositoryWriter::class.java)
-    val secretPersistenceConfigService = mock(SecretPersistenceConfigService::class.java)
-    val connectionTimelineEventService = mock(ConnectionTimelineEventService::class.java)
-    val metricClient = mock(MetricClient::class.java)
-    val scopedConfigurationService = mock(ScopedConfigurationService::class.java)
-    val dataplaneGroupService = mock(DataplaneGroupService::class.java)
-    val actorServicePaginationHelper = mock(ActorServicePaginationHelper::class.java)
+    val secretsRepositoryReader = mockk<SecretsRepositoryReader>(relaxed = true)
+    val secretsRepositoryWriter = mockk<SecretsRepositoryWriter>(relaxed = true)
+    val secretPersistenceConfigService = mockk<SecretPersistenceConfigService>(relaxed = true)
+    val connectionTimelineEventService = mockk<ConnectionTimelineEventService>(relaxed = true)
+    val metricClient = mockk<MetricClient>(relaxed = true)
+    val scopedConfigurationService = mockk<ScopedConfigurationService>(relaxed = true)
+    val dataplaneGroupService = mockk<DataplaneGroupService>(relaxed = true)
+    val actorServicePaginationHelper = mockk<ActorServicePaginationHelper>(relaxed = true)
 
-    whenever(dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(org.mockito.kotlin.any(), org.mockito.kotlin.any()))
-      .thenReturn(DataplaneGroup().withId(DATAPLANE_GROUP_ID))
+    every { dataplaneGroupService.getDataplaneGroupByOrganizationIdAndName(any(), any()) } returns DataplaneGroup().withId(DATAPLANE_GROUP_ID)
 
-    connectionService = ConnectionServiceJooqImpl(database!!)
-    actorDefinitionService = spy(ActorDefinitionServiceJooqImpl(database!!))
+    connectionService = ConnectionServiceJooqImpl(database!!, configTransactions)
+    actorDefinitionService = spyk(ActorDefinitionServiceJooqImpl(database!!))
     actorDefinitionVersionUpdater =
-      spy(
+      spyk(
         ActorDefinitionVersionUpdater(
-          featureFlagClient,
           connectionService!!,
           actorDefinitionService!!,
           scopedConfigurationService,
@@ -138,6 +126,7 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
         secretsRepositoryWriter,
         secretPersistenceConfigService,
         metricClient,
+        transactions = configTransactions,
       )
 
     val organizationService = OrganizationServiceJooqImpl(database!!)
@@ -157,34 +146,33 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testWriteConnectorMetadataForSource() {
     // Initial insert
     val sourceDefinition: StandardSourceDefinition = createBaseSourceDef()
-    val actorDefinitionVersion1: ActorDefinitionVersion = createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId())
+    val actorDefinitionVersion1: ActorDefinitionVersion = createBaseActorDefVersion(sourceDefinition.sourceDefinitionId)
 
     sourceService!!.writeConnectorMetadata(sourceDefinition, actorDefinitionVersion1, emptyList())
 
-    var sourceDefinitionFromDB = sourceService!!.getStandardSourceDefinition(sourceDefinition.getSourceDefinitionId())
+    var sourceDefinitionFromDB = sourceService!!.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId)
     val actorDefinitionVersionFromDB =
       actorDefinitionService!!.getActorDefinitionVersion(
-        actorDefinitionVersion1.getActorDefinitionId(),
-        actorDefinitionVersion1.getDockerImageTag(),
+        actorDefinitionVersion1.actorDefinitionId,
+        actorDefinitionVersion1.dockerImageTag,
       )
 
-    Assertions.assertTrue(actorDefinitionVersionFromDB.isPresent())
-    val firstVersionId = actorDefinitionVersionFromDB.get().getVersionId()
+    Assertions.assertTrue(actorDefinitionVersionFromDB.isPresent)
+    val firstVersionId = actorDefinitionVersionFromDB.get().versionId
 
     Assertions.assertEquals(actorDefinitionVersion1.withVersionId(firstVersionId), actorDefinitionVersionFromDB.get())
-    Assertions.assertEquals(firstVersionId, sourceDefinitionFromDB.getDefaultVersionId())
+    Assertions.assertEquals(firstVersionId, sourceDefinitionFromDB.defaultVersionId)
     Assertions.assertEquals(sourceDefinition.withDefaultVersionId(firstVersionId), sourceDefinitionFromDB)
 
     // Updating an existing source definition/version
     val sourceDefinition2 = sourceDefinition.withName("updated name")
     val actorDefinitionVersion2: ActorDefinitionVersion =
-      createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId()).withDockerImageTag(UPGRADE_IMAGE_TAG)
+      createBaseActorDefVersion(sourceDefinition.sourceDefinitionId).withDockerImageTag(UPGRADE_IMAGE_TAG)
     val scopedImpact =
-      List.of<BreakingChangeScope?>(
+      listOf<BreakingChangeScope?>(
         BreakingChangeScope()
           .withScopeType(BreakingChangeScope.ScopeType.STREAM)
           .withImpactedScopes(mutableListOf<Any?>("stream_a", "stream_b")),
@@ -198,60 +186,57 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
       )
     sourceService!!.writeConnectorMetadata(sourceDefinition2, actorDefinitionVersion2, breakingChanges)
 
-    sourceDefinitionFromDB = sourceService!!.getStandardSourceDefinition(sourceDefinition.getSourceDefinitionId())
+    sourceDefinitionFromDB = sourceService!!.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId)
     val actorDefinitionVersion2FromDB =
       actorDefinitionService!!.getActorDefinitionVersion(
         actorDefinitionVersion2.getActorDefinitionId(),
         actorDefinitionVersion2.getDockerImageTag(),
       )
     val breakingChangesForDefFromDb =
-      actorDefinitionService!!.listBreakingChangesForActorDefinition(sourceDefinition2.getSourceDefinitionId())
+      actorDefinitionService!!.listBreakingChangesForActorDefinition(sourceDefinition2.sourceDefinitionId)
 
     Assertions.assertTrue(actorDefinitionVersion2FromDB.isPresent())
     val newADVId = actorDefinitionVersion2FromDB.get().getVersionId()
 
     Assertions.assertNotEquals(firstVersionId, newADVId)
-    Assertions.assertEquals(newADVId, sourceDefinitionFromDB.getDefaultVersionId())
+    Assertions.assertEquals(newADVId, sourceDefinitionFromDB.defaultVersionId)
     Assertions.assertEquals(sourceDefinition2.withDefaultVersionId(newADVId), sourceDefinitionFromDB)
     org.assertj.core.api.Assertions
       .assertThat<ActorDefinitionBreakingChange?>(breakingChangesForDefFromDb)
       .containsExactlyInAnyOrderElementsOf(breakingChanges)
-    Mockito
-      .verify<ActorDefinitionVersionUpdater?>(actorDefinitionVersionUpdater)
-      .updateSourceDefaultVersion(sourceDefinition2, actorDefinitionVersion2, breakingChanges)
+    verify { actorDefinitionVersionUpdater!!.updateSourceDefaultVersion(sourceDefinition2, actorDefinitionVersion2, breakingChanges) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
   fun testWriteConnectorMetadataForDestination() {
     // Initial insert
     val destinationDefinition: StandardDestinationDefinition = createBaseDestDef()
-    val actorDefinitionVersion1: ActorDefinitionVersion = createBaseActorDefVersion(destinationDefinition.getDestinationDefinitionId())
+    val actorDefinitionVersion1: ActorDefinitionVersion = createBaseActorDefVersion(destinationDefinition.destinationDefinitionId)
 
     destinationService!!.writeConnectorMetadata(destinationDefinition, actorDefinitionVersion1, emptyList())
 
     var destinationDefinitionFromDB =
-      destinationService!!.getStandardDestinationDefinition(destinationDefinition.getDestinationDefinitionId())
+      destinationService!!.getStandardDestinationDefinition(destinationDefinition.destinationDefinitionId)
     val actorDefinitionVersionFromDB =
       actorDefinitionService!!.getActorDefinitionVersion(
         actorDefinitionVersion1.getActorDefinitionId(),
         actorDefinitionVersion1.getDockerImageTag(),
       )
 
-    Assertions.assertTrue(actorDefinitionVersionFromDB.isPresent())
-    val firstVersionId = actorDefinitionVersionFromDB.get().getVersionId()
+    Assertions.assertTrue(actorDefinitionVersionFromDB.isPresent)
+    val firstVersionId = actorDefinitionVersionFromDB.get().versionId
 
     Assertions.assertEquals(actorDefinitionVersion1.withVersionId(firstVersionId), actorDefinitionVersionFromDB.get())
-    Assertions.assertEquals(firstVersionId, destinationDefinitionFromDB.getDefaultVersionId())
+    Assertions.assertEquals(firstVersionId, destinationDefinitionFromDB.defaultVersionId)
     Assertions.assertEquals(destinationDefinition.withDefaultVersionId(firstVersionId), destinationDefinitionFromDB)
 
     // Updating an existing destination definition/version
     val destinationDefinition2 = destinationDefinition.withName("updated name")
     val actorDefinitionVersion2: ActorDefinitionVersion =
-      createBaseActorDefVersion(destinationDefinition.getDestinationDefinitionId()).withDockerImageTag(UPGRADE_IMAGE_TAG)
+      createBaseActorDefVersion(destinationDefinition.destinationDefinitionId).withDockerImageTag(UPGRADE_IMAGE_TAG)
 
     val scopedImpact =
-      List.of<BreakingChangeScope?>(
+      listOf<BreakingChangeScope?>(
         BreakingChangeScope()
           .withScopeType(BreakingChangeScope.ScopeType.STREAM)
           .withImpactedScopes(mutableListOf<Any?>("stream_a", "stream_b")),
@@ -260,36 +245,33 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
       mutableListOf(
         MockData
           .actorDefinitionBreakingChange(UPGRADE_IMAGE_TAG)!!
-          .withActorDefinitionId(destinationDefinition2.getDestinationDefinitionId())
+          .withActorDefinitionId(destinationDefinition2.destinationDefinitionId)
           .withScopedImpact(scopedImpact),
       )
     destinationService!!.writeConnectorMetadata(destinationDefinition2, actorDefinitionVersion2, breakingChanges)
 
-    destinationDefinitionFromDB = destinationService!!.getStandardDestinationDefinition(destinationDefinition.getDestinationDefinitionId())
+    destinationDefinitionFromDB = destinationService!!.getStandardDestinationDefinition(destinationDefinition.destinationDefinitionId)
     val actorDefinitionVersion2FromDB =
       actorDefinitionService!!.getActorDefinitionVersion(
-        actorDefinitionVersion2.getActorDefinitionId(),
-        actorDefinitionVersion2.getDockerImageTag(),
+        actorDefinitionVersion2.actorDefinitionId,
+        actorDefinitionVersion2.dockerImageTag,
       )
     val breakingChangesForDefFromDb =
-      actorDefinitionService!!.listBreakingChangesForActorDefinition(destinationDefinition2.getDestinationDefinitionId())
+      actorDefinitionService!!.listBreakingChangesForActorDefinition(destinationDefinition2.destinationDefinitionId)
 
-    Assertions.assertTrue(actorDefinitionVersion2FromDB.isPresent())
-    val newADVId = actorDefinitionVersion2FromDB.get().getVersionId()
+    Assertions.assertTrue(actorDefinitionVersion2FromDB.isPresent)
+    val newADVId = actorDefinitionVersion2FromDB.get().versionId
 
     Assertions.assertNotEquals(firstVersionId, newADVId)
-    Assertions.assertEquals(newADVId, destinationDefinitionFromDB.getDefaultVersionId())
+    Assertions.assertEquals(newADVId, destinationDefinitionFromDB.defaultVersionId)
     Assertions.assertEquals(destinationDefinition2.withDefaultVersionId(newADVId), destinationDefinitionFromDB)
     org.assertj.core.api.Assertions
-      .assertThat<ActorDefinitionBreakingChange?>(breakingChangesForDefFromDb)
+      .assertThat(breakingChangesForDefFromDb)
       .containsExactlyInAnyOrderElementsOf(breakingChanges)
-    Mockito
-      .verify<ActorDefinitionVersionUpdater?>(actorDefinitionVersionUpdater)
-      .updateDestinationDefaultVersion(destinationDefinition2, actorDefinitionVersion2, breakingChanges)
+    verify { actorDefinitionVersionUpdater!!.updateDestinationDefaultVersion(destinationDefinition2, actorDefinitionVersion2, breakingChanges) }
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
   fun testUpdateConnectorMetadata() {
     val sourceDefinition: StandardSourceDefinition = createBaseSourceDef()
     val actorDefinitionId = sourceDefinition.getSourceDefinitionId()
@@ -297,15 +279,15 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
     sourceService!!.writeConnectorMetadata(sourceDefinition, actorDefinitionVersion1, emptyList())
 
     val optADVForTag = actorDefinitionService!!.getActorDefinitionVersion(actorDefinitionId, DOCKER_IMAGE_TAG)
-    Assertions.assertTrue(optADVForTag.isPresent())
+    Assertions.assertTrue(optADVForTag.isPresent)
     val advForTag = optADVForTag.get()
     val retrievedSourceDefinition =
-      sourceService!!.getStandardSourceDefinition(sourceDefinition.getSourceDefinitionId())
-    Assertions.assertEquals(retrievedSourceDefinition.getDefaultVersionId(), advForTag.getVersionId())
+      sourceService!!.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId)
+    Assertions.assertEquals(retrievedSourceDefinition.defaultVersionId, advForTag.versionId)
 
     val updatedSpec =
       ConnectorSpecification()
-        .withConnectionSpecification(jsonNode<MutableMap<String?, String?>?>(Map.of<String?, String?>("key", "value2")))
+        .withConnectionSpecification(jsonNode(mapOf<String?, String?>("key" to "value2")))
         .withProtocolVersion(
           PROTOCOL_VERSION,
         )
@@ -314,13 +296,13 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
     val modifiedADV: ActorDefinitionVersion = createBaseActorDefVersion(actorDefinitionId).withSpec(updatedSpec)
     sourceService!!.writeConnectorMetadata(sourceDefinition, modifiedADV, emptyList())
 
-    Assertions.assertEquals(retrievedSourceDefinition, sourceService!!.getStandardSourceDefinition(sourceDefinition.getSourceDefinitionId()))
+    Assertions.assertEquals(retrievedSourceDefinition, sourceService!!.getStandardSourceDefinition(sourceDefinition.sourceDefinitionId))
     val optADVForTagAfterCall2 =
       actorDefinitionService!!.getActorDefinitionVersion(actorDefinitionId, DOCKER_IMAGE_TAG)
-    Assertions.assertTrue(optADVForTagAfterCall2.isPresent())
+    Assertions.assertTrue(optADVForTagAfterCall2.isPresent)
 
     // Modifying fields without updating image tag updates existing version
-    Assertions.assertEquals(modifiedADV.withVersionId(advForTag.getVersionId()), optADVForTagAfterCall2.get())
+    Assertions.assertEquals(modifiedADV.withVersionId(advForTag.versionId), optADVForTagAfterCall2.get())
 
     // Modifying docker image tag creates a new version
     val newADV: ActorDefinitionVersion =
@@ -328,30 +310,25 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
     sourceService!!.writeConnectorMetadata(sourceDefinition, newADV, emptyList())
 
     val optADVForTag2 = actorDefinitionService!!.getActorDefinitionVersion(actorDefinitionId, UPGRADE_IMAGE_TAG)
-    Assertions.assertTrue(optADVForTag2.isPresent())
+    Assertions.assertTrue(optADVForTag2.isPresent)
     val advForTag2 = optADVForTag2.get()
 
     // Versioned data is updated as well as the version id
-    Assertions.assertEquals(advForTag2, newADV.withVersionId(advForTag2.getVersionId()))
-    Assertions.assertNotEquals(advForTag2.getVersionId(), advForTag.getVersionId())
-    Assertions.assertNotEquals(advForTag2.getSpec(), advForTag.getSpec())
-    Mockito
-      .verify<ActorDefinitionVersionUpdater?>(actorDefinitionVersionUpdater)
-      .updateSourceDefaultVersion(sourceDefinition, newADV, emptyList())
+    Assertions.assertEquals(advForTag2, newADV.withVersionId(advForTag2.versionId))
+    Assertions.assertNotEquals(advForTag2.versionId, advForTag.versionId)
+    Assertions.assertNotEquals(advForTag2.spec, advForTag.spec)
+    verify { actorDefinitionVersionUpdater!!.updateSourceDefaultVersion(sourceDefinition, newADV, emptyList()) }
   }
 
   @ParameterizedTest
   @ValueSource(strings = ["2.0.0", "dev", "test", "1.9.1-dev.33a53e6236", "97b69a76-1f06-4680-8905-8beda74311d0"])
-  @Throws(
-    IOException::class,
-  )
   fun testCustomImageTagsDoNotBreakCustomConnectorUpgrade(dockerImageTag: String?) {
     // Initial insert
     val customSourceDefinition: StandardSourceDefinition = createBaseSourceDef().withCustom(true)
     val customDestinationDefinition: StandardDestinationDefinition = createBaseDestDef().withCustom(true)
-    val sourceActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(customSourceDefinition.getSourceDefinitionId())
+    val sourceActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(customSourceDefinition.sourceDefinitionId)
     val destinationActorDefinitionVersion: ActorDefinitionVersion =
-      createBaseActorDefVersion(customDestinationDefinition.getDestinationDefinitionId())
+      createBaseActorDefVersion(customDestinationDefinition.destinationDefinitionId)
     sourceService!!.writeConnectorMetadata(customSourceDefinition, sourceActorDefinitionVersion, emptyList())
     destinationService!!.writeConnectorMetadata(
       customDestinationDefinition,
@@ -361,19 +338,19 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
 
     // Update
     Assertions.assertDoesNotThrow(
-      Executable {
+      {
         sourceService!!.writeConnectorMetadata(
           customSourceDefinition,
-          createBaseActorDefVersion(customSourceDefinition.getSourceDefinitionId()).withDockerImageTag(dockerImageTag),
+          createBaseActorDefVersion(customSourceDefinition.sourceDefinitionId).withDockerImageTag(dockerImageTag),
           emptyList(),
         )
       },
     )
     Assertions.assertDoesNotThrow(
-      Executable {
+      {
         destinationService!!.writeConnectorMetadata(
           customDestinationDefinition,
-          createBaseActorDefVersion(customDestinationDefinition.getDestinationDefinitionId()).withDockerImageTag(dockerImageTag),
+          createBaseActorDefVersion(customDestinationDefinition.destinationDefinitionId).withDockerImageTag(dockerImageTag),
           emptyList(),
         )
       },
@@ -382,15 +359,12 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
 
   @ParameterizedTest
   @ValueSource(strings = ["2.0.0", "dev", "test", "1.9.1-dev.33a53e6236", "97b69a76-1f06-4680-8905-8beda74311d0"])
-  @Throws(
-    IOException::class,
-  )
   fun testImageTagExpectationsNorNonCustomConnectorUpgradesWithoutBreakingChanges(dockerImageTag: String?) {
     // Initial insert
     val sourceDefinition: StandardSourceDefinition = createBaseSourceDef()
     val destinationDefinition: StandardDestinationDefinition = createBaseDestDef()
-    val sourceActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId())
-    val destinationActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(destinationDefinition.getDestinationDefinitionId())
+    val sourceActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(sourceDefinition.sourceDefinitionId)
+    val destinationActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(destinationDefinition.destinationDefinitionId)
     sourceService!!.writeConnectorMetadata(sourceDefinition, sourceActorDefinitionVersion, emptyList())
     destinationService!!.writeConnectorMetadata(
       destinationDefinition,
@@ -400,19 +374,19 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
 
     // Update
     Assertions.assertDoesNotThrow(
-      Executable {
+      {
         sourceService!!.writeConnectorMetadata(
           sourceDefinition,
-          createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId()).withDockerImageTag(dockerImageTag),
+          createBaseActorDefVersion(sourceDefinition.sourceDefinitionId).withDockerImageTag(dockerImageTag),
           emptyList(),
         )
       },
     )
     Assertions.assertDoesNotThrow(
-      Executable {
+      {
         destinationService!!.writeConnectorMetadata(
           destinationDefinition,
-          createBaseActorDefVersion(destinationDefinition.getDestinationDefinitionId()).withDockerImageTag(dockerImageTag),
+          createBaseActorDefVersion(destinationDefinition.destinationDefinitionId).withDockerImageTag(dockerImageTag),
           emptyList(),
         )
       },
@@ -421,9 +395,6 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
 
   @ParameterizedTest
   @CsvSource("0.0.1, true", "dev, true", "test, false", "1.9.1-dev.33a53e6236, true", "97b69a76-1f06-4680-8905-8beda74311d0, false")
-  @Throws(
-    IOException::class,
-  )
   fun testImageTagExpectationsNorNonCustomConnectorUpgradesWithBreakingChanges(
     dockerImageTag: String?,
     upgradeShouldSucceed: Boolean,
@@ -431,8 +402,8 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
     // Initial insert
     val sourceDefinition: StandardSourceDefinition = createBaseSourceDef()
     val destinationDefinition: StandardDestinationDefinition = createBaseDestDef()
-    val sourceActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId())
-    val destinationActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(destinationDefinition.getDestinationDefinitionId())
+    val sourceActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(sourceDefinition.sourceDefinitionId)
+    val destinationActorDefinitionVersion: ActorDefinitionVersion = createBaseActorDefVersion(destinationDefinition.destinationDefinitionId)
     sourceService!!.writeConnectorMetadata(sourceDefinition, sourceActorDefinitionVersion, emptyList())
     destinationService!!.writeConnectorMetadata(
       destinationDefinition,
@@ -442,50 +413,50 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
 
     val sourceBreakingChanges =
       listOf(
-        MockData.actorDefinitionBreakingChange(UPGRADE_IMAGE_TAG)!!.withActorDefinitionId(sourceDefinition.getSourceDefinitionId()),
+        MockData.actorDefinitionBreakingChange(UPGRADE_IMAGE_TAG)!!.withActorDefinitionId(sourceDefinition.sourceDefinitionId),
       )
     val destinationBreakingChanges =
       listOf(
-        MockData.actorDefinitionBreakingChange(UPGRADE_IMAGE_TAG)!!.withActorDefinitionId(destinationDefinition.getDestinationDefinitionId()),
+        MockData.actorDefinitionBreakingChange(UPGRADE_IMAGE_TAG)!!.withActorDefinitionId(destinationDefinition.destinationDefinitionId),
       )
 
     // Update
     if (upgradeShouldSucceed) {
       Assertions.assertDoesNotThrow(
-        Executable {
+        {
           sourceService!!.writeConnectorMetadata(
             sourceDefinition,
-            createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId()).withDockerImageTag(dockerImageTag),
+            createBaseActorDefVersion(sourceDefinition.sourceDefinitionId).withDockerImageTag(dockerImageTag),
             sourceBreakingChanges,
           )
         },
       )
       Assertions.assertDoesNotThrow(
-        Executable {
+        {
           destinationService!!.writeConnectorMetadata(
             destinationDefinition,
-            createBaseActorDefVersion(destinationDefinition.getDestinationDefinitionId()).withDockerImageTag(dockerImageTag),
+            createBaseActorDefVersion(destinationDefinition.destinationDefinitionId).withDockerImageTag(dockerImageTag),
             destinationBreakingChanges,
           )
         },
       )
     } else {
-      Assertions.assertThrows<IllegalArgumentException?>(
+      Assertions.assertThrows(
         IllegalArgumentException::class.java,
-        Executable {
+        {
           sourceService!!.writeConnectorMetadata(
             sourceDefinition,
-            createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId()).withDockerImageTag(dockerImageTag),
+            createBaseActorDefVersion(sourceDefinition.sourceDefinitionId).withDockerImageTag(dockerImageTag),
             sourceBreakingChanges,
           )
         },
       )
-      Assertions.assertThrows<IllegalArgumentException?>(
+      Assertions.assertThrows(
         IllegalArgumentException::class.java,
-        Executable {
+        {
           destinationService!!.writeConnectorMetadata(
             destinationDefinition,
-            createBaseActorDefVersion(destinationDefinition.getDestinationDefinitionId()).withDockerImageTag(dockerImageTag),
+            createBaseActorDefVersion(destinationDefinition.destinationDefinitionId).withDockerImageTag(dockerImageTag),
             destinationBreakingChanges,
           )
         },
@@ -494,21 +465,20 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class, ConfigNotFoundException::class)
   fun testTransactionRollbackOnFailure() {
     val initialADVId = UUID.randomUUID()
     val sourceDefinition: StandardSourceDefinition = createBaseSourceDef()
     val actorDefinitionVersion1: ActorDefinitionVersion =
-      createBaseActorDefVersion(sourceDefinition.getSourceDefinitionId()).withVersionId(initialADVId)
+      createBaseActorDefVersion(sourceDefinition.sourceDefinitionId).withVersionId(initialADVId)
 
     sourceService!!.writeConnectorMetadata(sourceDefinition, actorDefinitionVersion1, emptyList())
 
-    val sourceDefId = sourceDefinition.getSourceDefinitionId()
+    val sourceDefId = sourceDefinition.sourceDefinitionId
     val sourceConnection: SourceConnection = createBaseSourceActor(sourceDefId)
     sourceService!!.writeSourceConnectionNoSecrets(sourceConnection)
 
     val initialSourceDefinitionDefaultVersionId =
-      sourceService!!.getStandardSourceDefinition(sourceDefId).getDefaultVersionId()
+      sourceService!!.getStandardSourceDefinition(sourceDefId).defaultVersionId
     Assertions.assertNotNull(initialSourceDefinitionDefaultVersionId)
 
     // Introduce a breaking change between 0.0.1 and UPGRADE_IMAGE_TAG to make the upgrade breaking, but
@@ -516,7 +486,7 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
     // We want to check that the state is rolled back correctly.
     val invalidVersion = "1.0.0"
     val breakingChangesForDef =
-      List.of<ActorDefinitionBreakingChange?>(MockData.actorDefinitionBreakingChange(invalidVersion)!!.withActorDefinitionId(sourceDefId))
+      listOf(MockData.actorDefinitionBreakingChange(invalidVersion)!!.withActorDefinitionId(sourceDefId))
 
     val newVersionId = UUID.randomUUID()
     val newVersion =
@@ -528,15 +498,15 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
         .withDockerImageTag(invalidVersion)
         .withDocumentationUrl("https://www.something.new")
 
-    val updatedSourceDefinition = clone<StandardSourceDefinition>(sourceDefinition).withName("updated name")
+    val updatedSourceDefinition = clone(sourceDefinition).withName("updated name")
 
-    Assertions.assertThrows<DataAccessException?>(
+    Assertions.assertThrows(
       DataAccessException::class.java,
-      Executable { sourceService!!.writeConnectorMetadata(updatedSourceDefinition, newVersion, breakingChangesForDef) },
+      { sourceService!!.writeConnectorMetadata(updatedSourceDefinition, newVersion, breakingChangesForDef) },
     )
 
     val sourceDefinitionDefaultVersionIdAfterFailedUpgrade =
-      sourceService!!.getStandardSourceDefinition(sourceDefId).getDefaultVersionId()
+      sourceService!!.getStandardSourceDefinition(sourceDefId).defaultVersionId
     val sourceDefinitionAfterFailedUpgrade =
       sourceService!!.getStandardSourceDefinition(sourceDefId)
     val newActorDefinitionVersionAfterFailedUpgrade =
@@ -559,7 +529,6 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   companion object {
-    private val DEFAULT_ORGANIZATION_ID: UUID = UUID.randomUUID()
     private val WORKSPACE_ID: UUID = UUID.randomUUID()
     private val DATAPLANE_GROUP_ID: UUID = UUID.randomUUID()
 
@@ -572,7 +541,7 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
       val id = UUID.randomUUID()
 
       return StandardSourceDefinition()
-        .withName("source-def-" + id)
+        .withName("source-def-$id")
         .withSourceDefinitionId(id)
         .withTombstone(false)
         .withMaxSecondsBetweenMessages(MockData.DEFAULT_MAX_SECONDS_BETWEEN_MESSAGES)
@@ -581,14 +550,14 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
     private fun createBaseActorDefVersion(actorDefId: UUID?): ActorDefinitionVersion =
       ActorDefinitionVersion()
         .withActorDefinitionId(actorDefId)
-        .withDockerRepository("source-image-" + actorDefId)
+        .withDockerRepository("source-image-$actorDefId")
         .withDockerImageTag(DOCKER_IMAGE_TAG)
         .withProtocolVersion(PROTOCOL_VERSION)
         .withSupportLevel(SupportLevel.CERTIFIED)
         .withInternalSupportLevel(200L)
         .withSpec(
           ConnectorSpecification()
-            .withConnectionSpecification(jsonNode<MutableMap<String?, String?>?>(Map.of<String?, String?>("key", "value1")))
+            .withConnectionSpecification(jsonNode(mapOf<String?, String?>("key" to "value1")))
             .withProtocolVersion(
               PROTOCOL_VERSION,
             ),
@@ -598,7 +567,7 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
       val id = UUID.randomUUID()
 
       return StandardDestinationDefinition()
-        .withName("source-def-" + id)
+        .withName("source-def-$id")
         .withDestinationDefinitionId(id)
         .withTombstone(false)
     }
@@ -610,7 +579,7 @@ internal class ConnectorMetadataPersistenceTest : BaseConfigDatabaseTest() {
         .withSourceId(id)
         .withSourceDefinitionId(actorDefinitionId)
         .withWorkspaceId(WORKSPACE_ID)
-        .withName("source-" + id)
+        .withName("source-$id")
     }
   }
 }

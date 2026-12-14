@@ -1,14 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
 
-import com.google.common.hash.HashFunction
-import com.google.common.util.concurrent.AtomicDouble
+import com.fasterxml.jackson.databind.JsonNode
 import io.airbyte.commons.json.Jsons
+import io.airbyte.commons.security.murmur332
 import io.airbyte.config.FileTransferInformations
-import io.airbyte.container.orchestrator.worker.model.getIdFromStateMessage
+import io.airbyte.container.orchestrator.worker.state.getIdFromStateMessage
 import io.airbyte.metrics.MetricClient
 import io.airbyte.metrics.OssMetricsRegistry
 import io.airbyte.protocol.models.v0.AirbyteEstimateTraceMessage
@@ -16,6 +16,7 @@ import io.airbyte.protocol.models.v0.AirbyteRecordMessage
 import io.airbyte.protocol.models.v0.AirbyteStateMessage
 import io.airbyte.protocol.models.v0.AirbyteStreamNameNamespacePair
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.math.BigDecimal
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.ConcurrentHashMap
@@ -23,6 +24,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.LongAccumulator
+
+internal const val SOURCE_FIELDS_POPULATED_METRIC_NAME = "sourceFieldsPopulated"
 
 /**
  * Track Stats for a specific stream.
@@ -53,12 +56,56 @@ data class StreamStatsCounters(
   val sourceStateCount: AtomicLong = AtomicLong(),
   val destinationStateCount: AtomicLong = AtomicLong(),
   val maxSecondsToReceiveState: LongAccumulator = LongAccumulator(Math::max, 0),
-  val meanSecondsToReceiveState: AtomicDouble = AtomicDouble(),
+  val meanSecondsToReceiveState: AtomicLong = AtomicLong(),
   val maxSecondsBetweenStateEmittedAndCommitted: LongAccumulator = LongAccumulator(Math::max, 0),
-  val meanSecondsBetweenStateEmittedAndCommitted: AtomicDouble = AtomicDouble(),
+  val meanSecondsBetweenStateEmittedAndCommitted: AtomicLong = AtomicLong(),
   val unreliableStateOperations: AtomicBoolean = AtomicBoolean(false),
   val rejectedRecordsCount: AtomicLong = AtomicLong(),
-)
+  val additionalStats: MutableMap<String, BigDecimal> = ConcurrentHashMap(),
+) {
+  /**
+   * Merges the incoming additional statistics associated with the stream with
+   * accumulated additional statistics by summing values associated with the same key.
+   * If a key is not present in the accumulated additional statistics, it is added
+   * using the value associated with the key in the incoming statistics.
+   *
+   * @param additionalStats The incoming additional statistics for the stream.
+   */
+  fun mergeAdditionalStats(additionalStats: Map<String, BigDecimal>) {
+    additionalStats.forEach { (key, value) ->
+      this.additionalStats.merge(key, value, BigDecimal::add)
+    }
+  }
+
+  /**
+   * Returns the [meanSecondsToReceiveState] as a [Double] by converting the underlying
+   * [AtomicLong] to a [Double].  This is necessary as Java/Kotlin do not provide a native
+   * atomic [Double] implementation.
+   */
+  fun meanSecondsToReceiveStateAsDouble() = java.lang.Double.longBitsToDouble(meanSecondsToReceiveState.get())
+
+  /**
+   * Sets the [meanSecondsToReceiveState] as a [Double] by converting the provided value
+   * into an [AtomicLong] via [java.lang.Double.doubleToLongBits].  This is necessary as Java/Kotlin
+   * do not provide a native atomic [Double] implementation.
+   */
+  fun setMeanSecondsToReceiveStateFromDouble(value: Double) = meanSecondsToReceiveState.set(java.lang.Double.doubleToLongBits(value))
+
+  /**
+   * Returns the [meanSecondsBetweenStateEmittedAndCommitted] as a [Double] by converting the underlying
+   * [AtomicLong] to a [Double].  This is necessary as Java/Kotlin do not provide a native
+   * atomic [Double] implementation.
+   */
+  fun meanSecondsBetweenStateEmittedAndCommittedAsDouble() = java.lang.Double.longBitsToDouble(meanSecondsBetweenStateEmittedAndCommitted.get())
+
+  /**
+   * Sets the [meanSecondsBetweenStateEmittedAndCommitted] as a [Double] by converting the provided value
+   * into an [AtomicLong] via [java.lang.Double.doubleToLongBits].  This is necessary as Java/Kotlin
+   * do not provide a native atomic [Double] implementation.
+   */
+  fun setMeanSecondsBetweenStateEmittedAndCommittedFromDouble(value: Double) =
+    meanSecondsBetweenStateEmittedAndCommitted.set(java.lang.Double.doubleToLongBits(value))
+}
 
 /**
  * Data class for tracking Emitted stats.
@@ -92,13 +139,13 @@ private val logger = KotlinLogging.logger { }
 
 private const val DEST_EMITTED_BYTES_COUNT = "emittedBytesCount"
 
-private const val DEST_COMMITTED_RECORDS_COUNT = "committedRecordsCount"
+internal const val DEST_COMMITTED_RECORDS_COUNT = "committedRecordsCount"
 
 private const val DEST_EMITTED_RECORDS_COUNT = "emittedRecordsCount"
 
 private const val DEST_COMMITTED_BYTES_COUNT = "committedBytesCount"
 
-private const val DEST_REJECTED_RECORDS_COUNT = "rejectedRecordsCount"
+internal const val DEST_REJECTED_RECORDS_COUNT = "rejectedRecordsCount"
 
 /**
  * Track Stats for a specific stream.
@@ -189,7 +236,30 @@ class StreamStatsTracker(
     with(streamStats) {
       emittedRecordsCount.incrementAndGet()
       emittedBytesCount.addAndGet(bytesToTrack)
+
+      // Count and track fields with defined values
+      recordMessage.data?.let { data ->
+        val fieldsPopulated = countFieldsWithValues(data)
+        mergeAdditionalStats(mapOf(SOURCE_FIELDS_POPULATED_METRIC_NAME to fieldsPopulated.toBigDecimal()))
+      }
     }
+  }
+
+  /**
+   * Counts the number of fields with non-null values in the record data.
+   *
+   * @param data The JsonNode containing the record data
+   * @return The count of fields with defined (non-null) values
+   */
+  private fun countFieldsWithValues(data: JsonNode): Long {
+    var count = 0L
+    data.fieldNames().forEach { fieldName ->
+      val field = data.get(fieldName)
+      if (field != null && !field.isNull) {
+        count++
+      }
+    }
+    return count
   }
 
   private fun getFileSize(recordMessage: AirbyteRecordMessage): Long? =
@@ -257,9 +327,9 @@ class StreamStatsTracker(
 
       // We are measuring intervals in-between states, so there's going to be one less interval than the
       // number of states.
-      streamStats.meanSecondsToReceiveState.set(
+      streamStats.setMeanSecondsToReceiveStateFromDouble(
         updateMean(
-          previousMean = streamStats.meanSecondsToReceiveState.get(),
+          previousMean = streamStats.meanSecondsToReceiveStateAsDouble(),
           previousCount = streamStats.sourceStateCount.get() - 1,
           newDataPoint = timeSinceLastState.toDouble(),
         ),
@@ -354,7 +424,7 @@ class StreamStatsTracker(
         )
 
         // If rejected records, we should decrement the record count and increment rejected
-        // The destinationStats contains the recordCount however we're continuing to the "record" count from the platform for
+        // The destinationStats contains the recordCount.  However, we're continuing to the "record" count from the platform for
         // checksum purpose. Otherwise, it would be the same as just trusting counts from the destination.
         // RejectedRecords is an edge case because the counter is the only way for the platform to be aware of record rejection.
         if (stagedStats.stateId == stateId) {
@@ -373,12 +443,18 @@ class StreamStatsTracker(
       }
     }
 
+    // Merge in the incoming additional stats to the tracked additional stats.  This logic is the same
+    // whether the service is in bookkeeper mode or not.
+    stateMessage.destinationStats?.additionalStats?.let { additionalStats ->
+      streamStats.mergeAdditionalStats(additionalStats.additionalProperties.mapValues { it.value.toBigDecimal() })
+    }
+
     // Updating state checkpointing metrics
     stagedStats?.receivedTime?.until(currentTime, ChronoUnit.SECONDS)?.let { durationBetweenStateEmittedAndCommitted ->
       streamStats.maxSecondsBetweenStateEmittedAndCommitted.accumulate(durationBetweenStateEmittedAndCommitted)
-      streamStats.meanSecondsBetweenStateEmittedAndCommitted.set(
+      streamStats.setMeanSecondsBetweenStateEmittedAndCommittedFromDouble(
         updateMean(
-          previousMean = streamStats.meanSecondsBetweenStateEmittedAndCommitted.get(),
+          previousMean = streamStats.meanSecondsBetweenStateEmittedAndCommittedAsDouble(),
           previousCount = streamStats.destinationStateCount.get() - 1,
           newDataPoint = durationBetweenStateEmittedAndCommitted.toDouble(),
         ),
@@ -437,6 +513,12 @@ class StreamStatsTracker(
     return stagedStats?.emittedStatsCounters?.remittedRecordsCount?.get() ?: 0
   }
 
+  // returns counts pre-rollover
+  fun getEmittedRecordCountForCurrentState() = emittedStats.remittedRecordsCount.get()
+
+  // returns counts pre-rollover
+  fun getFilteredRecordCountForCurrentState() = emittedStats.filteredOutRecords.get()
+
   fun getTrackedFilteredOutRecordsSinceLastStateMessage(stateMessage: AirbyteStateMessage): Long {
     val stateId = stateMessage.getStateIdForStatsTracking()
     val stagedStats: StagedStats? = stagedStatsList.find { it.stateId == stateId }
@@ -449,12 +531,27 @@ class StreamStatsTracker(
   fun areStreamStatsReliable(): Boolean = !streamStats.unreliableStateOperations.get()
 }
 
-fun AirbyteStateMessage.getStateHashCode(hashFunction: HashFunction): Int =
+fun AirbyteStateMessage.getStateHashCode(): Int =
   when (type) {
-    AirbyteStateMessage.AirbyteStateType.GLOBAL -> hashFunction.hashBytes(Jsons.serialize(global).toByteArray()).hashCode()
-    AirbyteStateMessage.AirbyteStateType.STREAM -> hashFunction.hashBytes(Jsons.serialize(stream.streamState).toByteArray()).hashCode()
+    AirbyteStateMessage.AirbyteStateType.GLOBAL ->
+      Jsons
+        .serialize(global)
+        .toByteArray()
+        .murmur332()
+        .hashCode()
+    AirbyteStateMessage.AirbyteStateType.STREAM ->
+      Jsons
+        .serialize(stream.streamState)
+        .toByteArray()
+        .murmur332()
+        .hashCode()
     // state type is legacy
-    else -> hashFunction.hashBytes(Jsons.serialize(data).toByteArray()).hashCode()
+    else ->
+      Jsons
+        .serialize(data)
+        .toByteArray()
+        .murmur332()
+        .hashCode()
   }
 
 fun AirbyteStateMessage.getStateIdForStatsTracking(): Int = getIdFromStateMessage(this)

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.config
@@ -24,6 +24,7 @@ import io.airbyte.container.orchestrator.worker.io.EmptyAirbyteSource
 import io.airbyte.container.orchestrator.worker.io.HeartbeatMonitor
 import io.airbyte.container.orchestrator.worker.io.LocalContainerAirbyteDestination
 import io.airbyte.container.orchestrator.worker.io.LocalContainerAirbyteSource
+import io.airbyte.featureflag.HeartbeatDiagnosticLogsEnabled
 import io.airbyte.featureflag.PrintLongRecordPks
 import io.airbyte.metrics.MetricClient
 import io.airbyte.persistence.job.models.ReplicationInput
@@ -70,6 +71,7 @@ class ConnectorBeanFactory {
     @Named("destinationStreamFactory") destinationStreamFactory: AirbyteStreamFactory,
     messageWriterFactory: AirbyteMessageBufferedWriterFactory,
     messageMetricsTracker: MessageMetricsTracker,
+    metricClient: MetricClient,
     replicationInput: ReplicationInput,
     @Named("destinationMdcScopeBuilder") mdcScopeBuilder: MdcScope.Builder,
   ): AirbyteDestination =
@@ -80,6 +82,10 @@ class ConnectorBeanFactory {
       destinationTimeoutMonitor = airbyteDestinationMonitor,
       containerIOHandle = dest(),
       containerLogMdcBuilder = mdcScopeBuilder,
+      metricClient = metricClient,
+      workspaceId = replicationInput.workspaceId,
+      connectionId = replicationInput.connectionId,
+      dockerImage = replicationInput.destinationLauncherConfig.dockerImage,
       flushImmediately = replicationInput.useFileTransfer,
     )
 
@@ -87,7 +93,9 @@ class ConnectorBeanFactory {
   fun airbyteSource(
     heartbeatMonitor: HeartbeatMonitor,
     messageMetricsTracker: MessageMetricsTracker,
+    metricClient: MetricClient,
     replicationInput: ReplicationInput,
+    replicationInputFeatureFlagReader: ReplicationInputFeatureFlagReader,
     @Named("sourceStreamFactory") sourceStreamFactory: AirbyteStreamFactory,
     @Named("sourceMdcScopeBuilder") mdcScopeBuilder: MdcScope.Builder,
   ): AirbyteSource =
@@ -100,6 +108,11 @@ class ConnectorBeanFactory {
         messageMetricsTracker = messageMetricsTracker,
         containerIOHandle = source(),
         containerLogMdcBuilder = mdcScopeBuilder,
+        metricClient = metricClient,
+        workspaceId = replicationInput.workspaceId,
+        connectionId = replicationInput.connectionId,
+        dockerImage = replicationInput.sourceLauncherConfig.dockerImage,
+        diagnosticLogsEnabled = replicationInputFeatureFlagReader.read(HeartbeatDiagnosticLogsEnabled),
       )
     }
 

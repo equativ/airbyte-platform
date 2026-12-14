@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.temporal.scheduling.activities
@@ -9,7 +9,6 @@ import io.airbyte.api.client.model.generated.ConnectionIdRequestBody
 import io.airbyte.api.client.model.generated.NotificationType
 import io.airbyte.config.SlackNotificationConfiguration
 import jakarta.inject.Singleton
-import java.io.IOException
 import java.util.Optional
 import java.util.UUID
 
@@ -20,7 +19,6 @@ import java.util.UUID
 class SlackConfigActivityImpl(
   private val airbyteApiClient: AirbyteApiClient,
 ) : SlackConfigActivity {
-  @Throws(IOException::class)
   override fun fetchSlackConfiguration(connectionId: UUID): Optional<SlackNotificationConfiguration> {
     val requestBody =
       ConnectionIdRequestBody(connectionId)

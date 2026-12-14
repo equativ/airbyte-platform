@@ -1,9 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
 
+import io.airbyte.commons.json.Jsons
 import io.airbyte.config.DataplaneGroup
 import io.airbyte.config.OperatorWebhook
 import io.airbyte.config.StandardSyncOperation
@@ -11,9 +12,11 @@ import io.airbyte.config.StandardWorkspace
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.repositories.WebhookConfigNotFoundException
 import io.airbyte.data.services.DataplaneGroupService
 import io.airbyte.data.services.OperationService
 import io.airbyte.data.services.SecretPersistenceConfigService
+import io.airbyte.data.services.WorkspaceService
 import io.airbyte.data.services.impls.data.DataplaneGroupServiceTestJooqImpl
 import io.airbyte.data.services.impls.jooq.OperationServiceJooqImpl
 import io.airbyte.data.services.impls.jooq.OrganizationServiceJooqImpl
@@ -22,27 +25,26 @@ import io.airbyte.featureflag.FeatureFlagClient
 import io.airbyte.featureflag.TestClient
 import io.airbyte.metrics.MetricClient
 import io.airbyte.test.utils.BaseConfigDatabaseTest
-import io.airbyte.validation.json.JsonValidationException
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.function.Executable
-import org.mockito.Mockito
-import java.io.IOException
-import java.util.List
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 internal class SyncOperationPersistenceTest : BaseConfigDatabaseTest() {
   private var operationService: OperationService? = null
+  private lateinit var workspaceService: WorkspaceService
 
   @BeforeEach
-  @Throws(Exception::class)
   fun beforeEach() {
     truncateAllTables()
 
-    operationService = OperationServiceJooqImpl(database)
-
     createWorkspace()
+    operationService = OperationServiceJooqImpl(database, configTransactions, workspaceService)
 
     for (op in OPS) {
       operationService!!.writeStandardSyncOperation(op)
@@ -50,55 +52,115 @@ internal class SyncOperationPersistenceTest : BaseConfigDatabaseTest() {
   }
 
   @Test
-  @Throws(IOException::class, ConfigNotFoundException::class, JsonValidationException::class)
   fun testReadWrite() {
     for (op in OPS) {
-      Assertions.assertEquals(op, operationService!!.getStandardSyncOperation(op.getOperationId()))
+      Assertions.assertEquals(op, operationService!!.getStandardSyncOperation(op.operationId))
     }
   }
 
   @Test
   fun testReadNotExists() {
-    Assertions.assertThrows<ConfigNotFoundException?>(
+    Assertions.assertThrows(
       ConfigNotFoundException::class.java,
-      Executable {
-        operationService!!.getStandardSyncOperation(
-          UUID.randomUUID(),
-        )
-      },
-    )
+    ) {
+      operationService!!.getStandardSyncOperation(
+        UUID.randomUUID(),
+      )
+    }
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class)
   fun testList() {
     Assertions.assertEquals(OPS, operationService!!.listStandardSyncOperations())
   }
 
   @Test
-  @Throws(IOException::class, ConfigNotFoundException::class, JsonValidationException::class)
   fun testDelete() {
     for (op in OPS) {
-      Assertions.assertEquals(op, operationService!!.getStandardSyncOperation(op.getOperationId()))
-      operationService!!.deleteStandardSyncOperation(op.getOperationId())
-      Assertions.assertThrows<ConfigNotFoundException?>(
+      Assertions.assertEquals(op, operationService!!.getStandardSyncOperation(op.operationId))
+      operationService!!.deleteStandardSyncOperation(op.operationId)
+      Assertions.assertThrows(
         ConfigNotFoundException::class.java,
-        Executable {
-          operationService!!.getStandardSyncOperation(
-            UUID.randomUUID(),
-          )
-        },
-      )
+      ) {
+        operationService!!.getStandardSyncOperation(
+          UUID.randomUUID(),
+        )
+      }
     }
   }
 
-  @Throws(IOException::class, JsonValidationException::class)
+  @Test
+  fun `operation save rejects a webhook configuration removed by another request`() {
+    operationService!!.deleteStandardSyncOperation(WEBHOOK_OP.operationId)
+    val workspace = workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, false)
+    workspace.webhookOperationConfigs = Jsons.deserialize("""{"webhookConfigs":[]}""")
+    workspaceService.writeStandardWorkspaceNoSecrets(workspace)
+
+    Assertions.assertThrows(WebhookConfigNotFoundException::class.java) {
+      operationService!!.writeStandardSyncOperation(WEBHOOK_OP)
+    }
+    Assertions.assertTrue(operationService!!.getStandardSyncOperation(WEBHOOK_OP.operationId).tombstone)
+  }
+
+  @Test
+  fun `unused config removal preserves saved unattached transformations`() {
+    val workspace = workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, false)
+    workspace.webhookOperationConfigs = Jsons.deserialize("""{"webhookConfigs":[]}""")
+
+    workspaceService.writeStandardWorkspaceNoSecrets(workspace)
+
+    Assertions.assertTrue(workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, false).webhookOperationConfigs["webhookConfigs"].isEmpty)
+    Assertions.assertEquals(WEBHOOK_OP, operationService!!.getStandardSyncOperation(WEBHOOK_OP.operationId))
+  }
+
+  @Test
+  fun `concurrent deletion cannot strand a newly saved transformation`() {
+    operationService!!.deleteStandardSyncOperation(WEBHOOK_OP.operationId)
+    val originalWorkspace = workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, false)
+    val workspace = Jsons.clone(originalWorkspace).withWebhookOperationConfigs(Jsons.deserialize("""{"webhookConfigs":[]}"""))
+    val removalSaved = CountDownLatch(1)
+    val allowCommit = CountDownLatch(1)
+    val attachmentStarted = CountDownLatch(1)
+    val executor = Executors.newFixedThreadPool(2)
+    try {
+      val removal =
+        executor.submit {
+          database!!.transaction { ctx ->
+            workspaceService.writeStandardWorkspaceNoSecrets(ctx, workspace)
+            removalSaved.countDown()
+            Assertions.assertTrue(allowCommit.await(10, TimeUnit.SECONDS))
+          }
+        }
+      Assertions.assertTrue(removalSaved.await(10, TimeUnit.SECONDS))
+      val attachment =
+        executor.submit<Boolean> {
+          attachmentStarted.countDown()
+          try {
+            operationService!!.writeStandardSyncOperation(WEBHOOK_OP)
+            true
+          } catch (_: WebhookConfigNotFoundException) {
+            false
+          }
+        }
+      Assertions.assertTrue(attachmentStarted.await(10, TimeUnit.SECONDS))
+      Assertions.assertThrows(TimeoutException::class.java) { attachment.get(250, TimeUnit.MILLISECONDS) }
+      allowCommit.countDown()
+      removal.get(10, TimeUnit.SECONDS)
+      Assertions.assertFalse(attachment.get(10, TimeUnit.SECONDS), "Saving a reference must fail after deletion commits")
+      Assertions.assertTrue(operationService!!.getStandardSyncOperation(WEBHOOK_OP.operationId).tombstone)
+      Assertions.assertTrue(workspaceService.getStandardWorkspaceNoSecrets(WORKSPACE_ID, false).webhookOperationConfigs["webhookConfigs"].isEmpty)
+    } finally {
+      allowCommit.countDown()
+      executor.shutdownNow()
+    }
+  }
+
   private fun createWorkspace() {
-    val featureFlagClient: FeatureFlagClient = Mockito.mock<TestClient>(TestClient::class.java)
-    val secretsRepositoryReader = Mockito.mock<SecretsRepositoryReader>(SecretsRepositoryReader::class.java)
-    val secretsRepositoryWriter = Mockito.mock<SecretsRepositoryWriter>(SecretsRepositoryWriter::class.java)
-    val secretPersistenceConfigService = Mockito.mock<SecretPersistenceConfigService>(SecretPersistenceConfigService::class.java)
-    val metricClient = Mockito.mock<MetricClient>(MetricClient::class.java)
+    val featureFlagClient: FeatureFlagClient = mockk<TestClient>(relaxed = true)
+    val secretsRepositoryReader = mockk<SecretsRepositoryReader>(relaxed = true)
+    val secretsRepositoryWriter = mockk<SecretsRepositoryWriter>(relaxed = true)
+    val secretPersistenceConfigService = mockk<SecretPersistenceConfigService>(relaxed = true)
+    val metricClient = mockk<MetricClient>(relaxed = true)
 
     OrganizationServiceJooqImpl(database).writeOrganization(MockData.defaultOrganization())
 
@@ -106,7 +168,7 @@ internal class SyncOperationPersistenceTest : BaseConfigDatabaseTest() {
     dataplaneGroupService.writeDataplaneGroup(
       DataplaneGroup()
         .withId(UUID.randomUUID())
-        .withOrganizationId(MockData.defaultOrganization()!!.getOrganizationId())
+        .withOrganizationId(MockData.defaultOrganization().organizationId)
         .withName("test")
         .withEnabled(true)
         .withTombstone(false),
@@ -120,15 +182,19 @@ internal class SyncOperationPersistenceTest : BaseConfigDatabaseTest() {
         .withInitialSetupComplete(true)
         .withTombstone(false)
         .withDataplaneGroupId(UUID.randomUUID())
-        .withOrganizationId(MockData.defaultOrganization()!!.getOrganizationId())
-    WorkspaceServiceJooqImpl(
-      database,
-      featureFlagClient,
-      secretsRepositoryReader,
-      secretsRepositoryWriter,
-      secretPersistenceConfigService,
-      metricClient,
-    ).writeStandardWorkspaceNoSecrets(workspace)
+        .withOrganizationId(MockData.defaultOrganization().organizationId)
+        .withWebhookOperationConfigs(Jsons.deserialize("""{"webhookConfigs":[{"id":"$WEBHOOK_CONFIG_ID","name":"dbt cloud"}]}"""))
+    workspaceService =
+      WorkspaceServiceJooqImpl(
+        database,
+        featureFlagClient,
+        secretsRepositoryReader,
+        secretsRepositoryWriter,
+        secretPersistenceConfigService,
+        metricClient,
+        transactions = configTransactions,
+      )
+    workspaceService.writeStandardWorkspaceNoSecrets(workspace)
   }
 
   companion object {
@@ -150,6 +216,6 @@ internal class SyncOperationPersistenceTest : BaseConfigDatabaseTest() {
             .withExecutionUrl(WEBHOOK_OPERATION_EXECUTION_URL)
             .withExecutionBody(WEBHOOK_OPERATION_EXECUTION_BODY),
         )
-    private val OPS: MutableList<StandardSyncOperation> = List.of<StandardSyncOperation?>(WEBHOOK_OP)
+    private val OPS: List<StandardSyncOperation> = listOf(WEBHOOK_OP)
   }
 }

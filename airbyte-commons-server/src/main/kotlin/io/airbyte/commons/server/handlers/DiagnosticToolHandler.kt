@@ -1,10 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.ActorType
+import io.airbyte.api.server.generated.models.ActorType
 import io.airbyte.commons.csp.CspChecker
 import io.airbyte.commons.server.helpers.KubernetesClientPermissionHelper
 import io.airbyte.commons.server.helpers.PermissionDeniedException
@@ -25,6 +25,7 @@ import io.fabric8.kubernetes.api.model.Quantity
 import io.fabric8.kubernetes.client.KubernetesClient
 import io.fabric8.kubernetes.client.dsl.NonNamespaceOperation
 import io.fabric8.kubernetes.client.dsl.Resource
+import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Singleton
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.Yaml
@@ -32,7 +33,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.time.Instant
 import java.util.UUID
 import java.util.stream.Stream
 import java.util.zip.ZipEntry
@@ -45,6 +45,8 @@ private const val DIAGNOSTIC_REPORT_FILE_NAME = "diagnostic_report"
 private const val DIAGNOSTIC_REPORT_FILE_FORMAT = ".zip"
 private const val UNKNOWN = "Unknown"
 
+private val logger = KotlinLogging.logger {}
+
 /**
  * DiagnosticToolHandler.
  */
@@ -55,7 +57,6 @@ open class DiagnosticToolHandler(
   private val sourceService: SourceService,
   private val destinationService: DestinationService,
   private val actorDefinitionVersionHelper: ActorDefinitionVersionHelper,
-  private val instanceConfigurationHandler: InstanceConfigurationHandler,
   private val kubernetesClient: KubernetesClient,
   private val kubernetesClientPermissionHelper: KubernetesClientPermissionHelper,
   private val cspChecker: CspChecker,
@@ -128,8 +129,6 @@ open class DiagnosticToolHandler(
       mapOf(
         // Collect workspace information
         "workspaces" to collectWorkspaceInfo(),
-        // Collect license information
-        "license" to collectLicenseInfo(),
         // TODO: Collect other information here, e.g: application logs, etc.
       )
 
@@ -261,27 +260,6 @@ open class DiagnosticToolHandler(
       logger.error { "Error collecting connectors information. Message: ${e.message}" }
       emptyList()
     }
-
-  private fun collectLicenseInfo(): Map<String, Any> {
-    logger.info { "Collecting license data..." }
-    val license = instanceConfigurationHandler.licenseInfo()
-    if (license == null) {
-      logger.error { "Error collecting license information" }
-      return emptyMap()
-    }
-
-    val licenseInfo =
-      mapOf<String, Any>(
-        "edition" to license.edition,
-        "status" to license.licenseStatus.toString(),
-        "expiryDate" to Instant.ofEpochSecond(license.expirationDate).toString(),
-        "maxEditors" to (license.maxEditors ?: UNKNOWN),
-        "maxNodes" to (license.maxNodes ?: UNKNOWN),
-        "usedEditors" to (license.usedEditors ?: UNKNOWN),
-        "usedNodes" to (license.usedNodes ?: UNKNOWN),
-      )
-    return licenseInfo
-  }
 
   private fun addAirbyteDeploymentYaml(
     zipOut: ZipOutputStream,

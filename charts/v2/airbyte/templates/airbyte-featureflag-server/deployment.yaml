@@ -2,6 +2,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-featureflag-server
   labels:
     {{- include "airbyte.labels" . | nindent 4 }}
@@ -60,14 +61,14 @@ spec:
       - name: airbyte-featureflag-server-container
         image: {{ include "imageUrl" (list .Values.featureflagServer.image $) }}
         imagePullPolicy: "{{ .Values.featureflagServer.image.pullPolicy }}"
+        envFrom:
+          - configMapRef:
+              name: {{ .Release.Name }}-airbyte-telemetry-env
         env:
-        {{- if .Values.featureflagServer.debug.enabled }}
-        - name: JAVA_TOOL_OPTIONS
-          value: "-Xdebug -agentlib:jdwp=transport=dt_socket,address=0.0.0.0:{{ .Values.featureflagServer.debug.remoteDebugPort }},server=y,suspend=n"
-        {{- end }}
-
+        {{- include "airbyte.java_opts.envs" (list .Values.featureflagServer $) | nindent 8 }}
         {{- include "airbyte.common.envs" . | nindent 8 }}
         {{- include "airbyte.metrics.envs" . | nindent 8 }}
+        {{- include "airbyte.datadog.envs" .Values.featureflagServer.datadog | nindent 8 }}
 
         # Values from env
         {{- if or .Values.featureflagServer.env_vars .Values.global.env_vars }}
@@ -86,7 +87,7 @@ spec:
         livenessProbe:
           httpGet:
             path: /health/liveness
-            port: http
+            port: management
           initialDelaySeconds: {{ .Values.featureflagServer.livenessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.featureflagServer.livenessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.featureflagServer.livenessProbe.timeoutSeconds }}
@@ -97,7 +98,7 @@ spec:
         readinessProbe:
           httpGet:
             path: /health/liveness
-            port: http
+            port: management
           initialDelaySeconds: {{ .Values.featureflagServer.readinessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.featureflagServer.readinessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.featureflagServer.readinessProbe.timeoutSeconds }}
@@ -109,16 +110,19 @@ spec:
         - name: http
           containerPort: 8007
           protocol: TCP
+        - name: management
+          containerPort: {{ .Values.featureflagServer.management.port }}
+          protocol: TCP
         {{- if .Values.featureflagServer.debug.enabled }}
         - name: debug 
-          containerPort: {{ .Values.featureflagServer.debug.remoteDebugPort }}
+          containerPort: 5005
           protocol: TCP
         {{- end }}
         {{- if .Values.featureflagServer.resources }}
-        resources: {{- toYaml .Values.featureflagServer.resources | nindent 8 }}
+        resources: {{- toYaml .Values.featureflagServer.resources | nindent 10 }}
         {{- end }}
         {{- if .Values.featureflagServer.containerSecurityContext }}
-        securityContext: {{- toYaml .Values.featureflagServer.containerSecurityContext | nindent 8 }}
+        securityContext: {{- toYaml .Values.featureflagServer.containerSecurityContext | nindent 10 }}
         {{- end }}
         volumeMounts:
         {{- if eq (include "airbyte.storage.type" .) "gcs" }}
@@ -126,7 +130,7 @@ spec:
           mountPath: {{ include "airbyte.storage.gcs.credentialsJsonPath" . }}
           readOnly: true
         {{- end }}
-        {{- if .Values.featureflagServer.extraVolumeMount }}
+        {{- if .Values.featureflagServer.extraVolumeMounts }}
 {{- toYaml .Values.featureflagServer.extraVolumeMounts | nindent 8 }}
         {{- end }}
         {{- if .Values.global.extraVolumeMounts }}
@@ -138,12 +142,12 @@ spec:
       {{- if .Values.global.extraContainers }}
       {{ toYaml .Values.global.extraContainers | nindent 6 }}
       {{- end }}
-      securityContext: {{- toYaml .Values.featureflagServer.podSecurityContext | nindent 6 }}
+      securityContext: {{- toYaml .Values.featureflagServer.podSecurityContext | nindent 8 }}
       volumes:
       {{- if eq (include "airbyte.storage.type" .) "gcs" }}
       - name: gcs-log-creds-volume
         secret:
-          secretName: {{ include "airbyte.storage.secretName" }}
+          secretName: {{ include "airbyte.storage.secretName" . }}
           items:
             - key: {{ include "airbyte.storage.gcs.credentialsJson.secretKey" . }}
               path: "gcp.json"

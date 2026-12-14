@@ -4,19 +4,35 @@ import { FormattedMessage } from "react-intl";
 import { Badge } from "components/ui/Badge";
 import { FlexContainer } from "components/ui/Flex";
 
-import { useCurrentOrganizationId } from "area/organization/utils";
-import { useOrganizationTrialStatus } from "core/api";
+import { useCurrentOrganizationId, ORG_PLAN_IDS, PlanId } from "area/organization/utils";
+import { useOrganizationTrialStatus, useCurrentOrganizationInfo } from "core/api";
 import { FeatureItem, useFeature } from "core/services/features";
 import { useIsCloudApp } from "core/utils/app";
+import { Intent, useGeneratedIntent } from "core/utils/rbac";
+
+type ProductBranding = "enterprise" | "cloudForTeams" | "cloudInTrial" | null;
+
+const planIdToBrandingMap: Partial<Record<PlanId, ProductBranding>> = {
+  [ORG_PLAN_IDS.CORE]: null,
+  [ORG_PLAN_IDS.STANDARD]: null,
+  [ORG_PLAN_IDS.FLEX]: "enterprise",
+  [ORG_PLAN_IDS.STANDARD_TRIAL]: "cloudInTrial",
+  [ORG_PLAN_IDS.PRO]: "cloudForTeams",
+};
 
 export interface BrandingBadgeProps {
-  product: "enterprise" | "cloudForTeams" | "cloudInTrial" | null;
+  product: ProductBranding;
   testId?: string;
 }
 
+/**
+ * Another name for this component is "Pill Plan".
+ * It is used to display the current plan of the organization on the side bar.
+ * and as advertisement for the Pro features.
+ */
 export const BrandingBadge: React.FC<BrandingBadgeProps> = ({ product, testId }) =>
   product === null ? null : (
-    <Badge variant={product === "enterprise" ? "darkBlue" : "blue"} data-testid={testId}>
+    <Badge variant="blue" data-testid={testId}>
       <FlexContainer alignItems="center">
         <FormattedMessage
           id={
@@ -36,14 +52,29 @@ export const BrandingBadge: React.FC<BrandingBadgeProps> = ({ product, testId })
  * Returns the appropriate branding type based on feature flags and trial status.
  * Used to display the correct badge (Enterprise, Teams, or Trial) in the UI.
  */
-export const useGetProductBranding = (): "enterprise" | "cloudForTeams" | "cloudInTrial" | null => {
+export const useGetProductBranding = (): ProductBranding => {
+  // try to get the Stigg org plan id, otherwise, the default calculation will be used
+  const organizationInfo = useCurrentOrganizationInfo();
+  const planId = organizationInfo?.organizationPlanId;
+
+  // default product type calculation
+  // TODO: can be removed once we complete the migration to Stigg
   const currentOrganizationId = useCurrentOrganizationId();
-  const isEnterprise = useFeature(FeatureItem.EnterpriseBranding);
   const isCloudApp = useIsCloudApp();
   const isCloudForTeams = useFeature(FeatureItem.CloudForTeamsBranding);
+  const canViewTrialStatus = useGeneratedIntent(Intent.ViewOrganizationTrialStatus);
+  const needsTrialStatusFallback = planId === undefined;
+  const canCheckTrialStatus = !!currentOrganizationId && isCloudApp && canViewTrialStatus;
   const isCloudInTrial =
     useOrganizationTrialStatus(currentOrganizationId, {
-      enabled: !!currentOrganizationId && isCloudApp,
+      enabled: needsTrialStatusFallback && canCheckTrialStatus,
     })?.trialStatus === "in_trial";
-  return isEnterprise ? "enterprise" : isCloudForTeams ? "cloudForTeams" : isCloudInTrial ? "cloudInTrial" : null;
+
+  // If the planId is provided, it means we still need to use Stigg — even if the plan is out of scope.
+  if (planId !== undefined) {
+    return planIdToBrandingMap[planId as PlanId] || null;
+  }
+
+  // fallback to feature flag logic
+  return isCloudForTeams ? "cloudForTeams" : isCloudInTrial ? "cloudInTrial" : null;
 };

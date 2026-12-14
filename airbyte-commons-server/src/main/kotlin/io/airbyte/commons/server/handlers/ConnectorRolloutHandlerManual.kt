@@ -1,22 +1,21 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import com.google.common.annotations.VisibleForTesting
-import io.airbyte.api.model.generated.ConnectorRolloutActorSelectionInfo
-import io.airbyte.api.model.generated.ConnectorRolloutFilters
-import io.airbyte.api.model.generated.ConnectorRolloutManualFinalizeRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutManualFinalizeResponse
-import io.airbyte.api.model.generated.ConnectorRolloutManualRolloutRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutManualRolloutResponse
-import io.airbyte.api.model.generated.ConnectorRolloutManualStartRequestBody
-import io.airbyte.api.model.generated.ConnectorRolloutRead
-import io.airbyte.api.model.generated.ConnectorRolloutStrategy
-import io.airbyte.api.model.generated.ConnectorRolloutUpdateStateRequestBody
 import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.throwable.generated.ConnectorRolloutInvalidRequestProblem
+import io.airbyte.api.server.generated.models.ConnectorRolloutActorSelectionInfo
+import io.airbyte.api.server.generated.models.ConnectorRolloutFilters
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualFinalizeRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualFinalizeResponse
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualRolloutRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualRolloutResponse
+import io.airbyte.api.server.generated.models.ConnectorRolloutManualStartRequestBody
+import io.airbyte.api.server.generated.models.ConnectorRolloutRead
+import io.airbyte.api.server.generated.models.ConnectorRolloutStrategy
+import io.airbyte.api.server.generated.models.ConnectorRolloutUpdateStateRequestBody
 import io.airbyte.commons.server.handlers.helpers.ConnectorRolloutHelper
 import io.airbyte.config.AttributeName
 import io.airbyte.config.ConnectorEnumRolloutState
@@ -32,7 +31,8 @@ import io.airbyte.connector.rollout.shared.Constants.AIRBYTE_API_CLIENT_EXCEPTIO
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.ConnectorRolloutService
-import io.micronaut.context.annotation.Value
+import io.airbyte.micronaut.runtime.AirbyteConnectorRolloutConfig
+import io.github.oshai.kotlinlogging.KotlinLogging
 import io.temporal.client.WorkflowUpdateException
 import io.temporal.failure.ApplicationFailure
 import jakarta.inject.Inject
@@ -42,6 +42,8 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
 
+private val logger = KotlinLogging.logger {}
+
 /**
  * OperationsHandler. Javadocs suppressed because api docs should be used as source of truth.
  */
@@ -49,12 +51,7 @@ import java.util.UUID
 open class ConnectorRolloutHandlerManual
   @Inject
   constructor(
-    @Value("\${airbyte.connector-rollout.timeouts.wait_between_rollout_seconds}")
-    private val waitBetweenRolloutSeconds: Int,
-    @Value("\${airbyte.connector-rollout.timeouts.wait_between_sync_results_queries_seconds}")
-    private val waitBetweenSyncResultsQueriesSeconds: Int,
-    @Value("\${airbyte.connector-rollout.timeouts.rollout_expiration_seconds}")
-    private val rolloutExpirationSeconds: Int,
+    private val airbyteConnectorRolloutConfig: AirbyteConnectorRolloutConfig,
     private val connectorRolloutService: ConnectorRolloutService,
     private val actorDefinitionService: ActorDefinitionService,
     private val actorDefinitionVersionUpdater: ActorDefinitionVersionUpdater,
@@ -181,7 +178,7 @@ open class ConnectorRolloutHandlerManual
         return null
       }
 
-      return filters!!
+      return filters
         .customerTierFilters
         .flatMap { it.value }
         .sortedBy { it.name }
@@ -250,9 +247,9 @@ open class ConnectorRolloutHandlerManual
           connectorRolloutManualStart.actorDefinitionId,
           actorDefinitionService.getActorDefinitionVersion(rollout.initialVersionId).dockerImageTag,
           connectorRolloutManualStart.migratePins,
-          waitBetweenRolloutSeconds,
-          waitBetweenSyncResultsQueriesSeconds,
-          rolloutExpirationSeconds,
+          airbyteConnectorRolloutConfig.timeouts.waitBetweenRolloutSeconds,
+          airbyteConnectorRolloutConfig.timeouts.waitBetweenSyncResultsQueriesSeconds,
+          airbyteConnectorRolloutConfig.timeouts.rolloutExpirationSeconds,
           rollout.updatedBy,
           getRolloutStrategyForManualStart(connectorRolloutManualStart.rolloutStrategy),
         )
@@ -274,7 +271,7 @@ open class ConnectorRolloutHandlerManual
           connectorRolloutUpdate.dockerRepository,
           connectorRolloutUpdate.dockerImageTag,
           connectorRolloutUpdate.actorDefinitionId,
-          connectorRolloutUpdate.actorIds,
+          connectorRolloutUpdate.actorIds.orEmpty(),
           connectorRolloutUpdate.targetPercentage,
           connectorRolloutUpdate.updatedBy,
           getRolloutStrategyForManualUpdate(connectorRollout.rolloutStrategy),
@@ -282,9 +279,7 @@ open class ConnectorRolloutHandlerManual
       } catch (e: WorkflowUpdateException) {
         throw throwAirbyteApiClientExceptionIfExists("doRollout", e)
       }
-      val response = ConnectorRolloutManualRolloutResponse()
-      response.status("ok")
-      return response
+      return ConnectorRolloutManualRolloutResponse(status = "ok")
     }
 
     open fun manualFinalizeConnectorRollout(
@@ -313,16 +308,14 @@ open class ConnectorRolloutHandlerManual
             connectorRolloutFinalize.failedReason,
             connectorRolloutFinalize.updatedBy,
             getRolloutStrategyForManualUpdate(connectorRollout.rolloutStrategy),
-            connectorRolloutFinalize.retainPinsOnCancellation,
+            connectorRolloutFinalize.retainPinsOnCancellation == true,
           )
         } catch (e: WorkflowUpdateException) {
           throw throwAirbyteApiClientExceptionIfExists("finalizeRollout", e)
         }
       }
 
-      val response = ConnectorRolloutManualFinalizeResponse()
-      response.status("ok")
-      return response
+      return ConnectorRolloutManualFinalizeResponse(status = "ok")
     }
 
     fun cancelRollout(
@@ -358,7 +351,7 @@ open class ConnectorRolloutHandlerManual
     }
 
     open fun manualPauseConnectorRollout(connectorRolloutPause: ConnectorRolloutUpdateStateRequestBody): ConnectorRolloutRead {
-      val connectorRollout = connectorRolloutService.getConnectorRollout(connectorRolloutPause.id)
+      val connectorRollout = connectorRolloutService.getConnectorRollout(connectorRolloutPause.id!!)
 
       logger.info {
         "Pausing rollout for ${connectorRolloutPause.id}; " +
@@ -369,10 +362,10 @@ open class ConnectorRolloutHandlerManual
       try {
         connectorRolloutClient.pauseRollout(
           connectorRollout,
-          connectorRolloutPause.dockerRepository,
-          connectorRolloutPause.dockerImageTag,
-          connectorRolloutPause.actorDefinitionId,
-          connectorRolloutPause.pausedReason,
+          connectorRolloutPause.dockerRepository!!,
+          connectorRolloutPause.dockerImageTag!!,
+          connectorRolloutPause.actorDefinitionId!!,
+          connectorRolloutPause.pausedReason!!,
           connectorRolloutPause.updatedBy,
           getRolloutStrategyForManualUpdate(connectorRollout.rolloutStrategy),
         )
@@ -416,7 +409,7 @@ open class ConnectorRolloutHandlerManual
                 value = listOf(CustomerTier.TIER_2),
               ),
             )
-          } else if (requestFilters.tierFilter?.tier == io.airbyte.api.model.generated.CustomerTier.ALL) {
+          } else if (requestFilters.tierFilter?.tier == io.airbyte.api.server.generated.models.CustomerTier.ALL) {
             emptyList()
           } else {
             listOf(
@@ -434,20 +427,13 @@ open class ConnectorRolloutHandlerManual
       e: WorkflowUpdateException,
     ): Throwable {
       if (isAirbyteApiClientException(e)) {
+        logger.error { "AirbyteApiClientException: ${getAirbyteApiClientException(e)}" }
         throw ConnectorRolloutInvalidRequestProblem(
-          extractAirbyteApiClientException(e),
-          ProblemMessageData().message("An error occurred in the `$handlerName` update handler."),
+          ProblemMessageData().message("The rollout workflow rejected the `$handlerName` update. Check the rollout state and retry."),
         )
       } else {
         throw e
       }
-    }
-
-    @VisibleForTesting
-    fun extractAirbyteApiClientException(e: WorkflowUpdateException): String {
-      val exc = getAirbyteApiClientException(e) as ApplicationFailure
-      logger.error { "AirbyteApiClientException: $exc" }
-      return exc.originalMessage
     }
 
     private fun isAirbyteApiClientException(e: WorkflowUpdateException): Boolean {

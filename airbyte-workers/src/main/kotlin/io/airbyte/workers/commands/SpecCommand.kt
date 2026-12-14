@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.commands
@@ -47,7 +47,6 @@ class SpecCommand(
 
     val dataplaneGroup =
       dataplaneGroupResolver.resolveForSpec(
-        organizationId = null,
         workspaceId = workspaceId,
       )
 

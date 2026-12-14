@@ -17,12 +17,16 @@ micronaut:
         host: ${STATSD_HOST:localhost}
         port: ${STATSD_PORT:8125}
 airbyte:
-  platform-mode: ${PLATFORM_MODE:ORCHESTRATOR}
-  license-key: ${AIRBYTE_LICENSE_KEY:empty}
-  control.plane.auth-endpoint: ${CONTROL_PLANE_AUTH_ENDPOINT}
-  data.plane.service-account:
-    credentials-path: ${DATA_PLANE_SERVICE_ACCOUNT_CREDENTIALS_PATH:}
-    email: ${DATA_PLANE_SERVICE_ACCOUNT_EMAIL:}
+  container.orchestrator:
+    platform-mode: ${PLATFORM_MODE:ORCHESTRATOR}
+  context:
+    workload-id: ${WORKLOAD_ID:}
+  control.plane:
+    auth-endpoint: ${CONTROL_PLANE_AUTH_ENDPOINT}
+  data-plane:
+    service-account:
+      credentials-path: ${DATA_PLANE_SERVICE_ACCOUNT_CREDENTIALS_PATH:}
+      email: ${DATA_PLANE_SERVICE_ACCOUNT_EMAIL:}
   edition: ${AIRBYTE_EDITION:COMMUNITY}
   init:
     operation: ${OPERATION_TYPE:}
@@ -75,7 +79,11 @@ airbyte:
     retries:
       delay-seconds: ${WORKLOAD_API_RETRY_DELAY_SECONDS:2}
       max: ${WORKLOAD_API_MAX_RETRIES:5}
-  workload-id: ${WORKLOAD_ID:}
+
+endpoints:
+  all:
+    enabled: false
+    port: 8085
 #logger:
 #  levels:
 #    com.zaxxer.hikari: ERROR

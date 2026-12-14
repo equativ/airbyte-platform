@@ -1,12 +1,14 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.flows
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.oauth.BaseOAuth2Flow
+import io.airbyte.oauth.CLIENT_ID_KEY
+import io.airbyte.oauth.REDIRECT_URI_KEY
 import org.apache.http.client.utils.URIBuilder
 import java.io.IOException
 import java.net.URISyntaxException
@@ -23,10 +25,9 @@ class GithubOAuthFlow : BaseOAuth2Flow {
 
   constructor(httpClient: HttpClient) : super(httpClient)
 
-  @VisibleForTesting
+  @InternalForTesting
   internal constructor(httpClient: HttpClient, stateSupplier: Supplier<String>) : super(httpClient, stateSupplier)
 
-  @Throws(IOException::class)
   override fun formatConsentUrl(
     definitionId: UUID?,
     clientId: String,
@@ -35,9 +36,9 @@ class GithubOAuthFlow : BaseOAuth2Flow {
   ): String {
     try {
       return URIBuilder(AUTHORIZE_URL)
-        .addParameter("client_id", clientId)
+        .addParameter(CLIENT_ID_KEY, clientId)
         .addParameter(
-          "redirect_uri",
+          REDIRECT_URI_KEY,
           redirectUrl,
         ) // we add `scopes` and `state` after we've already built the url, to prevent url encoding for scopes
         // https://docs.github.com/en/developers/apps/building-oauth-apps/scopes-for-oauth-apps#available-scopes
@@ -51,13 +52,12 @@ class GithubOAuthFlow : BaseOAuth2Flow {
 
   override fun getAccessTokenUrl(inputOAuthConfiguration: JsonNode): String = ACCESS_TOKEN_URL
 
-  @Throws(IOException::class)
   override fun extractOAuthOutput(
     data: JsonNode,
     accessTokenUrl: String,
   ): Map<String, Any> {
     if (data.has("access_token")) {
-      return java.util.Map.of<String, Any>("access_token", data["access_token"].asText())
+      return mapOf<String, Any>("access_token" to data["access_token"].asText())
     } else {
       throw IOException(String.format("Missing 'access_token' in query params from %s", ACCESS_TOKEN_URL))
     }

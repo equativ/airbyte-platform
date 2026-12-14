@@ -1,23 +1,22 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.DeclarativeManifestVersionRead
-import io.airbyte.api.model.generated.DeclarativeManifestsReadList
-import io.airbyte.api.model.generated.DeclarativeSourceDefinitionCreateManifestRequestBody
-import io.airbyte.api.model.generated.ListDeclarativeManifestsRequestBody
-import io.airbyte.api.model.generated.UpdateActiveManifestRequestBody
-import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.throwable.generated.BadRequestProblem
+import io.airbyte.api.server.generated.models.DeclarativeManifestVersionRead
+import io.airbyte.api.server.generated.models.DeclarativeManifestsReadList
+import io.airbyte.api.server.generated.models.DeclarativeSourceDefinitionCreateManifestRequestBody
+import io.airbyte.api.server.generated.models.ListDeclarativeManifestsRequestBody
+import io.airbyte.api.server.generated.models.UpdateActiveManifestRequestBody
 import io.airbyte.commons.server.errors.DeclarativeSourceNotFoundException
 import io.airbyte.commons.server.errors.SourceIsNotDeclarativeException
 import io.airbyte.commons.server.errors.ValueConflictKnownException
+import io.airbyte.commons.server.handlers.ConnectorBuilderProjectsHandler.Companion.manifestHasFileUploader
 import io.airbyte.commons.server.handlers.helpers.DeclarativeSourceManifestInjector
 import io.airbyte.config.DeclarativeManifest
 import io.airbyte.config.init.AirbyteCompatibleConnectorsValidator
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.repositories.entities.DeclarativeManifestImageVersion
 import io.airbyte.data.services.ConnectorBuilderService
 import io.airbyte.data.services.DeclarativeManifestImageVersionService
@@ -25,7 +24,6 @@ import io.airbyte.data.services.WorkspaceService
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import jakarta.validation.Valid
-import java.io.IOException
 import java.util.UUID
 import java.util.stream.Collectors
 
@@ -43,7 +41,6 @@ open class DeclarativeSourceDefinitionsHandler
     private val manifestInjector: DeclarativeSourceManifestInjector,
     private val airbyteCompatibleConnectorsValidator: AirbyteCompatibleConnectorsValidator,
   ) {
-    @Throws(IOException::class)
     fun createDeclarativeSourceDefinitionManifest(requestBody: DeclarativeSourceDefinitionCreateManifestRequestBody) {
       validateAccessToSource(requestBody.sourceDefinitionId, requestBody.workspaceId)
 
@@ -84,6 +81,7 @@ open class DeclarativeSourceDefinitionsHandler
           configInjectionsToCreate,
           manifestInjector.createDeclarativeManifestConnectorSpecification(spec),
           getImageVersionForManifest(declarativeManifest).imageVersion,
+          manifestHasFileUploader(manifest),
         )
       } else {
         connectorBuilderService.insertDeclarativeManifest(declarativeManifest)
@@ -91,7 +89,6 @@ open class DeclarativeSourceDefinitionsHandler
       connectorBuilderService.deleteManifestDraftForActorDefinition(requestBody.sourceDefinitionId, requestBody.workspaceId)
     }
 
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun updateDeclarativeManifestVersion(requestBody: UpdateActiveManifestRequestBody) {
       val sourceDefinitionId = requestBody.sourceDefinitionId
       val workspaceId = requestBody.workspaceId
@@ -116,17 +113,13 @@ open class DeclarativeSourceDefinitionsHandler
         airbyteCompatibleConnectorsValidator.validateDeclarativeManifest(imageVersionForManifest)
 
       if (!isNewConnectorVersionSupported.isValid) {
-        val message =
-          if (isNewConnectorVersionSupported.message != null) {
-            isNewConnectorVersionSupported.message
-          } else {
-            String.format(
-              "Declarative manifest can't be updated to version %s because the version " +
-                "is not supported by current platform version",
-              imageVersionForManifest,
+        val detail =
+          isNewConnectorVersionSupported.message
+            ?: (
+              "The declarative manifest cannot be updated to version $imageVersionForManifest because " +
+                "that version is not supported by the current Airbyte version."
             )
-          }
-        throw BadRequestProblem(message, ProblemMessageData().message(message))
+        throw BadRequestProblem(detail, null)
       }
 
       val configInjectionsToCreate =
@@ -142,17 +135,16 @@ open class DeclarativeSourceDefinitionsHandler
         configInjectionsToCreate,
         manifestInjector.createDeclarativeManifestConnectorSpecification(declarativeManifest.spec),
         imageVersionForManifest,
+        manifestHasFileUploader(declarativeManifest.manifest),
       )
     }
 
-    @Throws(IOException::class)
     private fun fetchAvailableManifestVersions(sourceDefinitionId: UUID): Collection<Long> =
       connectorBuilderService
         .getDeclarativeManifestsByActorDefinitionId(sourceDefinitionId)
         .map { obj: DeclarativeManifest -> obj.version }
         .collect(Collectors.toSet())
 
-    @Throws(IOException::class)
     private fun validateAccessToSource(
       actorDefinitionId: UUID,
       workspaceId: UUID,
@@ -164,7 +156,6 @@ open class DeclarativeSourceDefinitionsHandler
       }
     }
 
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun listManifestVersions(requestBody: ListDeclarativeManifestsRequestBody): DeclarativeManifestsReadList {
       validateAccessToSource(requestBody.sourceDefinitionId, requestBody.workspaceId)
       val existingVersions =
@@ -174,15 +165,17 @@ open class DeclarativeSourceDefinitionsHandler
       val activeVersion =
         connectorBuilderService.getCurrentlyActiveDeclarativeManifestsByActorDefinitionId(requestBody.sourceDefinitionId)
 
-      return DeclarativeManifestsReadList().manifestVersions(
-        existingVersions
-          .map { manifest: DeclarativeManifest ->
-            DeclarativeManifestVersionRead()
-              .description(manifest.description)
-              .version(manifest.version)
-              .isActive(manifest.version == activeVersion.version)
-          }.sorted(Comparator.comparingLong { obj: DeclarativeManifestVersionRead? -> obj!!.version })
-          .collect(Collectors.toList<@Valid DeclarativeManifestVersionRead?>()),
+      return DeclarativeManifestsReadList(
+        manifestVersions =
+          existingVersions
+            .map { manifest: DeclarativeManifest ->
+              DeclarativeManifestVersionRead(
+                description = manifest.description,
+                version = manifest.version,
+                isActive = manifest.version == activeVersion.version,
+              )
+            }.sorted(Comparator.comparingLong { obj: DeclarativeManifestVersionRead? -> obj!!.version })
+            .collect(Collectors.toList<@Valid DeclarativeManifestVersionRead?>()),
       )
     }
 

@@ -1,16 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 import io.airbyte.api.client.ApiException
 import io.airbyte.config.WorkloadType
+import io.airbyte.micronaut.runtime.AirbyteWorkloadLauncherConfig
 import io.airbyte.workload.api.client.WorkloadApiClient
 import io.airbyte.workload.api.domain.Workload
 import io.airbyte.workload.api.domain.WorkloadListResponse
 import io.airbyte.workload.launcher.ClaimProcessorTracker
 import io.airbyte.workload.launcher.ClaimedProcessor
 import io.airbyte.workload.launcher.pipeline.LaunchPipeline
-import io.kotlintest.milliseconds
 import io.micronaut.http.HttpStatus
 import io.mockk.every
 import io.mockk.mockk
@@ -25,8 +25,8 @@ import java.net.ConnectException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.toJavaDuration
-import kotlin.time.toKotlinDuration
 
 class ClaimedProcessorTest {
   private lateinit var claimedProcessor: ClaimedProcessor
@@ -47,10 +47,12 @@ class ClaimedProcessorTest {
         workloadApiClient = workloadApiClient,
         pipe = launchPipeline,
         metricClient = mockk(relaxed = true),
-        parallelism = 10,
         claimProcessorTracker = claimProcessorTracker,
-        backoffDuration = 1.milliseconds.toKotlinDuration().toJavaDuration(),
-        backoffMaxDelay = 2.milliseconds.toKotlinDuration().toJavaDuration(),
+        AirbyteWorkloadLauncherConfig(
+          parallelism = AirbyteWorkloadLauncherConfig.AirbyteWorkloadLauncherParallelismConfig(defaultQueue = 10),
+        ),
+        backoffDuration = 1.milliseconds.toJavaDuration(),
+        backoffMaxDelay = 2.milliseconds.toJavaDuration(),
       )
   }
 

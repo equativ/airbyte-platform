@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import io.airbyte.api.client.model.generated.JobRead
+import io.airbyte.api.server.generated.models.JobRead
 import io.airbyte.data.repositories.ConnectionTimelineEventRepository
 import io.airbyte.data.repositories.entities.ConnectionTimelineEvent
 import io.airbyte.data.repositories.entities.ConnectionTimelineEventMinimal
@@ -15,6 +15,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import jakarta.inject.Singleton
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Optional
 import java.util.UUID
 
 private val logger = KotlinLogging.logger {}
@@ -28,10 +29,11 @@ class ConnectionTimelineEventServiceDataImpl(
     connectionId: UUID,
     event: ConnectionEvent,
     userId: UUID?,
+    jobId: Long?,
   ): ConnectionTimelineEvent {
     val serializedEvent = mapper.writeValueAsString(event)
     val timelineEvent =
-      ConnectionTimelineEvent(null, connectionId, userId, event.getEventType().toString(), serializedEvent, OffsetDateTime.now())
+      ConnectionTimelineEvent(null, connectionId, userId, event.getEventType().toString(), serializedEvent, OffsetDateTime.now(), jobId)
     return repository.save(timelineEvent)
   }
 
@@ -40,14 +42,17 @@ class ConnectionTimelineEventServiceDataImpl(
     event: ConnectionEvent,
     userId: UUID?,
     createdAt: OffsetDateTime,
+    jobId: Long?,
   ): ConnectionTimelineEvent {
     val serializedEvent = mapper.writeValueAsString(event)
     val timelineEvent =
-      ConnectionTimelineEvent(null, connectionId, userId, event.getEventType().toString(), serializedEvent, createdAt)
+      ConnectionTimelineEvent(null, connectionId, userId, event.getEventType().toString(), serializedEvent, createdAt, jobId)
     return repository.save(timelineEvent)
   }
 
   override fun getEvent(eventId: UUID): ConnectionTimelineEvent = repository.findById(eventId).get()
+
+  override fun findConnectionIdForEvent(eventId: UUID): Optional<UUID> = repository.findConnectionIdByEventId(eventId)
 
   override fun listEvents(
     connectionId: UUID,
@@ -58,6 +63,8 @@ class ConnectionTimelineEventServiceDataImpl(
     rowOffset: Int,
   ): List<ConnectionTimelineEvent> =
     repository.findByConnectionIdWithFilters(connectionId, eventTypes, createdAtStart, createdAtEnd, pageSize, rowOffset)
+
+  override fun listEventsForJob(jobId: Long): List<ConnectionTimelineEvent> = repository.findByJobId(jobId)
 
   /**
    * The returned associated user could be null when:

@@ -2,6 +2,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-workload-api-server
   labels:
     {{- include "airbyte.labels" . | nindent 4 }}
@@ -20,7 +21,10 @@ spec:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
-      maxSurge: 100%
+      # maxSurge: 100% doubles the pod count during a rollout, which pulls in
+      # new nodes that the cluster-autoscaler then reclaims ~10min later,
+      # evicting every replica at once. Surge one pod at a time instead.
+      maxSurge: 1
   template:
     metadata:
       labels:
@@ -60,12 +64,11 @@ spec:
       - name: airbyte-workload-api-server-container
         image: {{ include "imageUrl" (list .Values.workloadApiServer.image $) }}
         imagePullPolicy: "{{ .Values.workloadApiServer.image.pullPolicy }}"
+        envFrom:
+          - configMapRef:
+              name: {{ .Release.Name }}-airbyte-telemetry-env
         env:
-        {{- if .Values.workloadApiServer.debug.enabled }}
-        - name: JAVA_TOOL_OPTIONS
-          value: "-Xdebug -agentlib:jdwp=transport=dt_socket,address=0.0.0.0:{{ .Values.workloadApiServer.debug.remoteDebugPort }},server=y,suspend=n"
-        {{- end }}
-
+        {{- include "airbyte.java_opts.envs" (list .Values.workloadApiServer $) | nindent 8 }}
         {{- include "airbyte.auth.jwt.envs" . | nindent 8 }}
         {{- include "airbyte.common.envs" . | nindent 8 }}
         {{- include "airbyte.database.envs" . | nindent 8 }}
@@ -73,19 +76,10 @@ spec:
         {{- include "airbyte.metrics.envs" . | nindent 8 }}
         {{- include "airbyte.logging.envs" . | nindent 8 }}
         {{- include "airbyte.micronaut.envs" . | nindent 8 }}
+        {{- include "airbyte.storage.envs" . | nindent 8 }}
         {{- include "airbyte.temporal.envs" . | nindent 8 }}
         {{- include "airbyte.workloadApiServer.envs" . | nindent 8 }}
-
-        {{- if .Values.global.datadog.enabled }}
-        - name: DD_SERVICE 
-          value: airbyte-workload-api 
-        {{- include "airbyte.datadog.envs" . | nindent 8 }}
-        {{- include "airbyte.otel.envs" . | nindent 8 }}
-        {{- end}}
-
-        {{- if (eq .Values.global.edition "enterprise") }}
-        {{- include "airbyte.enterprise.envs" . | nindent 8 }}
-        {{- end }}
+        {{- include "airbyte.datadog.envs" .Values.workloadApiServer.datadog | nindent 8 }}
 
         {{- if (eq .Values.global.edition "cloud") }}
         {{- include "airbyte.featureFlags.envs" . | nindent 8 }}
@@ -122,7 +116,7 @@ spec:
         livenessProbe:
           httpGet:
             path: /health/liveness
-            port: http
+            port: management
           initialDelaySeconds: {{ .Values.workloadApiServer.livenessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.workloadApiServer.livenessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.workloadApiServer.livenessProbe.timeoutSeconds }}
@@ -132,8 +126,8 @@ spec:
         {{- if .Values.workloadApiServer.readinessProbe.enabled }}
         readinessProbe:
           httpGet:
-            path: /health/liveness
-            port: http
+            path: /health/readiness
+            port: management
           initialDelaySeconds: {{ .Values.workloadApiServer.readinessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.workloadApiServer.readinessProbe.periodSeconds }}
           timeoutSeconds: {{ .Values.workloadApiServer.readinessProbe.timeoutSeconds }}
@@ -145,9 +139,12 @@ spec:
         - name: http
           containerPort: 8007
           protocol: TCP
+        - name: management
+          containerPort: {{ .Values.workloadApiServer.management.port }}
+          protocol: TCP
         {{- if .Values.workloadApiServer.debug.enabled }}
         - name: debug
-          containerPort: {{ .Values.workloadApiServer.debug.remoteDebugPort }}
+          containerPort: 5005
           protocol: TCP
         {{- end }}
         {{- if .Values.workloadApiServer.resources }}

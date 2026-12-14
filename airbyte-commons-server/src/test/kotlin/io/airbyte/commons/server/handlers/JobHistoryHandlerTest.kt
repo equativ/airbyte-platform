@@ -1,36 +1,35 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.AttemptInfoRead
-import io.airbyte.api.model.generated.AttemptInfoReadLogs
-import io.airbyte.api.model.generated.AttemptRead
-import io.airbyte.api.model.generated.AttemptStats
-import io.airbyte.api.model.generated.AttemptStreamStats
-import io.airbyte.api.model.generated.ConnectionIdRequestBody
-import io.airbyte.api.model.generated.ConnectionSyncProgressRead
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.JobAggregatedStats
-import io.airbyte.api.model.generated.JobConfigType
-import io.airbyte.api.model.generated.JobDebugInfoRead
-import io.airbyte.api.model.generated.JobDebugRead
-import io.airbyte.api.model.generated.JobIdRequestBody
-import io.airbyte.api.model.generated.JobInfoLightRead
-import io.airbyte.api.model.generated.JobInfoRead
-import io.airbyte.api.model.generated.JobListRequestBody
-import io.airbyte.api.model.generated.JobRead
-import io.airbyte.api.model.generated.JobReadList
-import io.airbyte.api.model.generated.JobRefreshConfig
-import io.airbyte.api.model.generated.JobWithAttemptsRead
-import io.airbyte.api.model.generated.LogFormatType
-import io.airbyte.api.model.generated.Pagination
-import io.airbyte.api.model.generated.ResetConfig
-import io.airbyte.api.model.generated.SourceIdRequestBody
-import io.airbyte.api.model.generated.StreamDescriptor
-import io.airbyte.api.model.generated.StreamStats
-import io.airbyte.api.model.generated.StreamSyncProgressReadItem
+import io.airbyte.api.server.generated.models.AttemptInfoRead
+import io.airbyte.api.server.generated.models.AttemptRead
+import io.airbyte.api.server.generated.models.AttemptStats
+import io.airbyte.api.server.generated.models.AttemptStreamStats
+import io.airbyte.api.server.generated.models.ConnectionIdRequestBody
+import io.airbyte.api.server.generated.models.ConnectionSyncProgressRead
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.JobAggregatedStats
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.JobDebugInfoRead
+import io.airbyte.api.server.generated.models.JobDebugRead
+import io.airbyte.api.server.generated.models.JobIdRequestBody
+import io.airbyte.api.server.generated.models.JobInfoLightRead
+import io.airbyte.api.server.generated.models.JobInfoRead
+import io.airbyte.api.server.generated.models.JobListRequestBody
+import io.airbyte.api.server.generated.models.JobRead
+import io.airbyte.api.server.generated.models.JobReadList
+import io.airbyte.api.server.generated.models.JobRefreshConfig
+import io.airbyte.api.server.generated.models.JobWithAttemptsRead
+import io.airbyte.api.server.generated.models.LogFormatType
+import io.airbyte.api.server.generated.models.Pagination
+import io.airbyte.api.server.generated.models.ResetConfig
+import io.airbyte.api.server.generated.models.SourceIdRequestBody
+import io.airbyte.api.server.generated.models.StreamDescriptor
+import io.airbyte.api.server.generated.models.StreamStats
+import io.airbyte.api.server.generated.models.StreamSyncProgressReadItem
 import io.airbyte.commons.enums.convertTo
 import io.airbyte.commons.enums.isCompatible
 import io.airbyte.commons.json.Jsons.clone
@@ -39,6 +38,7 @@ import io.airbyte.commons.logging.LogClientManager
 import io.airbyte.commons.logging.LogEvents
 import io.airbyte.commons.logging.LogUtils
 import io.airbyte.commons.server.converters.ApiPojoConverters
+import io.airbyte.commons.server.converters.AttemptLogs
 import io.airbyte.commons.server.converters.JobConverter
 import io.airbyte.commons.server.converters.JobConverter.Companion.getJobRead
 import io.airbyte.commons.server.converters.JobConverter.Companion.getJobWithAttemptsRead
@@ -80,20 +80,17 @@ import io.airbyte.featureflag.TestClient
 import io.airbyte.featureflag.Workspace
 import io.airbyte.persistence.job.JobPersistence
 import io.airbyte.persistence.job.JobPersistence.JobAttemptPair
-import jakarta.validation.Valid
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import org.mockito.MockedStatic
-import org.mockito.Mockito
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.whenever
-import java.io.IOException
+import java.net.URI
 import java.nio.file.Path
 import java.util.Optional
 import java.util.UUID
@@ -116,24 +113,28 @@ internal class JobHistoryHandlerTest {
   private lateinit var jobHistoryHandler: JobHistoryHandler
   private lateinit var temporalClient: TemporalClient
   private lateinit var jobService: JobService
+  private lateinit var sourceDefinitionsHandler: SourceDefinitionsHandler
+  private lateinit var destinationDefinitionsHandler: DestinationDefinitionsHandler
+  private lateinit var airbyteVersion: AirbyteVersion
 
   @BeforeEach
   fun setUp() {
     testJobAttempt = createAttempt(0, JOB_ID, CREATED_AT, AttemptStatus.SUCCEEDED)
 
-    connectionService = Mockito.mock(ConnectionServiceJooqImpl::class.java)
-    sourceHandler = Mockito.mock(SourceHandler::class.java)
-    destinationHandler = Mockito.mock(DestinationHandler::class.java)
-    jobPersistence = Mockito.mock(JobPersistence::class.java)
-    logClientManager = Mockito.mock(LogClientManager::class.java)
-    logUtils = Mockito.mock(LogUtils::class.java)
-    featureFlagClient = Mockito.mock(TestClient::class.java)
-    temporalClient = Mockito.mock(TemporalClient::class.java)
+    connectionService = mockk<ConnectionServiceJooqImpl>()
+    sourceHandler = mockk<SourceHandler>()
+    destinationHandler = mockk<DestinationHandler>()
+    jobPersistence = mockk<JobPersistence>()
+    logClientManager = mockk<LogClientManager>()
+    logUtils = mockk<LogUtils>()
+    featureFlagClient = mockk<TestClient>()
+    temporalClient = mockk<TemporalClient>()
+    every { logClientManager.getJobLogFile(any()) } returns emptyList()
     jobConverter = JobConverter(logClientManager, logUtils)
-    val sourceDefinitionsHandler = Mockito.mock(SourceDefinitionsHandler::class.java)
-    val destinationDefinitionsHandler = Mockito.mock(DestinationDefinitionsHandler::class.java)
-    val airbyteVersion = Mockito.mock(AirbyteVersion::class.java)
-    jobService = Mockito.mock(JobService::class.java)
+    sourceDefinitionsHandler = mockk<SourceDefinitionsHandler>()
+    destinationDefinitionsHandler = mockk<DestinationDefinitionsHandler>()
+    airbyteVersion = mockk<AirbyteVersion>()
+    jobService = mockk<JobService>()
     jobHistoryHandler =
       JobHistoryHandler(
         jobPersistence,
@@ -157,7 +158,7 @@ internal class JobHistoryHandlerTest {
     @Test
     @DisplayName("Should return jobs with/without attempts in descending order")
     fun testListJobs() {
-      whenever(featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS))).thenReturn(true)
+      every { featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)) } returns true
 
       val successfulJobAttempt2 = createAttempt(1, JOB_ID, CREATED_AT, AttemptStatus.SUCCEEDED)
       val successfulJob =
@@ -193,112 +194,114 @@ internal class JobHistoryHandlerTest {
           true,
         )
 
-      whenever(
+      every {
         jobService.listJobs(
-          eq(setOf(CONFIG_TYPE_FOR_API.convertTo<ConfigType>())),
-          eq(JOB_CONFIG_ID),
-          eq(pageSize),
-          eq(rowOffset),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-        ),
-      ).thenReturn(listOf(latestJobNoAttempt, successfulJob))
+          setOf(CONFIG_TYPE_FOR_API.convertTo<ConfigType>()),
+          JOB_CONFIG_ID,
+          pageSize,
+          rowOffset,
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+        )
+      } returns listOf(latestJobNoAttempt, successfulJob)
 
-      whenever(
+      every {
         jobPersistence.getJobCount(
-          eq(setOf(CONFIG_TYPE_FOR_API.convertTo<ConfigType>())),
-          eq(JOB_CONFIG_ID),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-        ),
-      ).thenReturn(2L)
+          setOf(CONFIG_TYPE_FOR_API.convertTo<ConfigType>()),
+          JOB_CONFIG_ID,
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+        )
+      } returns 2L
 
-      whenever(
-        jobPersistence.getAttemptStats(listOf(200L, 100L)),
-      ).thenReturn(
+      every { jobPersistence.getAttemptStats(listOf(200L, 100L)) } returns
         mapOf(
           JobAttemptPair(100, 0) to FIRST_ATTEMPT_STATS,
           JobAttemptPair(100, 1) to SECOND_ATTEMPT_STATS,
           JobAttemptPair(jobId2, 0) to FIRST_ATTEMPT_STATS,
-        ),
-      )
+        )
 
       val requestBody =
-        JobListRequestBody()
-          .configTypes(listOf(CONFIG_TYPE_FOR_API))
-          .configId(JOB_CONFIG_ID)
-          .pagination(Pagination().pageSize(pageSize).rowOffset(rowOffset))
+        JobListRequestBody(
+          configTypes = listOf(CONFIG_TYPE_FOR_API),
+          configId = JOB_CONFIG_ID,
+          pagination = Pagination(pageSize = pageSize, rowOffset = rowOffset),
+        )
 
       val jobReadList = jobHistoryHandler.listJobsFor(requestBody)
 
       val expectedAttemptRead1 =
-        toAttemptRead(testJobAttempt)
-          .totalStats(FIRST_ATTEMPT_STATS_API)
-          .streamStats(FIRST_ATTEMPT_STREAM_STATS)
+        toAttemptRead(testJobAttempt).copy(totalStats = FIRST_ATTEMPT_STATS_API, streamStats = FIRST_ATTEMPT_STREAM_STATS)
 
       val expectedAttemptRead2 =
-        toAttemptRead(successfulJobAttempt2)
-          .totalStats(SECOND_ATTEMPT_STATS_API)
-          .streamStats(SECOND_ATTEMPT_STREAM_STATS)
+        toAttemptRead(successfulJobAttempt2).copy(totalStats = SECOND_ATTEMPT_STATS_API, streamStats = SECOND_ATTEMPT_STREAM_STATS)
 
       val successfulJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(
-            toJobInfo(successfulJob)
-              .aggregatedStats(
-                JobAggregatedStats()
-                  .recordsEmitted(5550L)
-                  .bytesEmitted(2220L)
-                  .recordsCommitted(5550L)
-                  .bytesCommitted(2220L)
-                  .recordsRejected(152L),
-              ).streamAggregatedStats(
-                listOf(
-                  StreamStats()
-                    .streamName("stream2")
-                    .recordsEmitted(5050L)
-                    .bytesEmitted(2020L)
-                    .recordsCommitted(5050L)
-                    .bytesCommitted(2020L)
-                    .recordsRejected(102L),
-                  StreamStats()
-                    .streamName("stream1")
-                    .streamNamespace("ns1")
-                    .recordsEmitted(500L)
-                    .bytesEmitted(200L)
-                    .recordsCommitted(500L)
-                    .bytesCommitted(200L)
-                    .recordsRejected(50L),
+        JobWithAttemptsRead(
+          job =
+            toJobInfo(successfulJob).copy(
+              aggregatedStats =
+                JobAggregatedStats(
+                  recordsEmitted = 5550L,
+                  bytesEmitted = 2220L,
+                  recordsCommitted = 5550L,
+                  bytesCommitted = 2220L,
+                  recordsRejected = 152L,
                 ),
-              ),
-          ).attempts(listOf(expectedAttemptRead1, expectedAttemptRead2))
+              streamAggregatedStats =
+                listOf(
+                  StreamStats(
+                    streamName = "stream1",
+                    streamNamespace = "ns1",
+                    recordsEmitted = 500L,
+                    bytesEmitted = 200L,
+                    recordsCommitted = 500L,
+                    bytesCommitted = 200L,
+                    recordsRejected = 50L,
+                  ),
+                  StreamStats(
+                    streamName = "stream2",
+                    recordsEmitted = 5050L,
+                    bytesEmitted = 2020L,
+                    recordsCommitted = 5050L,
+                    bytesCommitted = 2020L,
+                    recordsRejected = 102L,
+                  ),
+                ),
+            ),
+          attempts = listOf(expectedAttemptRead1, expectedAttemptRead2),
+        )
 
       val latestJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(
-            toJobInfo(latestJobNoAttempt)
-              .aggregatedStats(
-                JobAggregatedStats()
-                  .recordsEmitted(0L)
-                  .bytesEmitted(0L)
-                  .recordsCommitted(0L)
-                  .bytesCommitted(0L)
-                  .recordsRejected(0L),
-              ).streamAggregatedStats(emptyList()),
-          ).attempts(emptyList())
+        JobWithAttemptsRead(
+          job =
+            toJobInfo(latestJobNoAttempt).copy(
+              aggregatedStats =
+                JobAggregatedStats(
+                  recordsEmitted = 0L,
+                  bytesEmitted = 0L,
+                  recordsCommitted = 0L,
+                  bytesCommitted = 0L,
+                  recordsRejected = 0L,
+                ),
+              streamAggregatedStats = emptyList(),
+            ),
+          attempts = emptyList(),
+        )
 
       val expectedJobReadList =
-        JobReadList()
-          .jobs(listOf(latestJobWithAttemptRead, successfulJobWithAttemptRead))
-          .totalJobCount(2L)
+        JobReadList(
+          jobs = listOf(latestJobWithAttemptRead, successfulJobWithAttemptRead),
+          totalJobCount = 2L,
+        )
 
       Assertions.assertEquals(expectedJobReadList, jobReadList)
     }
@@ -306,7 +309,7 @@ internal class JobHistoryHandlerTest {
     @Test
     @DisplayName("Should return jobs in descending order regardless of type")
     fun testListJobsFor() {
-      whenever(featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS))).thenReturn(true)
+      every { featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)) } returns true
 
       val firstJob =
         Job(
@@ -365,125 +368,120 @@ internal class JobHistoryHandlerTest {
           true,
         )
 
-      whenever(
+      every {
         jobService.listJobs(
-          eq(configTypes),
-          eq(JOB_CONFIG_ID),
-          eq(pageSize),
-          eq(rowOffset),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-        ),
-      ).thenReturn(listOf(latestJob, secondJob, firstJob))
+          configTypes,
+          JOB_CONFIG_ID,
+          pageSize,
+          rowOffset,
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+        )
+      } returns listOf(latestJob, secondJob, firstJob)
 
-      whenever(
+      every {
         jobPersistence.getJobCount(
-          eq(configTypes),
-          eq(JOB_CONFIG_ID),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-        ),
-      ).thenReturn(3L)
+          configTypes,
+          JOB_CONFIG_ID,
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+        )
+      } returns 3L
 
-      whenever(
-        jobPersistence.getAttemptStats(listOf(300L, 200L, 100L)),
-      ).thenReturn(
+      every { jobPersistence.getAttemptStats(listOf(300L, 200L, 100L)) } returns
         mapOf(
           JobAttemptPair(100, 0) to FIRST_ATTEMPT_STATS,
           JobAttemptPair(secondJobId, 0) to FIRST_ATTEMPT_STATS,
           JobAttemptPair(latestJobId, 0) to FIRST_ATTEMPT_STATS,
-        ),
-      )
+        )
 
       val requestBody =
-        JobListRequestBody()
-          .configTypes(listOf(CONFIG_TYPE_FOR_API, JobConfigType.SYNC, JobConfigType.DISCOVER_SCHEMA))
-          .configId(JOB_CONFIG_ID)
-          .pagination(Pagination().pageSize(pageSize).rowOffset(rowOffset))
+        JobListRequestBody(
+          configTypes = listOf(CONFIG_TYPE_FOR_API, JobConfigType.SYNC, JobConfigType.DISCOVER_SCHEMA),
+          configId = JOB_CONFIG_ID,
+          pagination = Pagination(pageSize = pageSize, rowOffset = rowOffset),
+        )
 
       val jobReadList = jobHistoryHandler.listJobsFor(requestBody)
 
       val expectedStats =
-        JobAggregatedStats()
-          .recordsEmitted(55L)
-          .bytesEmitted(22L)
-          .recordsCommitted(55L)
-          .bytesCommitted(22L)
-          .recordsRejected(3L)
+        JobAggregatedStats(
+          recordsEmitted = 55L,
+          bytesEmitted = 22L,
+          recordsCommitted = 55L,
+          bytesCommitted = 22L,
+          recordsRejected = 3L,
+        )
 
       val expectedStreams =
         listOf(
-          StreamStats()
-            .streamName("stream2")
-            .recordsEmitted(50L)
-            .bytesEmitted(20L)
-            .recordsCommitted(50L)
-            .bytesCommitted(20L)
-            .recordsRejected(2L),
-          StreamStats()
-            .streamName("stream1")
-            .streamNamespace("ns1")
-            .recordsEmitted(5L)
-            .bytesEmitted(2L)
-            .recordsCommitted(5L)
-            .bytesCommitted(2L)
-            .recordsRejected(1L),
+          StreamStats(
+            streamName = "stream1",
+            streamNamespace = "ns1",
+            recordsEmitted = 5L,
+            bytesEmitted = 2L,
+            recordsCommitted = 5L,
+            bytesCommitted = 2L,
+            recordsRejected = 1L,
+          ),
+          StreamStats(
+            streamName = "stream2",
+            recordsEmitted = 50L,
+            bytesEmitted = 20L,
+            recordsCommitted = 50L,
+            bytesCommitted = 20L,
+            recordsRejected = 2L,
+          ),
         )
 
       val firstJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(
-            toJobInfo(firstJob)
-              .aggregatedStats(expectedStats)
-              .streamAggregatedStats(expectedStreams),
-          ).attempts(
+        JobWithAttemptsRead(
+          job = toJobInfo(firstJob).copy(aggregatedStats = expectedStats, streamAggregatedStats = expectedStreams),
+          attempts =
             listOf(
-              toAttemptRead(testJobAttempt)
-                .totalStats(FIRST_ATTEMPT_STATS_API)
-                .streamStats(FIRST_ATTEMPT_STREAM_STATS),
+              toAttemptRead(testJobAttempt).copy(totalStats = FIRST_ATTEMPT_STATS_API, streamStats = FIRST_ATTEMPT_STREAM_STATS),
             ),
-          )
+        )
 
       val secondJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(
-            toJobInfo(secondJob)
-              .aggregatedStats(expectedStats)
-              .streamAggregatedStats(expectedStreams),
-          ).attempts(
+        JobWithAttemptsRead(
+          job = toJobInfo(secondJob).copy(aggregatedStats = expectedStats, streamAggregatedStats = expectedStreams),
+          attempts =
             listOf(
-              toAttemptRead(secondJobAttempt)
-                .totalStats(FIRST_ATTEMPT_STATS_API)
-                .streamStats(FIRST_ATTEMPT_STREAM_STATS),
+              toAttemptRead(secondJobAttempt).copy(totalStats = FIRST_ATTEMPT_STATS_API, streamStats = FIRST_ATTEMPT_STREAM_STATS),
             ),
-          )
+        )
 
       val latestJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(
-            toJobInfo(latestJob)
-              .aggregatedStats(
-                JobAggregatedStats()
-                  .recordsEmitted(0L)
-                  .bytesEmitted(0L)
-                  .recordsCommitted(0L)
-                  .bytesCommitted(0L)
-                  .recordsRejected(0L),
-              ).streamAggregatedStats(emptyList()),
-          ).attempts(emptyList())
+        JobWithAttemptsRead(
+          job =
+            toJobInfo(latestJob).copy(
+              aggregatedStats =
+                JobAggregatedStats(
+                  recordsEmitted = 0L,
+                  bytesEmitted = 0L,
+                  recordsCommitted = 0L,
+                  bytesCommitted = 0L,
+                  recordsRejected = 0L,
+                ),
+              streamAggregatedStats = emptyList(),
+            ),
+          attempts = emptyList(),
+        )
 
       val expectedJobReadList =
-        JobReadList()
-          .jobs(listOf(latestJobWithAttemptRead, secondJobWithAttemptRead, firstJobWithAttemptRead))
-          .totalJobCount(3L)
+        JobReadList(
+          jobs = listOf(latestJobWithAttemptRead, secondJobWithAttemptRead, firstJobWithAttemptRead),
+          totalJobCount = 3L,
+        )
 
       Assertions.assertEquals(expectedJobReadList, jobReadList)
     }
@@ -491,9 +489,7 @@ internal class JobHistoryHandlerTest {
     @Test
     @DisplayName("Should return jobs including specified job id")
     fun testListJobsIncludingJobId() {
-      whenever(
-        featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)),
-      ).thenReturn(true)
+      every { featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)) } returns true
 
       val successfulJob =
         Job(
@@ -528,104 +524,104 @@ internal class JobHistoryHandlerTest {
           true,
         )
 
-      whenever(
+      every {
         jobPersistence.listJobsIncludingId(
           setOf(CONFIG_TYPE_FOR_API.convertTo<ConfigType>()),
           JOB_CONFIG_ID,
           jobId2,
           pageSize,
-        ),
-      ).thenReturn(listOf(latestJobNoAttempt, successfulJob))
+        )
+      } returns listOf(latestJobNoAttempt, successfulJob)
 
-      whenever(
+      every {
         jobPersistence.getJobCount(
-          eq(setOf(CONFIG_TYPE_FOR_API.convertTo<ConfigType>())),
-          eq(JOB_CONFIG_ID),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-          anyOrNull(),
-        ),
-      ).thenReturn(2L)
+          setOf(CONFIG_TYPE_FOR_API.convertTo<ConfigType>()),
+          JOB_CONFIG_ID,
+          any(),
+          any(),
+          any(),
+          any(),
+          any(),
+        )
+      } returns 2L
 
-      whenever(
-        jobPersistence.getAttemptStats(listOf(200L, 100L)),
-      ).thenReturn(
+      every { jobPersistence.getAttemptStats(listOf(200L, 100L)) } returns
         mapOf(
           JobAttemptPair(100, 0) to FIRST_ATTEMPT_STATS,
           JobAttemptPair(jobId2, 0) to FIRST_ATTEMPT_STATS,
-        ),
-      )
+        )
 
       val requestBody =
-        JobListRequestBody()
-          .configTypes(listOf(CONFIG_TYPE_FOR_API))
-          .configId(JOB_CONFIG_ID)
-          .includingJobId(jobId2)
-          .pagination(Pagination().pageSize(pageSize).rowOffset(rowOffset))
+        JobListRequestBody(
+          configTypes = listOf(CONFIG_TYPE_FOR_API),
+          configId = JOB_CONFIG_ID,
+          includingJobId = jobId2,
+          pagination = Pagination(pageSize = pageSize, rowOffset = rowOffset),
+        )
 
       val jobReadList = jobHistoryHandler.listJobsFor(requestBody)
 
       val expectedStats =
-        JobAggregatedStats()
-          .recordsEmitted(55L)
-          .bytesEmitted(22L)
-          .recordsCommitted(55L)
-          .bytesCommitted(22L)
-          .recordsRejected(3L)
+        JobAggregatedStats(
+          recordsEmitted = 55L,
+          bytesEmitted = 22L,
+          recordsCommitted = 55L,
+          bytesCommitted = 22L,
+          recordsRejected = 3L,
+        )
 
       val expectedStreams =
         listOf(
-          StreamStats()
-            .streamName("stream2")
-            .recordsEmitted(50L)
-            .bytesEmitted(20L)
-            .recordsCommitted(50L)
-            .bytesCommitted(20L)
-            .recordsRejected(2L),
-          StreamStats()
-            .streamName("stream1")
-            .streamNamespace("ns1")
-            .recordsEmitted(5L)
-            .bytesEmitted(2L)
-            .recordsCommitted(5L)
-            .bytesCommitted(2L)
-            .recordsRejected(1L),
+          StreamStats(
+            streamName = "stream1",
+            streamNamespace = "ns1",
+            recordsEmitted = 5L,
+            bytesEmitted = 2L,
+            recordsCommitted = 5L,
+            bytesCommitted = 2L,
+            recordsRejected = 1L,
+          ),
+          StreamStats(
+            streamName = "stream2",
+            recordsEmitted = 50L,
+            bytesEmitted = 20L,
+            recordsCommitted = 50L,
+            bytesCommitted = 20L,
+            recordsRejected = 2L,
+          ),
         )
 
       val successfulJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(
-            toJobInfo(successfulJob)
-              .aggregatedStats(expectedStats)
-              .streamAggregatedStats(expectedStreams),
-          ).attempts(
+        JobWithAttemptsRead(
+          job = toJobInfo(successfulJob).copy(aggregatedStats = expectedStats, streamAggregatedStats = expectedStreams),
+          attempts =
             listOf(
-              toAttemptRead(testJobAttempt)
-                .totalStats(FIRST_ATTEMPT_STATS_API)
-                .streamStats(FIRST_ATTEMPT_STREAM_STATS),
+              toAttemptRead(testJobAttempt).copy(totalStats = FIRST_ATTEMPT_STATS_API, streamStats = FIRST_ATTEMPT_STREAM_STATS),
             ),
-          )
+        )
 
       val latestJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(
-            toJobInfo(latestJobNoAttempt)
-              .aggregatedStats(
-                JobAggregatedStats()
-                  .recordsEmitted(0L)
-                  .bytesEmitted(0L)
-                  .recordsCommitted(0L)
-                  .bytesCommitted(0L)
-                  .recordsRejected(0L),
-              ).streamAggregatedStats(emptyList()),
-          ).attempts(emptyList())
+        JobWithAttemptsRead(
+          job =
+            toJobInfo(latestJobNoAttempt).copy(
+              aggregatedStats =
+                JobAggregatedStats(
+                  recordsEmitted = 0L,
+                  bytesEmitted = 0L,
+                  recordsCommitted = 0L,
+                  bytesCommitted = 0L,
+                  recordsRejected = 0L,
+                ),
+              streamAggregatedStats = emptyList(),
+            ),
+          attempts = emptyList(),
+        )
 
       val expectedJobReadList =
-        JobReadList()
-          .jobs(listOf(latestJobWithAttemptRead, successfulJobWithAttemptRead))
-          .totalJobCount(2L)
+        JobReadList(
+          jobs = listOf(latestJobWithAttemptRead, successfulJobWithAttemptRead),
+          totalJobCount = 2L,
+        )
 
       Assertions.assertEquals(expectedJobReadList, jobReadList)
     }
@@ -648,27 +644,24 @@ internal class JobHistoryHandlerTest {
         true,
       )
 
-    whenever(jobPersistence.getJob(JOB_ID)).thenReturn(job)
-    whenever(logClientManager.getLogs(anyOrNull())).thenReturn(LogEvents(emptyList(), "1"))
+    every { jobPersistence.getJob(JOB_ID) } returns job
+    every { logClientManager.getLogs(any()) } returns LogEvents(emptyList(), "1")
 
     val jobInfoActual = jobHistoryHandler.getJobInfo(JOB_ID)
 
     val expected =
-      JobInfoRead()
-        .job(toJobInfo(job))
-        .attempts(toAttemptInfoList(listOf(testJobAttempt)))
+      JobInfoRead(job = toJobInfo(job), attempts = toAttemptInfoList(listOf(testJobAttempt)))
 
     Assertions.assertEquals(expected, jobInfoActual)
   }
 
   @Test
   @DisplayName("Should return the right job info without attempt information")
-  @Throws(IOException::class)
   fun testGetJobInfoLight() {
     val job =
       Job(
         JOB_ID,
-        JOB_CONFIG.getConfigType(),
+        JOB_CONFIG.configType,
         JOB_CONFIG_ID,
         JOB_CONFIG,
         listOf(testJobAttempt),
@@ -678,12 +671,12 @@ internal class JobHistoryHandlerTest {
         CREATED_AT,
         true,
       )
-    Mockito.`when`(jobPersistence.getJob(JOB_ID)).thenReturn(job)
+    every { jobPersistence.getJob(JOB_ID) } returns job
 
-    val requestBody = JobIdRequestBody().id(JOB_ID)
+    val requestBody = JobIdRequestBody(id = JOB_ID)
     val jobInfoLightActual = jobHistoryHandler.getJobInfoLight(requestBody)
 
-    val exp = JobInfoLightRead().job(toJobInfo(job))
+    val exp = JobInfoLightRead(job = toJobInfo(job))
 
     Assertions.assertEquals(exp, jobInfoLightActual)
   }
@@ -722,37 +715,32 @@ internal class JobHistoryHandlerTest {
     val standardSync = ConnectionHelpers.generateSyncWithSourceId(source.sourceId)
     val connectionRead = ConnectionHelpers.generateExpectedConnectionRead(standardSync)
 
-    whenever(connectionService.getStandardSync(UUID.fromString(job.scope))).thenReturn(standardSync)
-    whenever(sourceHandler.getSource(SourceIdRequestBody().apply { sourceId = connectionRead.sourceId })).thenReturn(sourceRead)
-    whenever(
-      destinationHandler.getDestination(
-        DestinationIdRequestBody().apply {
-          destinationId = connectionRead.destinationId
-        },
-      ),
-    ).thenReturn(destinationRead)
-    whenever(jobPersistence.getJob(JOB_ID)).thenReturn(job)
-    whenever(jobPersistence.getAttemptStats(anyOrNull(), anyOrNull())).thenReturn(FIRST_ATTEMPT_STATS)
-    whenever(logClientManager.getLogs(anyOrNull())).thenReturn(LogEvents(emptyList(), "1"))
+    every { connectionService.getStandardSync(UUID.fromString(job.scope)) } returns standardSync
+    every { sourceHandler.getSource(SourceIdRequestBody(sourceId = connectionRead.sourceId)) } returns sourceRead
+    every { destinationHandler.getDestination(DestinationIdRequestBody(destinationId = connectionRead.destinationId)) } returns destinationRead
+    every { jobPersistence.getJob(JOB_ID) } returns job
+    every { jobPersistence.getAttemptStats(any(), any()) } returns FIRST_ATTEMPT_STATS
+    every { logClientManager.getLogs(any()) } returns LogEvents(emptyList(), "1")
+    every { sourceDefinitionsHandler.getSourceDefinition(sourceRead.sourceDefinitionId, true) } returns SOURCE_DEFINITION_API
+    every { destinationDefinitionsHandler.getDestinationDefinition(destinationRead.destinationDefinitionId, true) } returns DESTINATION_DEFINITION_API
+    every { airbyteVersion.serialize() } returns AIRBYTE_VERSION
+    every { temporalClient.getWorkflowState(UUID.fromString(job.scope)) } returns null
 
     val jobDebugInfoActual = jobHistoryHandler.getJobDebugInfo(JOB_ID)
 
     val attemptInfoReads =
-      toAttemptInfoList(listOf(testJobAttempt)).onEach {
-        it.attempt.totalStats(FIRST_ATTEMPT_STATS_API).streamStats(FIRST_ATTEMPT_STREAM_STATS)
+      toAttemptInfoList(listOf(testJobAttempt)).map {
+        it.copy(attempt = it.attempt.copy(totalStats = FIRST_ATTEMPT_STATS_API, streamStats = FIRST_ATTEMPT_STREAM_STATS))
       }
 
     val expected =
-      JobDebugInfoRead()
-        .job(toDebugJobInfo(job))
-        .attempts(attemptInfoReads)
+      JobDebugInfoRead(job = toDebugJobInfo(job), attempts = attemptInfoReads)
 
     Assertions.assertEquals(expected, jobDebugInfoActual)
   }
 
   @Test
   @DisplayName("Should return the latest running sync job")
-  @Throws(IOException::class)
   fun testGetLatestRunningSyncJob() {
     val connectionId = UUID.randomUUID()
 
@@ -793,14 +781,13 @@ internal class JobHistoryHandlerTest {
         true,
       )
 
-    Mockito
-      .`when`(
-        jobPersistence.listJobsForConnectionWithStatuses(
-          connectionId,
-          Job.Companion.SYNC_REPLICATION_TYPES,
-          JobStatus.NON_TERMINAL_STATUSES,
-        ),
-      ).thenReturn(listOf(newerRunningJob, olderRunningJob))
+    every {
+      jobPersistence.listJobsForConnectionWithStatuses(
+        connectionId,
+        Job.Companion.SYNC_REPLICATION_TYPES,
+        JobStatus.NON_TERMINAL_STATUSES,
+      )
+    } returns listOf(newerRunningJob, olderRunningJob)
 
     val expectedJob: Optional<JobRead> = Optional.of<JobRead?>(getJobRead(newerRunningJob))
     val actualJob: Optional<JobRead> = jobHistoryHandler.getLatestRunningSyncJob(connectionId)
@@ -810,18 +797,16 @@ internal class JobHistoryHandlerTest {
 
   @Test
   @DisplayName("Should return an empty optional if no running sync job")
-  @Throws(IOException::class)
   fun testGetLatestRunningSyncJobWhenNone() {
     val connectionId = UUID.randomUUID()
 
-    Mockito
-      .`when`(
-        jobPersistence.listJobsForConnectionWithStatuses(
-          connectionId,
-          Job.Companion.SYNC_REPLICATION_TYPES,
-          JobStatus.NON_TERMINAL_STATUSES,
-        ),
-      ).thenReturn(mutableListOf())
+    every {
+      jobPersistence.listJobsForConnectionWithStatuses(
+        connectionId,
+        Job.Companion.SYNC_REPLICATION_TYPES,
+        JobStatus.NON_TERMINAL_STATUSES,
+      )
+    } returns mutableListOf()
 
     val actual: Optional<JobRead> = jobHistoryHandler.getLatestRunningSyncJob(connectionId)
 
@@ -833,14 +818,19 @@ internal class JobHistoryHandlerTest {
   internal inner class ConnectionSyncProgressTests {
     @Test
     @DisplayName("Should not throw with no running sync")
-    @Throws(IOException::class)
     fun testGetConnectionSyncProgressNoJobs() {
       val connectionId = UUID.randomUUID()
 
-      val request = ConnectionIdRequestBody().connectionId(connectionId)
+      val request = ConnectionIdRequestBody(connectionId = connectionId)
+      every { jobPersistence.getRunningJobForConnection(connectionId) } returns emptyList()
+      every { jobPersistence.getAttemptStats(any<List<Long>>()) } returns emptyMap()
+      every { featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)) } returns false
 
       val expectedSyncProgress =
-        ConnectionSyncProgressRead().connectionId(connectionId).streams(mutableListOf<@Valid StreamSyncProgressReadItem?>())
+        ConnectionSyncProgressRead(
+          connectionId = connectionId,
+          streams = emptyList<StreamSyncProgressReadItem>(),
+        )
 
       val actual = jobHistoryHandler.getConnectionSyncProgress(request)
 
@@ -849,15 +839,14 @@ internal class JobHistoryHandlerTest {
 
     @Test
     @DisplayName("Should return data for a running sync")
-    @Throws(IOException::class)
     fun testGetConnectionSyncProgressWithRunningJob() {
       val connectionId = UUID.randomUUID()
-      val request = ConnectionIdRequestBody().connectionId(connectionId)
+      val request = ConnectionIdRequestBody(connectionId = connectionId)
 
       val firstJob =
         Job(
           JOB_ID,
-          JOB_CONFIG.getConfigType(),
+          JOB_CONFIG.configType,
           JOB_CONFIG_ID,
           JOB_CONFIG,
           listOf(testJobAttempt),
@@ -868,84 +857,90 @@ internal class JobHistoryHandlerTest {
           true,
         )
 
-      val jobRead: JobRead = toJobInfo(firstJob)
-      jobRead.setEnabledStreams(
-        listOf<@Valid StreamDescriptor?>(
-          StreamDescriptor().name("stream1").namespace("ns1"),
-          StreamDescriptor().name("stream2"),
-          StreamDescriptor().name("stream3"),
-        ),
-      )
-
-      jobRead.setStreamAggregatedStats(
-        listOf<@Valid StreamStats?>(
-          StreamStats()
-            .streamName("stream2")
-            .recordsEmitted(50L)
-            .bytesEmitted(20L)
-            .recordsCommitted(45L)
-            .bytesCommitted(15L)
-            .recordsRejected(2L),
-          StreamStats()
-            .streamName("stream1")
-            .streamNamespace("ns1")
-            .recordsEmitted(5L)
-            .bytesEmitted(2L)
-            .recordsCommitted(5L)
-            .bytesCommitted(2L),
-        ),
-      )
-
       val jobAggregatedStats =
-        JobAggregatedStats()
-          .bytesCommitted(17L)
-          .recordsCommitted(50L)
-          .bytesEmitted(22L)
-          .recordsEmitted(55L)
-          .recordsRejected(2L)
-      jobRead.setAggregatedStats(jobAggregatedStats)
+        JobAggregatedStats(
+          bytesCommitted = 17L,
+          recordsCommitted = 50L,
+          bytesEmitted = 22L,
+          recordsEmitted = 55L,
+          recordsRejected = 2L,
+        )
+      val jobRead: JobRead =
+        toJobInfo(firstJob).copy(
+          enabledStreams =
+            listOf(
+              StreamDescriptor(name = "stream1", namespace = "ns1"),
+              StreamDescriptor(name = "stream2"),
+              StreamDescriptor(name = "stream3"),
+            ),
+          streamAggregatedStats =
+            listOf(
+              StreamStats(
+                streamName = "stream2",
+                recordsEmitted = 50L,
+                bytesEmitted = 20L,
+                recordsCommitted = 45L,
+                bytesCommitted = 15L,
+                recordsRejected = 2L,
+              ),
+              StreamStats(
+                streamName = "stream1",
+                streamNamespace = "ns1",
+                recordsEmitted = 5L,
+                bytesEmitted = 2L,
+                recordsCommitted = 5L,
+                bytesCommitted = 2L,
+                recordsRejected = 0L,
+              ),
+            ),
+          aggregatedStats = jobAggregatedStats,
+        )
 
       val firstJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(jobRead)
-          .attempts(listOf(toAttemptRead(testJobAttempt)))
+        JobWithAttemptsRead(job = jobRead, attempts = listOf(toAttemptRead(testJobAttempt)))
 
-      Mockito.`when`(jobPersistence.getRunningJobForConnection(connectionId)).thenReturn(listOf(firstJob))
+      every { jobPersistence.getRunningJobForConnection(connectionId) } returns listOf(firstJob)
+      every { featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)) } returns false
+      every { jobPersistence.getAttemptStats(any<List<Long>>()) } returns emptyMap()
 
       val expected =
-        ConnectionSyncProgressRead()
-          .jobId(JOB_ID)
-          .connectionId(connectionId)
-          .bytesCommitted(jobAggregatedStats.getBytesCommitted())
-          .recordsCommitted(jobAggregatedStats.getRecordsCommitted())
-          .recordsRejected(jobAggregatedStats.getRecordsRejected())
-          .bytesEmitted(jobAggregatedStats.getBytesEmitted())
-          .recordsEmitted(jobAggregatedStats.getRecordsEmitted())
-          .configType(JobConfigType.SYNC)
-          .syncStartedAt(CREATED_AT)
-          .streams(
-            listOf<@Valid StreamSyncProgressReadItem?>(
-              StreamSyncProgressReadItem()
-                .streamName("stream1")
-                .streamNamespace("ns1")
-                .recordsEmitted(5L)
-                .bytesEmitted(2L)
-                .recordsCommitted(5L)
-                .bytesCommitted(2L)
-                .configType(JobConfigType.SYNC),
-              StreamSyncProgressReadItem()
-                .streamName("stream2")
-                .recordsEmitted(50L)
-                .bytesEmitted(20L)
-                .recordsCommitted(45L)
-                .bytesCommitted(15L)
-                .recordsRejected(2L)
-                .configType(JobConfigType.SYNC),
-              StreamSyncProgressReadItem()
-                .streamName("stream3")
-                .configType(JobConfigType.SYNC),
+        ConnectionSyncProgressRead(
+          jobId = JOB_ID,
+          connectionId = connectionId,
+          bytesCommitted = jobAggregatedStats.bytesCommitted,
+          recordsCommitted = jobAggregatedStats.recordsCommitted,
+          recordsRejected = jobAggregatedStats.recordsRejected,
+          bytesEmitted = jobAggregatedStats.bytesEmitted,
+          recordsEmitted = jobAggregatedStats.recordsEmitted,
+          configType = io.airbyte.api.server.generated.models.JobConfigType.SYNC,
+          syncStartedAt = CREATED_AT,
+          streams =
+            listOf<StreamSyncProgressReadItem>(
+              StreamSyncProgressReadItem(
+                streamName = "stream1",
+                streamNamespace = "ns1",
+                recordsEmitted = 5L,
+                bytesEmitted = 2L,
+                recordsCommitted = 5L,
+                bytesCommitted = 2L,
+                recordsRejected = 0L,
+                configType = io.airbyte.api.server.generated.models.JobConfigType.SYNC,
+              ),
+              StreamSyncProgressReadItem(
+                streamName = "stream2",
+                recordsEmitted = 50L,
+                bytesEmitted = 20L,
+                recordsCommitted = 45L,
+                bytesCommitted = 15L,
+                recordsRejected = 2L,
+                configType = io.airbyte.api.server.generated.models.JobConfigType.SYNC,
+              ),
+              StreamSyncProgressReadItem(
+                streamName = "stream3",
+                configType = io.airbyte.api.server.generated.models.JobConfigType.SYNC,
+              ),
             ),
-          )
+        )
 
       val actual =
         jobHistoryHandler.getConnectionSyncProgressInternal(
@@ -959,10 +954,9 @@ internal class JobHistoryHandlerTest {
 
     @Test
     @DisplayName("Should return data for a running refresh")
-    @Throws(IOException::class)
     fun testGetConnectionSyncProgressWithRefresh() {
       val connectionId = UUID.randomUUID()
-      val request = ConnectionIdRequestBody().connectionId(connectionId)
+      val request = ConnectionIdRequestBody(connectionId = connectionId)
 
       val jobConfig = clone(JOB_CONFIG).withConfigType(ConfigType.REFRESH)
 
@@ -980,78 +974,82 @@ internal class JobHistoryHandlerTest {
           true,
         )
 
-      val jobRead: JobRead = toJobInfo(firstJob)
-      jobRead.setEnabledStreams(
-        listOf<@Valid StreamDescriptor?>(
-          StreamDescriptor().name("stream2"),
-          StreamDescriptor().name("stream3"),
-        ),
-      )
-      jobRead.setRefreshConfig(
-        JobRefreshConfig().streamsToRefresh(
-          listOf<@Valid StreamDescriptor?>(
-            StreamDescriptor().name("stream2"),
-          ),
-        ),
-      )
-
-      jobRead.setStreamAggregatedStats(
-        listOf<@Valid StreamStats?>(
-          StreamStats()
-            .streamName("stream2")
-            .recordsEmitted(50L)
-            .bytesEmitted(20L)
-            .recordsCommitted(45L)
-            .bytesCommitted(15L),
-          StreamStats()
-            .streamName("stream1")
-            .streamNamespace("ns1")
-            .recordsEmitted(5L)
-            .bytesEmitted(2L)
-            .recordsCommitted(5L)
-            .bytesCommitted(2L),
-        ),
-      )
-
       val jobAggregatedStats =
-        JobAggregatedStats()
-          .recordsEmitted(55L)
-          .bytesEmitted(22L)
-          .recordsCommitted(50L)
-          .bytesCommitted(17L)
-      jobRead.setAggregatedStats(jobAggregatedStats)
+        JobAggregatedStats(
+          recordsEmitted = 55L,
+          bytesEmitted = 22L,
+          recordsCommitted = 50L,
+          bytesCommitted = 17L,
+          recordsRejected = 0L,
+        )
+      val jobRead: JobRead =
+        toJobInfo(firstJob).copy(
+          enabledStreams =
+            listOf(
+              StreamDescriptor(name = "stream2"),
+              StreamDescriptor(name = "stream3"),
+            ),
+          refreshConfig =
+            JobRefreshConfig(
+              streamsToRefresh = listOf(StreamDescriptor(name = "stream2")),
+            ),
+          streamAggregatedStats =
+            listOf(
+              StreamStats(
+                streamName = "stream2",
+                recordsEmitted = 50L,
+                bytesEmitted = 20L,
+                recordsCommitted = 45L,
+                bytesCommitted = 15L,
+                recordsRejected = 0L,
+              ),
+              StreamStats(
+                streamName = "stream1",
+                streamNamespace = "ns1",
+                recordsEmitted = 5L,
+                bytesEmitted = 2L,
+                recordsCommitted = 5L,
+                bytesCommitted = 2L,
+                recordsRejected = 0L,
+              ),
+            ),
+          aggregatedStats = jobAggregatedStats,
+        )
 
       val firstJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(jobRead)
-          .attempts(listOf(toAttemptRead(testJobAttempt)))
+        JobWithAttemptsRead(job = jobRead, attempts = listOf(toAttemptRead(testJobAttempt)))
 
-      Mockito.`when`(jobPersistence.getRunningJobForConnection(connectionId)).thenReturn(listOf(firstJob))
+      every { jobPersistence.getRunningJobForConnection(connectionId) } returns listOf(firstJob)
+      every { featureFlagClient.boolVariation(HydrateAggregatedStats, Workspace(ANONYMOUS)) } returns false
+      every { jobPersistence.getAttemptStats(any<List<Long>>()) } returns emptyMap()
 
       val expected =
-        ConnectionSyncProgressRead()
-          .jobId(JOB_ID)
-          .connectionId(connectionId)
-          .bytesCommitted(jobAggregatedStats.getBytesCommitted())
-          .recordsCommitted(jobAggregatedStats.getRecordsCommitted())
-          .bytesEmitted(jobAggregatedStats.getBytesEmitted())
-          .recordsEmitted(jobAggregatedStats.getRecordsEmitted())
-          .configType(JobConfigType.REFRESH)
-          .syncStartedAt(CREATED_AT)
-          .streams(
-            listOf<@Valid StreamSyncProgressReadItem?>(
-              StreamSyncProgressReadItem()
-                .streamName("stream3")
-                .configType(JobConfigType.SYNC),
-              StreamSyncProgressReadItem()
-                .streamName("stream2")
-                .recordsEmitted(50L)
-                .bytesEmitted(20L)
-                .recordsCommitted(45L)
-                .bytesCommitted(15L)
-                .configType(JobConfigType.REFRESH),
+        ConnectionSyncProgressRead(
+          jobId = JOB_ID,
+          connectionId = connectionId,
+          bytesCommitted = jobAggregatedStats.bytesCommitted,
+          recordsCommitted = jobAggregatedStats.recordsCommitted,
+          bytesEmitted = jobAggregatedStats.bytesEmitted,
+          recordsEmitted = jobAggregatedStats.recordsEmitted,
+          configType = io.airbyte.api.server.generated.models.JobConfigType.REFRESH,
+          syncStartedAt = CREATED_AT,
+          streams =
+            listOf<StreamSyncProgressReadItem>(
+              StreamSyncProgressReadItem(
+                streamName = "stream3",
+                configType = io.airbyte.api.server.generated.models.JobConfigType.SYNC,
+              ),
+              StreamSyncProgressReadItem(
+                streamName = "stream2",
+                recordsEmitted = 50L,
+                bytesEmitted = 20L,
+                recordsCommitted = 45L,
+                bytesCommitted = 15L,
+                recordsRejected = 0L,
+                configType = io.airbyte.api.server.generated.models.JobConfigType.REFRESH,
+              ),
             ),
-          )
+        )
 
       // test an internal version of the method to avoid having to mock JobConverter.
       val actual =
@@ -1061,17 +1059,16 @@ internal class JobHistoryHandlerTest {
           listOf(firstJobWithAttemptRead),
         )
 
-      Assertions.assertEquals(expected.getStreams(), actual.getStreams())
+      Assertions.assertEquals(expected.streams, actual.streams)
     }
 
     // todo (cgardens) - get rid of mockstatic
     @Test
     @DisplayName("Should return data for a running clear")
-    @Throws(IOException::class)
     @Disabled
     fun testGetConnectionSyncProgressWithClear() {
       val connectionId = UUID.randomUUID()
-      val request = ConnectionIdRequestBody().connectionId(connectionId)
+      val request = ConnectionIdRequestBody(connectionId = connectionId)
 
       val firstJob =
         Job(
@@ -1087,54 +1084,53 @@ internal class JobHistoryHandlerTest {
           true,
         )
 
-      val jobRead: JobRead = toJobInfo(firstJob)
-      jobRead.setResetConfig(
-        ResetConfig().streamsToReset(
-          listOf<@Valid StreamDescriptor?>(
-            StreamDescriptor().name("stream1").namespace("ns1"),
-          ),
-        ),
-      )
-      jobRead.setEnabledStreams(
-        listOf<@Valid StreamDescriptor?>(
-          StreamDescriptor().name("stream1").namespace("ns1"),
-          StreamDescriptor().name("stream2"),
-          StreamDescriptor().name("stream3"),
-        ),
-      )
+      val jobRead: JobRead =
+        toJobInfo(firstJob).copy(
+          resetConfig =
+            ResetConfig(
+              streamsToReset = listOf(StreamDescriptor(name = "stream1", namespace = "ns1")),
+            ),
+          enabledStreams =
+            listOf(
+              StreamDescriptor(name = "stream1", namespace = "ns1"),
+              StreamDescriptor(name = "stream2"),
+              StreamDescriptor(name = "stream3"),
+            ),
+        )
 
       val firstJobWithAttemptRead =
-        JobWithAttemptsRead()
-          .job(jobRead)
-          .attempts(listOf(toAttemptRead(testJobAttempt)))
+        JobWithAttemptsRead(job = jobRead, attempts = listOf(toAttemptRead(testJobAttempt)))
 
-      Mockito.`when`(jobPersistence.getRunningJobForConnection(connectionId)).thenReturn(listOf(firstJob))
-      Mockito.mockStatic(JobConverter::class.java).use { mockedConverter ->
-        mockedConverter.`when`<Any?>(MockedStatic.Verification { getJobWithAttemptsRead(firstJob) }).thenReturn(firstJobWithAttemptRead)
+      every { jobPersistence.getRunningJobForConnection(connectionId) } returns listOf(firstJob)
+      mockkObject(JobConverter.Companion)
+      try {
+        every { getJobWithAttemptsRead(firstJob) } returns firstJobWithAttemptRead
         val expected =
-          ConnectionSyncProgressRead()
-            .connectionId(connectionId)
-            .jobId(JOB_ID)
-            .configType(JobConfigType.RESET_CONNECTION)
-            .syncStartedAt(CREATED_AT)
-            .streams(
-              listOf<@Valid StreamSyncProgressReadItem?>(
-                StreamSyncProgressReadItem()
-                  .streamName("stream1")
-                  .streamNamespace("ns1")
-                  .configType(JobConfigType.RESET_CONNECTION),
+          ConnectionSyncProgressRead(
+            connectionId = connectionId,
+            jobId = JOB_ID,
+            configType = io.airbyte.api.server.generated.models.JobConfigType.RESET_CONNECTION,
+            syncStartedAt = CREATED_AT,
+            streams =
+              listOf<StreamSyncProgressReadItem>(
+                StreamSyncProgressReadItem(
+                  streamName = "stream1",
+                  streamNamespace = "ns1",
+                  configType = io.airbyte.api.server.generated.models.JobConfigType.RESET_CONNECTION,
+                ),
               ),
-            )
+          )
 
         val actual = jobHistoryHandler.getConnectionSyncProgress(request)
         Assertions.assertEquals(expected, actual)
+      } finally {
+        unmockkObject(JobConverter.Companion)
       }
     }
   }
 
   @Test
   @DisplayName("Should return the latest sync job")
-  @Throws(IOException::class)
   fun testGetLatestSyncJob() {
     val connectionId = UUID.randomUUID()
 
@@ -1156,7 +1152,7 @@ internal class JobHistoryHandlerTest {
         true,
       )
 
-    Mockito.`when`(jobPersistence.getLastSyncJob(connectionId)).thenReturn(Optional.of<Job>(newerFailedJob))
+    every { jobPersistence.getLastSyncJob(connectionId) } returns Optional.of<Job>(newerFailedJob)
 
     val expectedJob: Optional<JobRead> = Optional.of<JobRead?>(getJobRead(newerFailedJob))
     val actualJob: Optional<JobRead> = jobHistoryHandler.getLatestSyncJob(connectionId)
@@ -1167,50 +1163,43 @@ internal class JobHistoryHandlerTest {
   @Test
   fun testEnumCompatibility() {
     Assertions.assertTrue(isCompatible<ConfigType, JobConfigType>())
-    Assertions.assertTrue(isCompatible<JobStatus, io.airbyte.api.model.generated.JobStatus>())
-    Assertions.assertTrue(isCompatible<AttemptStatus, io.airbyte.api.model.generated.AttemptStatus>())
+    Assertions.assertTrue(isCompatible<JobStatus, io.airbyte.api.server.generated.models.JobStatus>())
+    Assertions.assertTrue(isCompatible<AttemptStatus, io.airbyte.api.server.generated.models.AttemptStatus>())
   }
 
   @Test
   @DisplayName("Should test to ensure that JobInfoReadWithoutLogs includes the bytes and records committed")
-  @Throws(IOException::class)
   fun testGetJobInfoWithoutLogs() {
-    Mockito
-      .`when`(jobPersistence.getJob(JOB_ID))
-      .thenReturn(
-        Job(
-          JOB_ID,
-          JOB_CONFIG.getConfigType(),
-          JOB_CONFIG_ID,
-          JOB_CONFIG,
-          listOf(testJobAttempt),
-          JOB_STATUS,
-          null,
-          CREATED_AT,
-          CREATED_AT,
-          true,
-        ),
+    every { jobPersistence.getJob(JOB_ID) } returns
+      Job(
+        JOB_ID,
+        JOB_CONFIG.configType,
+        JOB_CONFIG_ID,
+        JOB_CONFIG,
+        listOf(testJobAttempt),
+        JOB_STATUS,
+        null,
+        CREATED_AT,
+        CREATED_AT,
+        true,
       )
-    Mockito
-      .`when`(jobPersistence.getAttemptStats(listOf(JOB_ID)))
-      .thenReturn(
-        mapOf(
-          JobAttemptPair(JOB_ID, testJobAttempt.getAttemptNumber()) to FIRST_ATTEMPT_STATS,
-        ),
+    every { jobPersistence.getAttemptStats(listOf(JOB_ID)) } returns
+      mapOf(
+        JobAttemptPair(JOB_ID, testJobAttempt.attemptNumber) to FIRST_ATTEMPT_STATS,
       )
 
     val resultingJobInfo = jobHistoryHandler.getJobInfoWithoutLogs(JOB_ID)
     Assertions.assertEquals(
-      resultingJobInfo.getJob().getAggregatedStats().getBytesCommitted(),
-      FIRST_ATTEMPT_STATS.combinedStats!!.getBytesCommitted(),
+      resultingJobInfo.job.aggregatedStats!!.bytesCommitted,
+      FIRST_ATTEMPT_STATS.combinedStats!!.bytesCommitted,
     )
     Assertions.assertEquals(
-      resultingJobInfo.getJob().getAggregatedStats().getRecordsCommitted(),
-      FIRST_ATTEMPT_STATS.combinedStats!!.getRecordsCommitted(),
+      resultingJobInfo.job.aggregatedStats!!.recordsCommitted,
+      FIRST_ATTEMPT_STATS.combinedStats!!.recordsCommitted,
     )
     Assertions.assertEquals(
-      resultingJobInfo.getJob().getAggregatedStats().getRecordsRejected(),
-      FIRST_ATTEMPT_STATS.combinedStats!!.getRecordsRejected(),
+      resultingJobInfo.job.aggregatedStats!!.recordsRejected,
+      FIRST_ATTEMPT_STATS.combinedStats!!.recordsRejected,
     )
   }
 
@@ -1280,8 +1269,30 @@ internal class JobHistoryHandlerTest {
             ),
           ),
         )
+    private const val AIRBYTE_VERSION = "0.33.4"
+    private val SOURCE_DEFINITION_ID = UUID.randomUUID()
+    private val DESTINATION_DEFINITION_ID = UUID.randomUUID()
+
+    private val SOURCE_DEFINITION_API =
+      io.airbyte.api.server.generated.models.SourceDefinitionRead(
+        sourceDefinitionId = SOURCE_DEFINITION_ID,
+        name = "marketo",
+        dockerRepository = "airbyte/source-marketo",
+        dockerImageTag = "1.0.0",
+        documentationUrl = URI.create("https://docs.airbyte.com/source"),
+      )
+
+    private val DESTINATION_DEFINITION_API =
+      io.airbyte.api.server.generated.models.DestinationDefinitionRead(
+        destinationDefinitionId = DESTINATION_DEFINITION_ID,
+        name = "db2",
+        dockerRepository = "airbyte/destination-db2",
+        dockerImageTag = "1.0.0",
+        documentationUrl = URI.create("https://docs.airbyte.com/destination"),
+      )
+
     private val LOG_PATH: Path = Path.of("log_path")
-    private val EMPTY_LOG_READ: AttemptInfoReadLogs? = AttemptInfoReadLogs().logLines(ArrayList<String?>())
+    private val EMPTY_LOG_READ = AttemptLogs()
     private val CREATED_AT = System.currentTimeMillis() / 1000
 
     private val FIRST_ATTEMPT_STATS =
@@ -1351,111 +1362,101 @@ internal class JobHistoryHandlerTest {
       )
 
     private val FIRST_ATTEMPT_STATS_API: AttemptStats? =
-      AttemptStats()
-        .recordsEmitted(55L)
-        .bytesEmitted(22L)
-        .recordsCommitted(55L)
-        .recordsRejected(3L)
+      AttemptStats(recordsEmitted = 55L, bytesEmitted = 22L, recordsCommitted = 55L, recordsRejected = 3L)
 
     private val FIRST_ATTEMPT_STREAM_STATS: List<AttemptStreamStats> =
       listOf(
-        AttemptStreamStats()
-          .streamNamespace("ns1")
-          .streamName("stream1")
-          .stats(
-            AttemptStats()
-              .recordsEmitted(5L)
-              .bytesEmitted(2L)
-              .recordsCommitted(5L)
-              .recordsRejected(1L),
-          ),
-        AttemptStreamStats()
-          .streamName("stream2")
-          .stats(
-            AttemptStats()
-              .recordsEmitted(50L)
-              .bytesEmitted(20L)
-              .recordsCommitted(50L)
-              .recordsRejected(2L),
-          ),
+        AttemptStreamStats(
+          streamNamespace = "ns1",
+          streamName = "stream1",
+          stats = AttemptStats(recordsEmitted = 5L, bytesEmitted = 2L, recordsCommitted = 5L, recordsRejected = 1L),
+        ),
+        AttemptStreamStats(
+          streamName = "stream2",
+          stats = AttemptStats(recordsEmitted = 50L, bytesEmitted = 20L, recordsCommitted = 50L, recordsRejected = 2L),
+        ),
       )
 
     private val SECOND_ATTEMPT_STATS_API: AttemptStats? =
-      AttemptStats()
-        .recordsEmitted(5500L)
-        .bytesEmitted(2200L)
-        .recordsCommitted(5500L)
-        .recordsRejected(150L)
+      AttemptStats(
+        recordsEmitted = 5500L,
+        bytesEmitted = 2200L,
+        recordsCommitted = 5500L,
+        recordsRejected = 150L,
+      )
 
     private val SECOND_ATTEMPT_STREAM_STATS: List<AttemptStreamStats> =
       listOf(
-        AttemptStreamStats()
-          .streamNamespace("ns1")
-          .streamName("stream1")
-          .stats(
-            AttemptStats()
-              .recordsEmitted(500L)
-              .bytesEmitted(200L)
-              .recordsCommitted(500L)
-              .recordsRejected(50L),
-          ),
-        AttemptStreamStats()
-          .streamName("stream2")
-          .stats(
-            AttemptStats()
-              .recordsEmitted(5000L)
-              .bytesEmitted(2000L)
-              .recordsCommitted(5000L)
-              .recordsRejected(100L),
-          ),
+        AttemptStreamStats(
+          streamNamespace = "ns1",
+          streamName = "stream1",
+          stats =
+            AttemptStats(
+              recordsEmitted = 500L,
+              bytesEmitted = 200L,
+              recordsCommitted = 500L,
+              recordsRejected = 50L,
+            ),
+        ),
+        AttemptStreamStats(
+          streamName = "stream2",
+          stats =
+            AttemptStats(
+              recordsEmitted = 5000L,
+              bytesEmitted = 2000L,
+              recordsCommitted = 5000L,
+              recordsRejected = 100L,
+            ),
+        ),
       )
 
     private fun toJobInfo(job: Job): JobRead =
-      JobRead()
-        .id(job.id)
-        .configId(job.scope)
-        .enabledStreams(
+      JobRead(
+        id = job.id,
+        configId = job.scope,
+        enabledStreams =
           job.config
             .getSync()
             .getConfiguredAirbyteCatalog()
             .streams
             .stream()
             .map { s: ConfiguredAirbyteStream? ->
-              StreamDescriptor().name(s!!.stream.name).namespace(s.stream.namespace)
+              StreamDescriptor(name = s!!.stream.name, namespace = s.stream.namespace)
             }.collect(Collectors.toList()),
-        ).status(
-          job.status.convertTo<io.airbyte.api.model.generated.JobStatus>(),
-        ).configType(job.configType.convertTo<JobConfigType>())
-        .createdAt(job.createdAtInSecond)
-        .updatedAt(job.updatedAtInSecond)
+        status = job.status.convertTo<io.airbyte.api.server.generated.models.JobStatus>(),
+        configType = job.configType.convertTo<JobConfigType>(),
+        createdAt = job.createdAtInSecond,
+        updatedAt = job.updatedAtInSecond,
+      )
 
-    private fun toDebugJobInfo(job: Job): JobDebugRead? =
-      JobDebugRead()
-        .id(job.id)
-        .configId(job.scope)
-        .status(
-          job.status.convertTo<io.airbyte.api.model.generated.JobStatus>(),
-        ).configType(job.configType.convertTo<JobConfigType>())
-        .sourceDefinition(null)
-        .destinationDefinition(null)
+    private fun toDebugJobInfo(job: Job): JobDebugRead =
+      JobDebugRead(
+        id = job.id,
+        configId = job.scope,
+        status = job.status.convertTo<io.airbyte.api.server.generated.models.JobStatus>(),
+        configType = job.configType.convertTo<JobConfigType>(),
+        airbyteVersion = AIRBYTE_VERSION,
+        sourceDefinition = SOURCE_DEFINITION_API,
+        destinationDefinition = DESTINATION_DEFINITION_API,
+      )
 
     private fun toAttemptInfoList(attempts: List<Attempt?>): MutableList<AttemptInfoRead> {
       val attemptReads = attempts.stream().map { a: Attempt? -> toAttemptRead(a!!) }.toList()
 
       val toAttemptInfoRead =
-        Function { a: AttemptRead? -> AttemptInfoRead().attempt(a).logType(LogFormatType.FORMATTED).logs(EMPTY_LOG_READ) }
+        Function { a: AttemptRead -> AttemptInfoRead(attempt = a, logType = LogFormatType.FORMATTED, logs = EMPTY_LOG_READ) }
       return attemptReads.stream().map(toAttemptInfoRead).collect(Collectors.toList())
     }
 
     private fun toAttemptRead(a: Attempt): AttemptRead =
-      AttemptRead()
-        .id(a.getAttemptNumber().toLong())
-        .status(
-          a.status.convertTo<io.airbyte.api.model.generated.AttemptStatus>(),
-        ).streamStats(null)
-        .createdAt(a.createdAtInSecond)
-        .updatedAt(a.updatedAtInSecond)
-        .endedAt(a.getEndedAtInSecond().orElse(null))
+      AttemptRead(
+        id = a.attemptNumber.toLong(),
+        status = a.status.convertTo<io.airbyte.api.server.generated.models.AttemptStatus>(),
+        streamStats = null,
+        createdAt = a.createdAtInSecond,
+        updatedAt = a.updatedAtInSecond,
+        endedAt = a.endedAtInSecond,
+      )
 
     private fun createAttempt(
       attemptNumber: Int,

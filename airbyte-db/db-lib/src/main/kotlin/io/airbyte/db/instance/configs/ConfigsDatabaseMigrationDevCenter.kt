@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs
@@ -24,7 +24,7 @@ class ConfigsDatabaseMigrationDevCenter :
   override fun getMigrator(
     database: Database,
     flyway: Flyway,
-  ): FlywayDatabaseMigrator = ConfigsDatabaseMigrator(database!!, flyway)
+  ): FlywayDatabaseMigrator = ConfigsDatabaseMigrator(database, flyway)
 
   override fun getFlyway(dataSource: DataSource): Flyway =
     create(

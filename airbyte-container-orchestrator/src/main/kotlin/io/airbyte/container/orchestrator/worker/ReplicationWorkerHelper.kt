@@ -1,12 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker
 
-import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.io.LineGobbler
 import io.airbyte.config.FailureReason
 import io.airbyte.config.MapperConfig
@@ -34,7 +33,7 @@ import io.airbyte.container.orchestrator.worker.filter.FieldSelector
 import io.airbyte.container.orchestrator.worker.io.AirbyteDestination
 import io.airbyte.container.orchestrator.worker.io.AirbyteSource
 import io.airbyte.container.orchestrator.worker.model.adapter.AirbyteJsonRecordAdapter
-import io.airbyte.container.orchestrator.worker.model.attachIdToStateMessageFromSource
+import io.airbyte.container.orchestrator.worker.state.StateEnricher
 import io.airbyte.container.orchestrator.worker.util.BytesSizeHelper.byteCountToDisplaySize
 import io.airbyte.mappers.application.RecordMapper
 import io.airbyte.mappers.transformations.DestinationCatalogGenerator
@@ -74,6 +73,7 @@ class ReplicationWorkerHelper(
   private val recordMapper: RecordMapper,
   private val replicationWorkerState: ReplicationWorkerState,
   private val context: ReplicationContextProvider.Context,
+  private val stateEnricher: StateEnricher,
   destinationCatalogGenerator: DestinationCatalogGenerator,
   private val metricClient: MetricClient,
 ) {
@@ -202,7 +202,6 @@ class ReplicationWorkerHelper(
   fun getStreamStatusToSend(exitValue: Int): List<AirbyteMessage> = streamStatusCompletionTracker.finalize(exitValue, mapper)
 
   @JvmOverloads
-  @Throws(JsonProcessingException::class)
   fun getReplicationOutput(performanceMetrics: PerformanceMetrics? = null): ReplicationOutput {
     val outputStatus =
       when {
@@ -228,11 +227,14 @@ class ReplicationWorkerHelper(
         .withStartTime(timeTracker.replicationStartTime)
         .withEndTime(System.currentTimeMillis())
         .withPerformanceMetrics(buildPerformanceMetrics(performanceMetrics))
+        .withStreamCount(
+          destinationConfig.catalog.streams.size
+            .toLong(),
+        )
 
     val output =
       ReplicationOutput()
         .withReplicationAttemptSummary(summary)
-        .withOutputCatalog(destinationConfig.catalog)
 
     val failures = getFailureReasons(replicationWorkerState.getFailures(), output)
     ObjectMapper().also { om ->
@@ -250,13 +252,14 @@ class ReplicationWorkerHelper(
       metricClient.count(metric = OssMetricsRegistry.DESTINATION_DESERIALIZATION_ERROR, attributes = metricAttrs.toTypedArray())
     }
 
-    LineGobbler.endSection("REPLICATION")
+    logger.info { LineGobbler.formatEndSection("REPLICATION") }
     return output
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun internalProcessMessageFromSource(sourceRawMessage: AirbyteMessage): AirbyteMessage? {
     updateRecordsCount()
+    fieldSelector?.trackUnexpectedFields(sourceRawMessage)
     fieldSelector?.filterSelectedFields(sourceRawMessage)
     fieldSelector?.validateSchema(sourceRawMessage)
     messageTracker.acceptFromSource(sourceRawMessage)
@@ -304,7 +307,21 @@ class ReplicationWorkerHelper(
     }
   }
 
-  @VisibleForTesting
+  /**
+   * Eagerly persists connector config from a source CONTROL message before it enters the
+   * processing queue. This prevents OAuth token loss when the sync is later aborted due to
+   * rate limits, timeouts, or crashes — the token is persisted as soon as it is read from stdout.
+   */
+  fun persistSourceConfiguration(rawMessage: AirbyteMessage) {
+    if (rawMessage.type == AirbyteMessage.Type.CONTROL) {
+      logger.info { "Eagerly persisting source connector config from CONTROL message." }
+      eventPublisher.publishEvent(
+        ReplicationAirbyteMessageEvent(AirbyteMessageOrigin.SOURCE, rawMessage, context.replicationContext),
+      )
+    }
+  }
+
+  @InternalForTesting
   fun internalProcessMessageFromDestination(destinationRawMessage: AirbyteMessage) {
     streamStatusTracker.track(destinationRawMessage)
     logger.debug { "State from destination: $destinationRawMessage" }
@@ -319,7 +336,7 @@ class ReplicationWorkerHelper(
   }
 
   fun processMessageFromSource(sourceRawMessage: AirbyteMessage): Optional<AirbyteMessage> =
-    internalProcessMessageFromSource(attachIdToStateMessageFromSource(sourceRawMessage))
+    internalProcessMessageFromSource(stateEnricher.enrich(sourceRawMessage))
       ?.let { mapper?.mapMessage(it) ?: it }
       ?.let { Optional.of(it) } ?: Optional.empty()
 

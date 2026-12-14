@@ -27,6 +27,7 @@ configurations.all {
 dependencies {
   ksp(platform(libs.micronaut.platform))
   ksp(libs.bundles.micronaut.annotation.processor)
+  ksp(project(":oss:airbyte-configuration-processor"))
 
   implementation(platform(libs.micronaut.platform))
   implementation(libs.kotlin.logging)
@@ -36,6 +37,7 @@ dependencies {
   implementation("org.apache.commons:commons-compress:1.27.1")
 
   implementation(project(":oss:airbyte-api:server-api"))
+  implementation(project(":oss:airbyte-commons-micronaut"))
   implementation(project(":oss:airbyte-commons-storage"))
 
   runtimeOnly(libs.snakeyaml)
@@ -47,25 +49,23 @@ dependencies {
 
   testImplementation(libs.bundles.micronaut.test)
   testImplementation(libs.mockk)
-  testImplementation(libs.kotlin.test.runner.junit5)
   testImplementation(libs.bundles.junit)
   testImplementation(libs.assertj.core)
 }
 
 airbyte {
   application {
-    mainClass.set("io.airbyte.asyncProfiler.ApplicationKt")
-    defaultJvmArgs = listOf("-XX:+ExitOnOutOfMemoryError", "-XX:MaxRAMPercentage=75.0")
+    mainClass.set("io.airbyte.async.profiler.ApplicationKt")
+
     localEnvVars.putAll(
       mapOf(
         "AIRBYTE_VERSION" to "dev",
         "DATA_PLANE_ID" to "local",
-        "MICRONAUT_ENVIRONMENTS" to "test"
-      )
+        "MICRONAUT_ENVIRONMENTS" to "test",
+      ),
     )
   }
   docker {
     imageName.set("async-profiler")
   }
 }
-

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
@@ -13,7 +13,7 @@ import io.airbyte.config.StandardDestinationDefinition
  * @param destination Destination.
  * @param definition Destination definition.
  */
-@JvmRecord
+
 data class DestinationAndDefinition(
   @JvmField val destination: DestinationConnection,
   @JvmField val definition: StandardDestinationDefinition,

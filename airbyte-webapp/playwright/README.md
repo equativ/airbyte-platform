@@ -1,21 +1,22 @@
-# Playwright E2E Tests
+# Playwright Acceptance Tests
 
-This directory contains end-to-end (E2E) tests for the Airbyte webapp, using [Playwright](https://playwright.dev/).  
-🚧 We are currently in the process of migrating from Cypress to Playwright, meaning the e2e tests you need to look at may not be here yet! All new tests should be added here, though. 🚧
+This directory contains the acceptance tests of the Airbyte webapp, written with [Playwright](https://playwright.dev/). The OSS tests run against the mock backend in `mock/`. The Cloud tests in `tests/cloud/` sign in to a real Cloud environment, so they are end-to-end tests.
 
 ## Structure
 
 - `tests/` - Contains all Playwright test files.
+- `helpers/` - Contains re-usable helper methods for tests.
 - `playwright.config.ts` - Default Playwright configuration (for running against OSS).
 - `playwright.cloud-config.ts` - Configuration for running tests against the Airbyte Cloud environment.
-- `scripts/run-playwright.js` - Helper script to run Playwright tests with various options.
+- `mock/` - The mock backend. It answers every API call of the OSS tests, so they need no deployed backend.
+- `scripts/` - Contains the helper script to run Playwright tests with various options, and the script that writes the route table of the mock backend.
 
 ## Running Tests using the Helper Script
 
-You can use the helper script to point the e2e tests against a specific server and webapp. For example, if you are running cloud locally and would like to run the cloud e2e tests against that, you can run:
+You can use the helper script to point the cloud e2e tests at a specific server and webapp. For example, if you are running cloud locally and would like to run the cloud e2e tests against that, you can run:
 
 ```bash
-pnpm test -- --cloud --serverHost=https://local.airbyte.dev
+pnpm test -- --cloud --serverHost=https://local.airbyte.dev --webappUrl=https://localhost:3000
 ```
 
 > **Note:**  
@@ -29,11 +30,11 @@ pnpm test -- --cloud --serverHost=https://local.airbyte.dev
   Run cloud E2E tests using the cloud config (runs only the tests in `/cloud`).
 
 - `--serverHost <url>`  
-  Server host to use (defaults to frontend-dev).  
+  Cloud only. Server host for the cloud tests (defaults to frontend-dev).  
   Example: `https://frontend-dev-cloud.airbyte.com` or `https://local.airbyte.dev`
 
 - `--webappUrl <url>`  
-  Webapp environment to use.  
+  Cloud only. Webapp URL for the cloud tests (the baseURL of the cloud config).  
   Example: `https://localhost:3000` or `https://localhost:3001`
 
 - `--debug`  
@@ -47,3 +48,41 @@ pnpm test -- --cloud --serverHost=https://local.airbyte.dev
 
 - `--help, -h`  
   Show help.
+
+### Running Specific Tests
+
+You can run a subset of tests by passing test paths as arguments:
+
+```bash
+# Single test path
+pnpm test -- tests/builder
+
+# Multiple test paths
+pnpm test -- tests/builder tests/connector-crud
+```
+
+> **Important:** Test paths must come **after** all the flags/options.
+
+## Running the test suite locally
+
+The OSS tests need no backend and no other services. `pnpm test` starts the webapp dev server, and the mock backend in `mock/` answers every API call.
+
+## When CI runs the tests
+
+Two CI jobs run the OSS tests. Both use the mock backend and install no OSS release.
+
+- **`OSS FE Acceptance`** (`.github/workflows/pr-test-fe-acceptance.yml`): on PR Build, when a pull request changes files that match the `workflow`, `frontend` or `frontendServers` path filter.
+- **`OSS FE Acceptance on stage`** (`.github/workflows/test-oss-fe-acceptance-stage.yml`): during the stage deploy of Deploy to Stage + Prod, when the deploy runs its tests (`run_tests: true`, the default). A failure blocks the production deploy. Merge builds don't run the tests.
+
+Each job reports its tests to Datadog Test Optimization: `OSS FE Acceptance` as the service `oss-fe-acceptance-test`, and `OSS FE Acceptance on stage` as `stage-oss-fe-acceptance-test`.
+
+## Test Reports
+
+- **`OSS FE Acceptance`:** the job uploads the report and the traces to a GCS bucket. Open them from the links in the `Generate Playwright report and trace links` step. The report is also a run artifact, `playwright-report-oss`.
+- **`OSS FE Acceptance on stage`:** the report is a run artifact, `playwright-report-oss-stage`. This job does not upload to GCS.
+
+To view the report of the latest local run, use:
+
+```bash
+pnpm exec playwright show-report
+```

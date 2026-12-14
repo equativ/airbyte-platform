@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.persistence
@@ -11,7 +11,6 @@ import io.airbyte.config.ConfigOriginType
 import io.airbyte.config.ConfigResourceType
 import io.airbyte.config.ConfigScopeType
 import io.airbyte.config.ScopedConfiguration
-import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.ScopedConfigurationService
@@ -20,7 +19,6 @@ import io.airbyte.data.services.WorkspaceService
 import io.airbyte.data.services.shared.ConnectorVersionKey
 import io.airbyte.data.services.shared.StandardSyncQuery
 import jakarta.inject.Singleton
-import java.io.IOException
 import java.util.UUID
 import java.util.function.Function
 import java.util.stream.Collectors
@@ -35,7 +33,6 @@ class BreakingChangesHelper(
   private val destinationService: DestinationService,
   private val sourceService: SourceService,
 ) {
-  @JvmRecord
   data class WorkspaceBreakingChangeInfo(
     val workspaceId: UUID,
     val connectionId: List<UUID>,
@@ -52,7 +49,6 @@ class BreakingChangesHelper(
    * @return list of workspace ids with active syncs on unsupported versions, along with the sync ids
    * and the scopedConfigurations entries
    */
-  @Throws(IOException::class)
   fun getBreakingActiveSyncsPerWorkspace(
     actorType: ActorType,
     actorDefinitionId: UUID,
@@ -99,7 +95,6 @@ class BreakingChangesHelper(
     return returnValue
   }
 
-  @Throws(IOException::class)
   private fun getActorIdsByWorkspace(
     actorType: ActorType,
     scopedConfigs: Collection<ScopedConfiguration>,
@@ -169,7 +164,6 @@ class BreakingChangesHelper(
      * @return last applicable breaking change
      */
     @JvmStatic
-    @Throws(IOException::class, ConfigNotFoundException::class)
     fun getLastApplicableBreakingChange(
       actorDefinitionService: ActorDefinitionService,
       defaultActorDefinitionVersionId: UUID,

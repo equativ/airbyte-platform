@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.oauth.flows
@@ -11,10 +11,9 @@ import com.google.api.client.auth.oauth.OAuthGetTemporaryToken
 import com.google.api.client.auth.oauth.OAuthHmacSigner
 import com.google.api.client.http.HttpTransport
 import com.google.api.client.http.javanet.NetHttpTransport
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.oauth.BaseOAuthFlow
 import io.airbyte.protocol.models.v0.OAuthConfigSpecification
-import io.airbyte.validation.json.JsonValidationException
 import java.io.IOException
 import java.util.UUID
 
@@ -29,12 +28,11 @@ class TrelloOAuthFlow : BaseOAuthFlow {
     transport = NetHttpTransport()
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   constructor(transport: HttpTransport) {
     this.transport = transport
   }
 
-  @Throws(IOException::class)
   override fun getSourceConsentUrl(
     workspaceId: UUID,
     sourceDefinitionId: UUID?,
@@ -44,7 +42,6 @@ class TrelloOAuthFlow : BaseOAuthFlow {
     sourceOAuthParamConfig: JsonNode?,
   ): String = getConsentUrl(sourceOAuthParamConfig!!, redirectUrl)
 
-  @Throws(IOException::class)
   override fun getDestinationConsentUrl(
     workspaceId: UUID,
     destinationDefinitionId: UUID?,
@@ -54,7 +51,6 @@ class TrelloOAuthFlow : BaseOAuthFlow {
     destinationOAuthParamConfig: JsonNode?,
   ): String = getConsentUrl(destinationOAuthParamConfig!!, redirectUrl)
 
-  @Throws(IOException::class)
   private fun getConsentUrl(
     oauthParamConfig: JsonNode,
     redirectUrl: String,
@@ -78,7 +74,6 @@ class TrelloOAuthFlow : BaseOAuthFlow {
   }
 
   @Deprecated("")
-  @Throws(IOException::class)
   override fun completeSourceOAuth(
     workspaceId: UUID,
     sourceDefinitionId: UUID?,
@@ -87,7 +82,6 @@ class TrelloOAuthFlow : BaseOAuthFlow {
     oauthParamConfig: JsonNode,
   ): Map<String, Any> = formatOAuthOutput(oauthParamConfig, internalCompleteOAuth(oauthParamConfig, queryParams), getDefaultOAuthOutputPath())
 
-  @Throws(IOException::class, JsonValidationException::class)
   override fun completeSourceOAuth(
     workspaceId: UUID,
     sourceDefinitionId: UUID?,
@@ -99,7 +93,6 @@ class TrelloOAuthFlow : BaseOAuthFlow {
   ): Map<String, Any> = formatOAuthOutput(oauthParamConfig, internalCompleteOAuth(oauthParamConfig, queryParams), oauthConfigSpecification)
 
   @Deprecated("")
-  @Throws(IOException::class)
   override fun completeDestinationOAuth(
     workspaceId: UUID,
     destinationDefinitionId: UUID?,
@@ -108,7 +101,6 @@ class TrelloOAuthFlow : BaseOAuthFlow {
     oauthParamConfig: JsonNode,
   ): Map<String, Any> = formatOAuthOutput(oauthParamConfig, internalCompleteOAuth(oauthParamConfig, queryParams), getDefaultOAuthOutputPath())
 
-  @Throws(IOException::class, JsonValidationException::class)
   override fun completeDestinationOAuth(
     workspaceId: UUID,
     destinationDefinitionId: UUID?,
@@ -119,7 +111,6 @@ class TrelloOAuthFlow : BaseOAuthFlow {
     oauthParamConfig: JsonNode,
   ): Map<String, Any> = formatOAuthOutput(oauthParamConfig, internalCompleteOAuth(oauthParamConfig, queryParams), oauthConfigSpecification)
 
-  @Throws(IOException::class)
   private fun internalCompleteOAuth(
     oauthParamConfig: JsonNode,
     queryParams: Map<String, Any>,
@@ -140,7 +131,7 @@ class TrelloOAuthFlow : BaseOAuthFlow {
     oAuthGetAccessToken.consumerKey = clientKey
     val accessTokenResponse = oAuthGetAccessToken.execute()
     val accessToken = accessTokenResponse.token
-    return java.util.Map.of<String, Any>("token", accessToken, "key", clientKey)
+    return mapOf("token" to accessToken, "key" to clientKey)
   }
 
   override fun getDefaultOAuthOutputPath(): List<String> = listOf()

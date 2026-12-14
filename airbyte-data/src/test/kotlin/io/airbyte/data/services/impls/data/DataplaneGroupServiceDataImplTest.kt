@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
@@ -9,6 +9,7 @@ import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.repositories.DataplaneGroupRepository
 import io.airbyte.data.repositories.entities.DataplaneGroup
 import io.airbyte.data.services.impls.data.mappers.DataplaneGroupMapper.toConfigModel
+import io.airbyte.micronaut.runtime.AirbyteDataplaneGroupsConfig
 import io.mockk.clearAllMocks
 import io.mockk.every
 import io.mockk.mockk
@@ -20,13 +21,15 @@ import org.junit.jupiter.api.assertThrows
 import java.time.OffsetDateTime
 import java.util.Optional
 import java.util.UUID
+import io.airbyte.config.DataplaneGroup as ConfigDataplaneGroup
 
 private val MOCK_ORGANIZATION_ID = UUID.randomUUID()
 private val MOCK_NAME = "test"
 
 class DataplaneGroupServiceDataImplTest {
   private val dataplaneGroupRepository = mockk<DataplaneGroupRepository>()
-  private var dataplaneGroupServiceDataImpl = DataplaneGroupServiceDataImpl(dataplaneGroupRepository)
+  private val airbyteDataplaneGroupsConfig = AirbyteDataplaneGroupsConfig()
+  private var dataplaneGroupServiceDataImpl = DataplaneGroupServiceDataImpl(dataplaneGroupRepository, airbyteDataplaneGroupsConfig)
 
   @BeforeEach
   fun reset() {
@@ -44,6 +47,33 @@ class DataplaneGroupServiceDataImplTest {
     assertEquals(dataplaneGroup.toConfigModel(), retrievedDataplaneGroup)
 
     verify { dataplaneGroupRepository.findById(dataplaneGroupId) }
+  }
+
+  @Test
+  fun `test get dataplane group by id and organization id`() {
+    val dataplaneGroupId = UUID.randomUUID()
+    val organizationId = UUID.randomUUID()
+    val dataplaneGroup = createDataplaneGroup(dataplaneGroupId).apply { this.organizationId = organizationId }
+
+    every { dataplaneGroupRepository.findByIdAndOrganizationId(dataplaneGroupId, organizationId) } returns Optional.of(dataplaneGroup)
+
+    val retrievedDataplaneGroup = dataplaneGroupServiceDataImpl.getDataplaneGroup(dataplaneGroupId, organizationId)
+
+    assertEquals(dataplaneGroup.toConfigModel(), retrievedDataplaneGroup)
+    verify { dataplaneGroupRepository.findByIdAndOrganizationId(dataplaneGroupId, organizationId) }
+  }
+
+  @Test
+  fun `test get dataplane group by id cannot resolve under another organization`() {
+    val dataplaneGroupId = UUID.randomUUID()
+    val organizationId = UUID.randomUUID()
+    every { dataplaneGroupRepository.findByIdAndOrganizationId(dataplaneGroupId, organizationId) } returns Optional.empty()
+
+    assertThrows<ConfigNotFoundException> {
+      dataplaneGroupServiceDataImpl.getDataplaneGroup(dataplaneGroupId, organizationId)
+    }
+
+    verify { dataplaneGroupRepository.findByIdAndOrganizationId(dataplaneGroupId, organizationId) }
   }
 
   @Test
@@ -221,6 +251,57 @@ class DataplaneGroupServiceDataImplTest {
     assertThrows<RuntimeException> {
       dataplaneGroupServiceDataImpl.validateDataplaneGroupName(dataplaneGroup.toConfigModel())
     }
+  }
+
+  @Test
+  fun `test list default dataplane groups`() {
+    val defaultDataplaneGroupId1 = UUID.randomUUID()
+    val defaultDataplaneGroupId2 = UUID.randomUUID()
+
+    val defaultDataplaneGroups =
+      listOf(
+        DataplaneGroup(
+          id = defaultDataplaneGroupId1,
+          organizationId = DEFAULT_ORGANIZATION_ID,
+          name = "Default Group 1",
+          enabled = true,
+          tombstone = false,
+          createdAt = OffsetDateTime.now(),
+          updatedAt = OffsetDateTime.now(),
+        ),
+        DataplaneGroup(
+          id = defaultDataplaneGroupId2,
+          organizationId = DEFAULT_ORGANIZATION_ID,
+          name = "Default Group 2",
+          enabled = true,
+          tombstone = false,
+          createdAt = OffsetDateTime.now(),
+          updatedAt = OffsetDateTime.now(),
+        ),
+      )
+
+    every { dataplaneGroupRepository.findAllByOrganizationIdInAndTombstoneFalseOrderByUpdatedAtDesc(listOf(DEFAULT_ORGANIZATION_ID)) } returns
+      defaultDataplaneGroups
+
+    val retrievedDataplaneGroups = dataplaneGroupServiceDataImpl.listDefaultDataplaneGroups()
+
+    assertEquals(2, retrievedDataplaneGroups.size)
+    assertEquals(defaultDataplaneGroups.map { it.toConfigModel() }, retrievedDataplaneGroups)
+
+    verify { dataplaneGroupRepository.findAllByOrganizationIdInAndTombstoneFalseOrderByUpdatedAtDesc(listOf(DEFAULT_ORGANIZATION_ID)) }
+  }
+
+  @Test
+  fun `test list default dataplane groups returns empty list when none exist`() {
+    every { dataplaneGroupRepository.findAllByOrganizationIdInAndTombstoneFalseOrderByUpdatedAtDesc(listOf(DEFAULT_ORGANIZATION_ID)) } returns
+      emptyList()
+
+    val retrievedDataplaneGroups = dataplaneGroupServiceDataImpl.listDefaultDataplaneGroups()
+
+    assertEquals(0, retrievedDataplaneGroups.size)
+    assertEquals(emptyList<ConfigDataplaneGroup>(), retrievedDataplaneGroups)
+
+    verify { dataplaneGroupRepository.findAllByOrganizationIdInAndTombstoneFalseOrderByUpdatedAtDesc(listOf(DEFAULT_ORGANIZATION_ID)) }
   }
 
   private fun createDataplaneGroup(id: UUID): DataplaneGroup =

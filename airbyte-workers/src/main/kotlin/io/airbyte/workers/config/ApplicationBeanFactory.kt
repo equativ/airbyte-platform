@@ -1,13 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.config
 
-import io.airbyte.featureflag.DestinationTimeoutEnabled
 import io.airbyte.featureflag.DestinationTimeoutSeconds
 import io.airbyte.featureflag.FailSyncOnInvalidChecksum
-import io.airbyte.featureflag.FieldSelectionEnabled
 import io.airbyte.featureflag.LogConnectorMessages
 import io.airbyte.featureflag.LogStateMsgs
 import io.airbyte.featureflag.PrintLongRecordPks
@@ -17,9 +15,9 @@ import io.airbyte.featureflag.ShouldFailSyncIfHeartbeatFailure
 import io.airbyte.featureflag.ShouldFailSyncOnDestinationTimeout
 import io.airbyte.featureflag.WorkloadHeartbeatRate
 import io.airbyte.featureflag.WorkloadHeartbeatTimeout
+import io.airbyte.micronaut.runtime.AirbyteConfig
 import io.airbyte.workers.models.ReplicationFeatureFlags
 import io.micronaut.context.annotation.Factory
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Named
 import jakarta.inject.Singleton
 import java.nio.file.Path
@@ -33,9 +31,7 @@ import java.util.function.Supplier
 class ApplicationBeanFactory {
   @Singleton
   @Named("workspaceRoot")
-  fun workspaceRoot(
-    @Value("\${airbyte.workspace.root}") workspaceRoot: String,
-  ): Path = Path.of(workspaceRoot)
+  fun workspaceRoot(airbyteConfig: AirbyteConfig): Path = Path.of(airbyteConfig.workspaceRoot)
 
   @Singleton
   @Named("currentSecondsSupplier")
@@ -46,10 +42,8 @@ class ApplicationBeanFactory {
   fun replicationFeatureFlags(): ReplicationFeatureFlags {
     val featureFlags =
       listOf(
-        DestinationTimeoutEnabled,
         DestinationTimeoutSeconds,
         FailSyncOnInvalidChecksum,
-        FieldSelectionEnabled,
         LogConnectorMessages,
         LogStateMsgs,
         PrintLongRecordPks,

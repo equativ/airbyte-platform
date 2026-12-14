@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workers.workload
@@ -8,6 +8,7 @@ import io.airbyte.api.client.AirbyteApiClient
 import io.airbyte.api.client.model.generated.WorkloadOutputWriteRequest
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.storage.StorageClient
+import io.airbyte.config.ConnectOutput
 import io.airbyte.config.ConnectorJobOutput
 import io.airbyte.config.ReplicationOutput
 import io.airbyte.metrics.MetricAttribute
@@ -29,7 +30,6 @@ class WorkloadOutputWriter(
 ) {
   // reader code
   @Deprecated("Once transitioned to commands, we should use the API version instead of direct DocStore for read access")
-  @Throws(DocStoreAccessException::class)
   fun read(workloadId: String): Optional<ConnectorJobOutput> {
     val output: String? =
       try {
@@ -42,7 +42,6 @@ class WorkloadOutputWriter(
   }
 
   @Deprecated("Once transitioned to commands, we should use the API version instead of direct DocStore for read access")
-  @Throws(DocStoreAccessException::class)
   fun readSyncOutput(workloadId: String): Optional<ReplicationOutput> {
     val output: String? =
       try {
@@ -57,7 +56,6 @@ class WorkloadOutputWriter(
   }
 
   // writer code
-  @Throws(DocStoreAccessException::class)
   fun write(
     workloadId: String,
     connectorJobOutput: ConnectorJobOutput,
@@ -65,12 +63,18 @@ class WorkloadOutputWriter(
     writeOutputThroughServer(workloadId, connectorJobOutput)
   }
 
-  @Throws(DocStoreAccessException::class)
   fun writeSyncOutput(
     workloadId: String,
     connectorJobOutput: ReplicationOutput,
   ) {
     writeOutputThroughServer(workloadId, connectorJobOutput)
+  }
+
+  fun writeConnectOutput(
+    workloadId: String,
+    output: ConnectOutput,
+  ) {
+    writeOutputThroughServer(workloadId, output)
   }
 
   private fun writeOutputThroughServer(

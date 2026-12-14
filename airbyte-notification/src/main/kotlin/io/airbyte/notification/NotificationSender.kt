@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.notification
@@ -51,7 +51,7 @@ class WebhookNotificationSender(
 
     okHttpClient.newCall(request).execute().use { response ->
       if (response.isSuccessful) {
-        log.info("Successful notification (${response.code}): {${response.body}")
+        log.info { "Successful notification (${response.code}): {${response.body}" }
       } else {
         throw IOException("Failed to  notification (${response.code}): ${response.body}")
       }

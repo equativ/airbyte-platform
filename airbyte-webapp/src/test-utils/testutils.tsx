@@ -5,11 +5,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { DestinationRead, SourceRead } from "core/api/types/AirbyteClient";
 import { WebappConfigContextProvider } from "core/config";
+import { ConfirmationModalService } from "core/services/ConfirmationModal";
 import { defaultOssFeatures, FeatureItem, FeatureService } from "core/services/features";
 import { I18nProvider } from "core/services/i18n";
-import { ConfirmationModalService } from "hooks/services/ConfirmationModal";
-import { ModalServiceProvider } from "hooks/services/Modal";
-import { NotificationService } from "hooks/services/Notification";
+import { ModalServiceProvider } from "core/services/Modal";
+import { NotificationService } from "core/services/Notification";
 
 import { mockWebappConfig } from "./mock-data/mockWebappConfig";
 
@@ -47,13 +47,7 @@ export const TestWrapper: React.FC<React.PropsWithChildren<TestWrapperOptions>> 
   features = defaultOssFeatures,
   route,
 }) => (
-  <MemoryRouter
-    initialEntries={route ? [route] : undefined}
-    future={{
-      v7_startTransition: true,
-      v7_relativeSplatPath: true,
-    }}
-  >
+  <MemoryRouter initialEntries={route ? [route] : undefined}>
     <I18nProvider locale="en">
       <NotificationService>
         <FeatureService features={features}>
@@ -99,6 +93,7 @@ export const mockSource: SourceRead = {
   sourceDefinitionId: "test-source-definition-id",
   connectionConfiguration: {},
   createdAt: 966690000,
+  isDraft: false,
 };
 
 export const mockDestination: DestinationRead = {
@@ -109,4 +104,5 @@ export const mockDestination: DestinationRead = {
   destinationDefinitionId: "test-destination-definition-id",
   connectionConfiguration: {},
   createdAt: 966690000,
+  isDraft: false,
 };

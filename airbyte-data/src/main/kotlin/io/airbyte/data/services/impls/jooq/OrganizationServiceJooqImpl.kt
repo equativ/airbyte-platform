@@ -1,11 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.jooq
 
+import io.airbyte.commons.DEFAULT_ORGANIZATION_ID
 import io.airbyte.config.Organization
 import io.airbyte.data.services.OrganizationService
+import io.airbyte.data.services.shared.ResourcesByUserQueryPaginated
 import io.airbyte.db.Database
 import io.airbyte.db.ExceptionWrappingDatabase
 import io.airbyte.db.instance.configs.jooq.generated.Tables
@@ -39,7 +41,6 @@ class OrganizationServiceJooqImpl(
    * @return organization, if present.
    * @throws IOException - you never know when you IO
    */
-  @Throws(IOException::class)
   override fun getOrganization(organizationId: UUID): Optional<Organization> {
     val result: Result<Record> =
       database
@@ -55,6 +56,21 @@ class OrganizationServiceJooqImpl(
   }
 
   @Throws(IOException::class)
+  override fun getActiveOrganization(organizationId: UUID): Optional<Organization> {
+    val result: Result<Record> =
+      database
+        .query<org.jooq.SelectConditionStep<Record>>({ ctx: DSLContext ->
+          ctx
+            .select(Tables.ORGANIZATION.asterisk())
+            .from(Tables.ORGANIZATION)
+            .where(Tables.ORGANIZATION.ID.eq(organizationId))
+            .and(Tables.ORGANIZATION.TOMBSTONE.isFalse)
+        })
+        .fetch()
+
+    return result.stream().findFirst().map { record: Record -> DbConverter.buildOrganization(record) }
+  }
+
   override fun getOrganizationForWorkspaceId(workspaceId: UUID): Optional<Organization> {
     val result =
       database
@@ -75,7 +91,6 @@ class OrganizationServiceJooqImpl(
    * @param organization - The configuration of the organization
    * @throws IOException - you never know when you IO
    */
-  @Throws(IOException::class)
   override fun writeOrganization(organization: Organization) {
     database.transaction<Any?> { ctx: DSLContext ->
       val timestamp = OffsetDateTime.now()
@@ -111,4 +126,59 @@ class OrganizationServiceJooqImpl(
       null
     }
   }
+
+  override fun softDeleteOrganization(organizationId: UUID): Boolean = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  @Throws(IOException::class)
+  override fun setOrganizationAgenticStatus(
+    organizationId: UUID,
+    isAgentic: Boolean,
+  ): Optional<Organization> = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  override fun setOrganizationOnboardingStatus(
+    organizationId: UUID,
+    onboardingStatus: String,
+  ): Boolean = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  @Throws(IOException::class)
+  override fun getOrganizationForConnectionId(connectionId: UUID): Optional<Organization> =
+    throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  @Throws(IOException::class)
+  override fun getDefaultOrganization(): Optional<Organization> = getOrganization(DEFAULT_ORGANIZATION_ID)
+
+  @Throws(IOException::class)
+  override fun getOrganizationBySsoConfigRealm(ssoConfigRealm: String): Optional<Organization> =
+    throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  @Throws(IOException::class)
+  override fun listOrganizationsByUserId(
+    userId: UUID,
+    keyword: Optional<String>,
+    includeDeleted: Boolean,
+  ): List<Organization> = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  @Throws(IOException::class)
+  override fun listOrganizationsByUserIdPaginated(
+    query: ResourcesByUserQueryPaginated,
+    keyword: Optional<String>,
+  ): List<Organization> = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  @Throws(IOException::class)
+  override fun listAllOrganizationsByUserId(
+    userId: UUID,
+    keyword: Optional<String>,
+    includeDeleted: Boolean,
+  ): List<Organization> = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  @Throws(IOException::class)
+  override fun listAllOrganizationsByUserIdPaginated(
+    query: ResourcesByUserQueryPaginated,
+    keyword: Optional<String>,
+  ): List<Organization> = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
+
+  override fun isMember(
+    userId: UUID,
+    organizationId: UUID,
+  ): Boolean = throw UnsupportedOperationException("Use OrganizationServiceDataImpl instead")
 }

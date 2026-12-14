@@ -1,7 +1,6 @@
 import { z } from "zod";
 
-import { publicKey } from "components/connection/ConnectionForm/schemas/mapperSchema";
-
+import { publicKey } from "area/connection/components/ConnectionForm/schemas/mapperSchema";
 import {
   AirbyteCatalog,
   AirbyteStreamConfiguration,
@@ -11,9 +10,10 @@ import {
   FieldRenamingMapperConfiguration,
   HashingMapperConfigurationMethod,
   StreamMapperType,
+  SyncMode,
 } from "core/api/types/AirbyteClient";
 import { isNonNullable } from "core/utils/isNonNullable";
-import { ToZodSchema } from "core/utils/zod";
+import { MAX_ARRAY_LENGTH, ToZodSchema } from "core/utils/zod";
 import { FilterCondition } from "pages/connections/ConnectionMappingsPage/RowFilteringMapperForm";
 
 import { DataActivationField, DataActivationStream, DataActivationConnectionFormValues } from "../types";
@@ -42,7 +42,12 @@ export const createFormDefaultValues = (syncCatalog: AirbyteCatalog): DataActiva
           destinationSyncMode: stream.config.destinationSyncMode,
           fields: getFieldsFromConfig(stream.config),
           matchingKeys: getMatchingKeysFromConfig(stream.config),
-          cursorField: stream.config.cursorField ? stream.config.cursorField[0] || null : null,
+          cursorField:
+            stream.config.syncMode === SyncMode.incremental
+              ? stream.config.cursorField
+                ? stream.config.cursorField[0] || null
+                : null
+              : null,
         };
       }),
   };
@@ -73,13 +78,15 @@ const filterOutMapper = z.object({
   mapperConfiguration: z.object({
     conditions: z.object({
       type: z.literal("NOT"),
-      conditions: z.array(
-        z.object({
-          type: z.literal("EQUAL"),
-          fieldName: z.string(),
-          comparisonValue: z.string(),
-        })
-      ),
+      conditions: z
+        .array(
+          z.object({
+            type: z.literal("EQUAL"),
+            fieldName: z.string(),
+            comparisonValue: z.string(),
+          })
+        )
+        .max(MAX_ARRAY_LENGTH),
     }),
   }),
 });

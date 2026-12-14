@@ -3,6 +3,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-metrics
   labels:
     app.kubernetes.io/name: {{ include "airbyte.name" . }}
@@ -52,11 +53,26 @@ spec:
       - name: airbyte-metrics-container
         image: {{ include "imageUrl" (list .Values.metrics.image $) }}
         imagePullPolicy: "{{ .Values.metrics.image.pullPolicy }}"
+        ports:
+          - name: management
+            containerPort: {{ .Values.metrics.management.port }}
+            protocol: TCP
+          {{- if .Values.metrics.debug.enabled }}
+          - name: debug
+            containerPort: 5005
+            protocol: TCP
+          {{- end }}
+
+        envFrom:
+          - configMapRef:
+              name: {{ .Release.Name }}-airbyte-telemetry-env
         env:
+        {{- include "airbyte.java_opts.envs" (list .Values.metrics $) | nindent 8 }}
         {{- include "airbyte.common.envs" . | nindent 8 }}
         {{- include "airbyte.database.envs" . | nindent 8 }}
         {{- include "airbyte.database.migrations.envs" . | nindent 8 }}
         {{- include "airbyte.metrics.envs" . | nindent 8 }}
+        {{- include "airbyte.datadog.envs" .Values.metrics.datadog | nindent 8 }}
 
         # Values from secret
         {{- if .Values.metrics.secrets }}

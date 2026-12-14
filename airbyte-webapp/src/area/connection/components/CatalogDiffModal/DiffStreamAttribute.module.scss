@@ -1,0 +1,9 @@
+@use "./DiffFieldTable.module";
+
+.diffAttribute {
+  @extend %table;
+}
+
+.diffAttribute__header {
+  @extend %header;
+}

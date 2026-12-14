@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.errorreporter
@@ -12,6 +12,10 @@ import io.airbyte.config.State
 import io.airbyte.persistence.job.errorreporter.SentryExceptionHelper.SentryExceptionPlatform
 import io.airbyte.persistence.job.errorreporter.SentryExceptionHelper.SentryParsedException
 import io.airbyte.persistence.job.errorreporter.SentryJobErrorReportingClient.Companion.createSentryHubWithDSN
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import io.mockk.verify
 import io.sentry.IHub
 import io.sentry.NoOpHub
 import io.sentry.Scope
@@ -21,38 +25,29 @@ import io.sentry.protocol.SentryException
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.mockito.ArgumentCaptor
-import org.mockito.invocation.InvocationOnMock
-import org.mockito.kotlin.any
-import org.mockito.kotlin.doAnswer
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.verify
-import org.mockito.kotlin.whenever
-import java.util.Map
 import java.util.Optional
 import java.util.UUID
 
 internal class SentryJobErrorReportingClientTest {
   private val objectMapper = ObjectMapper()
-  private val workspace: StandardWorkspace? = StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
+  private val workspace: StandardWorkspace = StandardWorkspace().withWorkspaceId(WORKSPACE_ID).withName(WORKSPACE_NAME)
   private lateinit var sentryErrorReportingClient: SentryJobErrorReportingClient
   private lateinit var mockSentryHub: IHub
   private lateinit var mockScope: Scope
-
-  private var mockSentryExceptionHelper: SentryExceptionHelper? = null
+  private lateinit var mockSentryExceptionHelper: SentryExceptionHelper
 
   @BeforeEach
   fun setup() {
-    mockSentryHub = mock<IHub>()
-    mockScope = mock<Scope>()
-    doAnswer { invocation: InvocationOnMock ->
-      val scopeCallback = invocation.getArgument<ScopeCallback>(0)
+    mockSentryHub = mockk<IHub>()
+    mockScope = mockk<Scope>(relaxed = true)
+    every { mockSentryHub.configureScope(any<ScopeCallback>()) } answers {
+      val scopeCallback = arg<ScopeCallback>(0)
       scopeCallback.run(mockScope)
-      null // Return null for void methods
-    }.whenever(mockSentryHub).configureScope(any<ScopeCallback>())
+    }
+    every { mockSentryHub.captureEvent(any<SentryEvent>()) } returns mockk()
 
-    mockSentryExceptionHelper = mock<SentryExceptionHelper>()
-    sentryErrorReportingClient = SentryJobErrorReportingClient(mockSentryHub, mockSentryExceptionHelper!!)
+    mockSentryExceptionHelper = mockk<SentryExceptionHelper>()
+    sentryErrorReportingClient = SentryJobErrorReportingClient(mockSentryHub, mockSentryExceptionHelper)
   }
 
   @Test
@@ -73,15 +68,14 @@ internal class SentryJobErrorReportingClientTest {
     val sentryDSN = "https://public@sentry.example.com/1"
     val sentryHub = createSentryHubWithDSN(sentryDSN)
     Assertions.assertNotNull(sentryHub)
-    Assertions.assertEquals(sentryDSN, sentryHub.getOptions().getDsn())
-    Assertions.assertFalse(sentryHub.getOptions().isAttachStacktrace())
-    Assertions.assertFalse(sentryHub.getOptions().isEnableUncaughtExceptionHandler())
+    Assertions.assertEquals(sentryDSN, sentryHub.options.dsn)
+    Assertions.assertFalse(sentryHub.options.isAttachStacktrace)
+    Assertions.assertFalse(sentryHub.options.isEnableUncaughtExceptionHandler)
   }
 
   @Test
-  @Throws(Exception::class)
   fun testReportJobFailureReason() {
-    val eventCaptor = ArgumentCaptor.forClass<SentryEvent?, SentryEvent?>(SentryEvent::class.java)
+    val eventCaptor = slot<SentryEvent>()
 
     val failureReason =
       FailureReason()
@@ -89,7 +83,7 @@ internal class SentryJobErrorReportingClientTest {
         .withFailureType(FailureReason.FailureType.SYSTEM_ERROR)
         .withInternalMessage(ERROR_MESSAGE)
         .withTimestamp(System.currentTimeMillis())
-    val metadata = Map.of<String?, String?>("some_metadata", "some_metadata_value")
+    val metadata = mapOf<String?, String?>("some_metadata" to "some_metadata_value")
     val objectMapper = ObjectMapper()
     val sourceConfig = objectMapper.readTree("{\"sourceKey\": \"sourceValue\"}")
     val destinationConfig = objectMapper.readTree("{\"destinationKey\": \"destinationValue\"}")
@@ -98,37 +92,37 @@ internal class SentryJobErrorReportingClientTest {
 
     val attemptConfig = AttemptConfigReportingContext(sourceConfig, destinationConfig, state)
 
-    sentryErrorReportingClient!!.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, metadata, attemptConfig)
+    sentryErrorReportingClient.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, metadata, attemptConfig)
 
-    verify(mockSentryHub).captureEvent(eventCaptor.capture())
-    val actualEvent = eventCaptor.getValue()
-    Assertions.assertEquals("other", actualEvent.getPlatform())
-    Assertions.assertEquals("airbyte-source-stripe@1.2.3", actualEvent.getRelease())
-    Assertions.assertEquals(mutableListOf<String?>("{{ default }}", "airbyte-source-stripe"), actualEvent.getFingerprints())
+    verify { mockSentryHub.captureEvent(capture(eventCaptor)) }
+    val actualEvent = eventCaptor.captured
+    Assertions.assertEquals("other", actualEvent.platform)
+    Assertions.assertEquals("airbyte-source-stripe@1.2.3", actualEvent.release)
+    Assertions.assertEquals(mutableListOf<String?>("{{ default }}", "airbyte-source-stripe"), actualEvent.fingerprints)
     Assertions.assertEquals("some_metadata_value", actualEvent.getTag("some_metadata"))
-    Assertions.assertNull(actualEvent.getTag(SentryJobErrorReportingClient.Companion.STACKTRACE_PARSE_ERROR_TAG_KEY))
-    Assertions.assertNull(actualEvent.getExceptions())
+    Assertions.assertNull(actualEvent.getTag(SentryJobErrorReportingClient.STACKTRACE_PARSE_ERROR_TAG_KEY))
+    Assertions.assertNull(actualEvent.exceptions)
 
-    val contexts = actualEvent.getContexts()
+    val contexts = actualEvent.contexts
     Assertions.assertNotNull(contexts)
     Assertions.assertTrue(contexts.containsKey("Failure Reason"))
     Assertions.assertTrue(contexts.containsKey("Source Configuration"))
     Assertions.assertTrue(contexts.containsKey("Destination Configuration"))
     Assertions.assertTrue(contexts.containsKey("State"))
 
-    val sentryUser = actualEvent.getUser()
+    val sentryUser = actualEvent.user
     Assertions.assertNotNull(sentryUser)
-    Assertions.assertEquals(WORKSPACE_ID.toString(), sentryUser!!.getId())
-    Assertions.assertEquals(WORKSPACE_NAME, sentryUser.getUsername())
+    Assertions.assertEquals(WORKSPACE_ID.toString(), sentryUser!!.id)
+    Assertions.assertEquals(WORKSPACE_NAME, sentryUser.username)
 
-    val message = actualEvent.getMessage()
+    val message = actualEvent.message
     Assertions.assertNotNull(message)
-    Assertions.assertEquals(ERROR_MESSAGE, message!!.getFormatted())
+    Assertions.assertEquals(ERROR_MESSAGE, message!!.formatted)
   }
 
   @Test
   fun testReportJobNoErrorOnNullAttemptConfig() {
-    val eventCaptor = ArgumentCaptor.forClass<SentryEvent?, SentryEvent?>(SentryEvent::class.java)
+    val eventCaptor = slot<SentryEvent>()
 
     val failureReason =
       FailureReason()
@@ -136,16 +130,16 @@ internal class SentryJobErrorReportingClientTest {
         .withFailureType(FailureReason.FailureType.SYSTEM_ERROR)
         .withInternalMessage(ERROR_MESSAGE)
         .withTimestamp(System.currentTimeMillis())
-    val metadata = Map.of<String?, String?>("some_metadata", "some_metadata_value")
+    val metadata = mapOf<String?, String?>("some_metadata" to "some_metadata_value")
 
-    sentryErrorReportingClient!!.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, metadata, null)
+    sentryErrorReportingClient.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, metadata, null)
 
-    verify(mockSentryHub).captureEvent(eventCaptor.capture())
+    verify { mockSentryHub.captureEvent(capture(eventCaptor)) }
   }
 
   @Test
   fun testReportJobFailureReasonWithNoWorkspace() {
-    val eventCaptor = ArgumentCaptor.forClass<SentryEvent?, SentryEvent?>(SentryEvent::class.java)
+    val eventCaptor = slot<SentryEvent>()
 
     val failureReason =
       FailureReason()
@@ -157,32 +151,30 @@ internal class SentryJobErrorReportingClientTest {
     val attemptConfig =
       AttemptConfigReportingContext(objectMapper.createObjectNode(), objectMapper.createObjectNode(), State())
 
-    sentryErrorReportingClient!!.reportJobFailureReason(null, failureReason, DOCKER_IMAGE, Map.of<String?, String?>(), attemptConfig)
+    sentryErrorReportingClient.reportJobFailureReason(null, failureReason, DOCKER_IMAGE, emptyMap(), attemptConfig)
 
-    verify(mockSentryHub).captureEvent(eventCaptor.capture())
-    val actualEvent = eventCaptor.getValue()
-    val sentryUser = actualEvent.getUser()
+    verify { mockSentryHub.captureEvent(capture(eventCaptor)) }
+    val actualEvent = eventCaptor.captured
+    val sentryUser = actualEvent.user
     Assertions.assertNull(sentryUser)
 
-    val message = actualEvent.getMessage()
+    val message = actualEvent.message
     Assertions.assertNotNull(message)
-    Assertions.assertEquals(ERROR_MESSAGE, message!!.getFormatted())
+    Assertions.assertEquals(ERROR_MESSAGE, message!!.formatted)
   }
 
   @Test
   fun testReportJobFailureReasonWithStacktrace() {
-    val eventCaptor = ArgumentCaptor.forClass<SentryEvent?, SentryEvent?>(SentryEvent::class.java)
+    val eventCaptor = slot<SentryEvent>()
 
     val exceptions = mutableListOf<SentryException>()
     val exception = SentryException()
-    exception.setType("RuntimeError")
-    exception.setValue("Something went wrong")
+    exception.type = "RuntimeError"
+    exception.value = "Something went wrong"
     exceptions.add(exception)
 
     val parsedException = SentryParsedException(SentryExceptionPlatform.PYTHON, exceptions)
-    whenever(mockSentryExceptionHelper!!.buildSentryExceptions("Some valid stacktrace")).thenReturn(
-      Optional.of(parsedException),
-    )
+    every { mockSentryExceptionHelper.buildSentryExceptions("Some valid stacktrace") } returns Optional.of(parsedException)
 
     val failureReason =
       FailureReason()
@@ -193,23 +185,22 @@ internal class SentryJobErrorReportingClientTest {
     val attemptConfig =
       AttemptConfigReportingContext(objectMapper.createObjectNode(), objectMapper.createObjectNode(), State())
 
-    sentryErrorReportingClient!!.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, Map.of<String?, String?>(), attemptConfig)
+    sentryErrorReportingClient.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, emptyMap(), attemptConfig)
 
-    verify(mockSentryHub).captureEvent(eventCaptor.capture())
-    val actualEvent = eventCaptor.getValue()
-    Assertions.assertEquals(exceptions, actualEvent.getExceptions())
-    Assertions.assertNull(actualEvent.getTag(SentryJobErrorReportingClient.Companion.STACKTRACE_PARSE_ERROR_TAG_KEY))
-    Assertions.assertEquals("python", actualEvent.getPlatform())
-    Assertions.assertEquals("python", actualEvent.getTag(SentryJobErrorReportingClient.Companion.STACKTRACE_PLATFORM_TAG_KEY))
+    verify { mockSentryHub.captureEvent(capture(eventCaptor)) }
+    val actualEvent = eventCaptor.captured
+    Assertions.assertEquals(exceptions, actualEvent.exceptions)
+    Assertions.assertNull(actualEvent.getTag(SentryJobErrorReportingClient.STACKTRACE_PARSE_ERROR_TAG_KEY))
+    Assertions.assertEquals("python", actualEvent.platform)
+    Assertions.assertEquals("python", actualEvent.getTag(SentryJobErrorReportingClient.STACKTRACE_PLATFORM_TAG_KEY))
   }
 
   @Test
   fun testReportJobFailureReasonWithInvalidStacktrace() {
-    val eventCaptor = ArgumentCaptor.forClass<SentryEvent?, SentryEvent?>(SentryEvent::class.java)
+    val eventCaptor = slot<SentryEvent>()
     val invalidStacktrace = "Invalid stacktrace\nRuntimeError: Something went wrong"
 
-    whenever(mockSentryExceptionHelper!!.buildSentryExceptions(invalidStacktrace))
-      .thenReturn(Optional.empty())
+    every { mockSentryExceptionHelper.buildSentryExceptions(invalidStacktrace) } returns Optional.empty()
 
     val failureReason =
       FailureReason()
@@ -220,15 +211,15 @@ internal class SentryJobErrorReportingClientTest {
     val attemptConfig =
       AttemptConfigReportingContext(objectMapper.createObjectNode(), objectMapper.createObjectNode(), State())
 
-    sentryErrorReportingClient!!.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, Map.of<String?, String?>(), attemptConfig)
+    sentryErrorReportingClient.reportJobFailureReason(workspace, failureReason, DOCKER_IMAGE, emptyMap(), attemptConfig)
 
-    verify(mockSentryHub).captureEvent(eventCaptor.capture())
-    val actualEvent = eventCaptor.getValue()
-    Assertions.assertEquals("1", actualEvent.getTag(SentryJobErrorReportingClient.Companion.STACKTRACE_PARSE_ERROR_TAG_KEY))
-    val exceptions = actualEvent.getExceptions()
+    verify { mockSentryHub.captureEvent(capture(eventCaptor)) }
+    val actualEvent = eventCaptor.captured
+    Assertions.assertEquals("1", actualEvent.getTag(SentryJobErrorReportingClient.STACKTRACE_PARSE_ERROR_TAG_KEY))
+    val exceptions = actualEvent.exceptions
     Assertions.assertNotNull(exceptions)
     Assertions.assertEquals(1, exceptions!!.size)
-    Assertions.assertEquals("Invalid stacktrace, RuntimeError: ", exceptions.get(0)!!.getValue())
+    Assertions.assertEquals("Invalid stacktrace, RuntimeError: ", exceptions[0]!!.value)
   }
 
   @Test
@@ -241,31 +232,28 @@ internal class SentryJobErrorReportingClientTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testSimpleFlatJson() {
     val node = objectMapper.readTree("{\"key1\":\"value1\", \"key2\":\"value2\"}")
     val flatMap = mutableMapOf<String, String>()
     SentryJobErrorReportingClient.flattenJsonNode("", node, flatMap)
 
     Assertions.assertEquals(2, flatMap.size)
-    Assertions.assertEquals("value1", flatMap.get("key1"))
-    Assertions.assertEquals("value2", flatMap.get("key2"))
+    Assertions.assertEquals("value1", flatMap["key1"])
+    Assertions.assertEquals("value2", flatMap["key2"])
   }
 
   @Test
-  @Throws(Exception::class)
   fun testJsonWithArray() {
     val node = objectMapper.readTree("{\"a\": { \"b\": [{\"c\": 1}, {\"c\": 2}]}}")
     val flatMap = mutableMapOf<String, String>()
     SentryJobErrorReportingClient.flattenJsonNode("", node, flatMap)
 
     Assertions.assertEquals(2, flatMap.size)
-    Assertions.assertEquals("1", flatMap.get("a.b[0].c"))
-    Assertions.assertEquals("2", flatMap.get("a.b[1].c"))
+    Assertions.assertEquals("1", flatMap["a.b[0].c"])
+    Assertions.assertEquals("2", flatMap["a.b[1].c"])
   }
 
   @Test
-  @Throws(Exception::class)
   fun testJsonWithNestedObject() {
     val node =
       objectMapper.readTree(
@@ -275,13 +263,12 @@ internal class SentryJobErrorReportingClientTest {
     SentryJobErrorReportingClient.flattenJsonNode("", node, flatMap)
 
     Assertions.assertEquals(3, flatMap.size)
-    Assertions.assertEquals("value1", flatMap.get("key1"))
-    Assertions.assertEquals("nestedValue1", flatMap.get("nestedObject.nestedKey1"))
-    Assertions.assertEquals("nestedValue2", flatMap.get("nestedObject.nestedKey2"))
+    Assertions.assertEquals("value1", flatMap["key1"])
+    Assertions.assertEquals("nestedValue1", flatMap["nestedObject.nestedKey1"])
+    Assertions.assertEquals("nestedValue2", flatMap["nestedObject.nestedKey2"])
   }
 
   @Test
-  @Throws(Exception::class)
   fun testJsonWithNestedObjectsAndArray() {
     val node =
       objectMapper.readTree(
@@ -291,10 +278,10 @@ internal class SentryJobErrorReportingClientTest {
     SentryJobErrorReportingClient.flattenJsonNode("", node, flatMap)
 
     Assertions.assertEquals(4, flatMap.size)
-    Assertions.assertEquals("value1", flatMap.get("key1"))
-    Assertions.assertEquals("nestedValue1", flatMap.get("nested.nestedKey1"))
-    Assertions.assertEquals("value2", flatMap.get("nested.array[0].item"))
-    Assertions.assertEquals("value3", flatMap.get("nested.array[1].item"))
+    Assertions.assertEquals("value1", flatMap["key1"])
+    Assertions.assertEquals("nestedValue1", flatMap["nested.nestedKey1"])
+    Assertions.assertEquals("value2", flatMap["nested.array[0].item"])
+    Assertions.assertEquals("value3", flatMap["nested.array[1].item"])
   }
 
   companion object {

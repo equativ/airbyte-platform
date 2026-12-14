@@ -1,0 +1,13 @@
+airbyte:
+  acceptance-test-enabled: true
+  airbyte-url: "http://some-url"
+  airbyte-agents-url: "http://some-agents-url"
+  airbyte-agents-valid-redirect-uris: "http://some-agents-url/*,http://some-other-agents-url/*"
+  airbyte-agents-web-origins: "http://some-agents-url,http://some-other-agents-url"
+  deployment-environment: "test"
+  edition: "cloud"
+  version: "dev-test"
+  workspace-root: "/workspace-test"
+  protocol:
+    min-version: "0.0.1"
+    max-version: "0.0.2"

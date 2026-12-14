@@ -1,22 +1,25 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.server.handlers
 
 import io.airbyte.analytics.TrackingClient
 import io.airbyte.api.client.WebUrlHelper
-import io.airbyte.api.model.generated.InviteCodeRequestBody
-import io.airbyte.api.model.generated.PermissionType
-import io.airbyte.api.model.generated.UserInvitationCreateRequestBody
-import io.airbyte.api.model.generated.UserInvitationCreateResponse
-import io.airbyte.api.model.generated.UserInvitationListRequestBody
-import io.airbyte.api.model.generated.UserInvitationRead
+import io.airbyte.api.server.generated.models.InviteCodeRequestBody
+import io.airbyte.api.server.generated.models.PermissionType
+import io.airbyte.api.server.generated.models.UserInvitationAdminRead
+import io.airbyte.api.server.generated.models.UserInvitationCancelRequestBody
+import io.airbyte.api.server.generated.models.UserInvitationCreateRequestBody
+import io.airbyte.api.server.generated.models.UserInvitationCreateResponse
+import io.airbyte.api.server.generated.models.UserInvitationListRequestBody
+import io.airbyte.api.server.generated.models.UserInvitationRead
 import io.airbyte.commons.server.errors.ConflictException
 import io.airbyte.commons.server.errors.OperationNotAllowedException
 import io.airbyte.commons.server.handlers.PermissionHandler
 import io.airbyte.config.AuthenticatedUser
 import io.airbyte.config.InvitationStatus
+import io.airbyte.config.Organization
 import io.airbyte.config.Permission
 import io.airbyte.config.ScopeType
 import io.airbyte.config.StandardWorkspace
@@ -24,6 +27,7 @@ import io.airbyte.config.User
 import io.airbyte.config.UserInvitation
 import io.airbyte.config.UserPermission
 import io.airbyte.config.persistence.UserPersistence
+import io.airbyte.data.services.InactiveUserAccessException
 import io.airbyte.data.services.InvitationDuplicateException
 import io.airbyte.data.services.InvitationStatusUnexpectedException
 import io.airbyte.data.services.OrganizationService
@@ -32,66 +36,53 @@ import io.airbyte.data.services.WorkspaceService
 import io.airbyte.notification.CustomerIoEmailConfig
 import io.airbyte.notification.CustomerIoEmailNotificationSender
 import io.airbyte.server.handlers.apidomainmapping.UserInvitationMapper
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.mockito.Mock
-import org.mockito.Mockito
-import org.mockito.junit.jupiter.MockitoExtension
-import org.mockito.kotlin.eq
-import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
 import java.util.Optional
 import java.util.UUID
 
-@ExtendWith(MockitoExtension::class)
 internal class UserInvitationHandlerTest {
-  @Mock
-  var service: UserInvitationService? = null
-
-  @Mock
-  var mapper: UserInvitationMapper? = null
-
-  @Mock
-  var customerIoEmailNotificationSender: CustomerIoEmailNotificationSender? = null
-
-  @Mock
-  var webUrlHelper: WebUrlHelper? = null
-
-  @Mock
-  var workspaceService: WorkspaceService? = null
-
-  @Mock
-  var organizationService: OrganizationService? = null
-
-  @Mock
-  var userPersistence: UserPersistence? = null
-
-  @Mock
-  var permissionHandler: PermissionHandler? = null
-
-  @Mock
-  var trackingClient: TrackingClient? = null
-
-  var handler: UserInvitationHandler? = null
+  private lateinit var service: UserInvitationService
+  private lateinit var mapper: UserInvitationMapper
+  private lateinit var customerIoEmailNotificationSender: CustomerIoEmailNotificationSender
+  private lateinit var webUrlHelper: WebUrlHelper
+  private lateinit var workspaceService: WorkspaceService
+  private lateinit var organizationService: OrganizationService
+  private lateinit var userPersistence: UserPersistence
+  private lateinit var permissionHandler: PermissionHandler
+  private lateinit var trackingClient: TrackingClient
+  private lateinit var handler: UserInvitationHandler
 
   @BeforeEach
   fun setup() {
+    service = mockk()
+    mapper = mockk()
+    customerIoEmailNotificationSender = mockk()
+    webUrlHelper = mockk()
+    workspaceService = mockk()
+    organizationService = mockk()
+    userPersistence = mockk()
+    permissionHandler = mockk()
+    trackingClient = mockk()
     handler =
       UserInvitationHandler(
-        service!!,
-        mapper!!,
-        customerIoEmailNotificationSender!!,
-        webUrlHelper!!,
-        workspaceService!!,
-        organizationService!!,
-        userPersistence!!,
-        permissionHandler!!,
-        trackingClient!!,
+        service,
+        mapper,
+        customerIoEmailNotificationSender,
+        webUrlHelper,
+        workspaceService,
+        organizationService,
+        userPersistence,
+        permissionHandler,
+        trackingClient,
       )
   }
 
@@ -100,16 +91,18 @@ internal class UserInvitationHandlerTest {
     private val currentUser: AuthenticatedUser =
       AuthenticatedUser().withUserId(UUID.randomUUID()).withEmail("current-user@airbyte.io").withName("Current User")
     private val webappBaseUrl = "https://test.airbyte.io"
+    private val agenticBaseUrl = "https://app.test.airbyte.ai"
     private val invitedEmail = "invited@airbyte.io"
     private val workspaceId: UUID = UUID.randomUUID()
     private val workspaceName = "workspace-name"
     private val orgId: UUID = UUID.randomUUID()
     private val userInvitationCreateRequestBody: UserInvitationCreateRequestBody =
-      UserInvitationCreateRequestBody()
-        .invitedEmail(invitedEmail)
-        .scopeType(io.airbyte.api.model.generated.ScopeType.WORKSPACE)
-        .scopeId(workspaceId)
-        .permissionType(PermissionType.WORKSPACE_ADMIN)
+      UserInvitationCreateRequestBody(
+        invitedEmail = invitedEmail,
+        scopeType = io.airbyte.api.server.generated.models.ScopeType.WORKSPACE,
+        scopeId = workspaceId,
+        permissionType = PermissionType.WORKSPACE_ADMIN,
+      )
     private val userInvitation: UserInvitation =
       UserInvitation()
         .withInvitedEmail(invitedEmail)
@@ -119,124 +112,115 @@ internal class UserInvitationHandlerTest {
 
     @Nested
     internal inner class CreateAndSendInvitation {
-      @Throws(Exception::class)
-      private fun setupSendInvitationMocks() {
-        Mockito.`when`<String>(webUrlHelper!!.baseUrl).thenReturn(webappBaseUrl)
-        Mockito.`when`<UserInvitation>(service!!.createUserInvitation(userInvitation)).thenReturn(userInvitation)
-        Mockito.`when`<StandardWorkspace>(workspaceService!!.getStandardWorkspaceNoSecrets(workspaceId, false)).thenReturn(
-          StandardWorkspace().withName(
-            workspaceName,
-          ),
-        )
+      private fun setupSendInvitationMocks(isAgentic: Boolean = false) {
+        every { webUrlHelper.baseUrl } returns webappBaseUrl
+        every { webUrlHelper.agentsBaseUrl } returns agenticBaseUrl
+        every { service.createUserInvitation(userInvitation) } returns userInvitation
+        every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, false) } returns StandardWorkspace().withName(workspaceName)
+        every { customerIoEmailNotificationSender.sendInviteToUser(any(), any(), any(), any(), any()) } returns Unit
+        every {
+          organizationService.getOrganization(orgId)
+        } returns Optional.of(Organization().withOrganizationId(orgId).withIsAgentic(isAgentic))
       }
 
       @BeforeEach
       fun setup() {
-        Mockito.`when`<UserInvitation>(mapper!!.toDomain(userInvitationCreateRequestBody)).thenReturn(
-          userInvitation,
-        )
+        every { mapper.toDomain(userInvitationCreateRequestBody) } returns userInvitation
       }
 
-      @Test
-      @Throws(Exception::class)
-      fun testNewEmailWorkspaceInOrg() {
-        setupSendInvitationMocks()
+      @ParameterizedTest
+      @ValueSource(booleans = [false, true])
+      fun testNewEmailWorkspaceInOrg(isAgentic: Boolean) {
+        setupSendInvitationMocks(isAgentic = isAgentic)
 
         // the workspace is in an org.
-        Mockito.`when`<Optional<UUID>>(workspaceService!!.getOrganizationIdFromWorkspaceId(workspaceId)).thenReturn(
-          Optional.of<UUID>(
-            orgId,
-          ),
-        )
+        every { workspaceService.getOrganizationIdFromWorkspaceId(workspaceId) } returns Optional.of(orgId)
 
         // no existing user has the invited email.
-        Mockito.`when`<Optional<User>>(userPersistence!!.getUserByEmail(invitedEmail)).thenReturn(Optional.empty<User>())
+        every { userPersistence.getUserByEmail(invitedEmail) } returns Optional.empty()
+        every { permissionHandler.listUsersInOrganization(orgId) } returns emptyList()
 
         // call the handler method under test.
         val result: UserInvitationCreateResponse =
-          handler!!.createInvitationOrPermission(
+          handler.createInvitationOrPermission(
             userInvitationCreateRequestBody,
             currentUser,
           )
 
         // make sure correct invite was created, email was sent, and result is correct.
-        verifyInvitationCreatedAndEmailSentResult(result)
+        verifyInvitationCreatedAndEmailSentResult(result, expectedIsAgentic = isAgentic)
       }
 
       @Test
-      @Throws(Exception::class)
       fun testWorkspaceNotInAnyOrg() {
         setupSendInvitationMocks()
 
-        // the workspace is not in any org.
-        Mockito.`when`<Optional<UUID>>(workspaceService!!.getOrganizationIdFromWorkspaceId(workspaceId)).thenReturn(Optional.empty<UUID>())
+        // the workspace is not in any org — no org lookup, never agentic.
+        every { workspaceService.getOrganizationIdFromWorkspaceId(workspaceId) } returns Optional.empty()
 
         // call the handler method under test.
         val result: UserInvitationCreateResponse =
-          handler!!.createInvitationOrPermission(
+          handler.createInvitationOrPermission(
             userInvitationCreateRequestBody,
             currentUser,
           )
 
         // make sure correct invite was created, email was sent, and result is correct.
-        verifyInvitationCreatedAndEmailSentResult(result)
+        verifyInvitationCreatedAndEmailSentResult(result, expectedIsAgentic = false)
       }
 
-      @Test
-      @Throws(Exception::class)
-      fun testExistingEmailButNotInWorkspaceOrg() {
-        setupSendInvitationMocks()
+      @ParameterizedTest
+      @ValueSource(booleans = [false, true])
+      fun testExistingEmailButNotInWorkspaceOrg(isAgentic: Boolean) {
+        setupSendInvitationMocks(isAgentic = isAgentic)
 
         // the workspace is in an org.
-        Mockito.`when`<Optional<UUID>>(workspaceService!!.getOrganizationIdFromWorkspaceId(workspaceId)).thenReturn(
-          Optional.of<UUID>(
-            orgId,
-          ),
-        )
+        every { workspaceService.getOrganizationIdFromWorkspaceId(workspaceId) } returns Optional.of(orgId)
 
         // a user with the email exists, but is not in the workspace's org.
         val userWithEmail = User().withUserId(UUID.randomUUID()).withEmail(invitedEmail)
-        Mockito.`when`<Optional<User>>(userPersistence!!.getUserByEmail(invitedEmail)).thenReturn(Optional.of<User>(userWithEmail))
+        every { userPersistence.getUserByEmail(invitedEmail) } returns Optional.of(userWithEmail)
 
         // the org has a user with a different email, but not the one we're inviting.
         val otherUserInOrg = User().withUserId(UUID.randomUUID()).withEmail("other@airbyte.io")
-        Mockito
-          .`when`<List<UserPermission>>(permissionHandler!!.listUsersInOrganization(orgId))
-          .thenReturn(java.util.List.of<UserPermission>(UserPermission().withUser(otherUserInOrg)))
+        every { permissionHandler.listUsersInOrganization(orgId) } returns listOf(UserPermission().withUser(otherUserInOrg))
 
         // call the handler method under test.
         val result: UserInvitationCreateResponse =
-          handler!!.createInvitationOrPermission(
+          handler.createInvitationOrPermission(
             userInvitationCreateRequestBody,
             currentUser,
           )
 
         // make sure correct invite was created, email was sent, and result is correct.
-        verifyInvitationCreatedAndEmailSentResult(result)
+        verifyInvitationCreatedAndEmailSentResult(result, expectedIsAgentic = isAgentic)
       }
 
       @Test
-      @Throws(Exception::class)
       fun testThrowsConflictExceptionOnDuplicateInvitation() {
-        Mockito.`when`<UserInvitation>(service!!.createUserInvitation(userInvitation)).thenThrow(InvitationDuplicateException("duplicate"))
+        every { workspaceService.getOrganizationIdFromWorkspaceId(workspaceId) } returns Optional.empty()
+        every { service.createUserInvitation(userInvitation) } answers { throw InvitationDuplicateException("duplicate") }
 
-        Assertions.assertThrows<ConflictException>(
+        Assertions.assertThrows(
           ConflictException::class.java,
         ) {
-          handler!!.createInvitationOrPermission(
+          handler.createInvitationOrPermission(
             userInvitationCreateRequestBody,
             currentUser,
           )
         }
       }
 
-      private fun verifyInvitationCreatedAndEmailSentResult(result: UserInvitationCreateResponse) {
-        verify(mapper!!, Mockito.times(1)).toDomain(userInvitationCreateRequestBody)
+      private fun verifyInvitationCreatedAndEmailSentResult(
+        result: UserInvitationCreateResponse,
+        expectedIsAgentic: Boolean,
+      ) {
+        verify(exactly = 1) { mapper.toDomain(userInvitationCreateRequestBody) }
 
         // capture and verify the invitation that is saved by the service.
-        val savedUserInvitationCaptor = org.mockito.kotlin.argumentCaptor<UserInvitation>()
-        verify(service!!, Mockito.times(1)).createUserInvitation(savedUserInvitationCaptor.capture())
-        val capturedUserInvitation = savedUserInvitationCaptor.firstValue
+        val savedUserInvitationSlot = slot<UserInvitation>()
+        verify(exactly = 1) { service.createUserInvitation(capture(savedUserInvitationSlot)) }
+        val capturedUserInvitation = savedUserInvitationSlot.captured
 
         // make sure an invite code and pending status were set on the saved invitation
         Assertions.assertNotNull(capturedUserInvitation.inviteCode)
@@ -246,41 +230,45 @@ internal class UserInvitationHandlerTest {
         Assertions.assertNotNull(capturedUserInvitation.expiresAt)
 
         // make sure the email sender was called with the correct inputs.
-        val emailConfigCaptor = org.mockito.kotlin.argumentCaptor<CustomerIoEmailConfig>()
-        val inviteLinkCaptor = org.mockito.kotlin.argumentCaptor<String>()
+        val emailConfigSlot = slot<CustomerIoEmailConfig>()
+        val inviteLinkSlot = slot<String>()
 
-        verify(customerIoEmailNotificationSender!!, Mockito.times(1)).sendInviteToUser(
-          emailConfigCaptor.capture(),
-          eq(currentUser.name),
-          inviteLinkCaptor.capture(),
-        )
+        verify(exactly = 1) {
+          customerIoEmailNotificationSender.sendInviteToUser(
+            capture(emailConfigSlot),
+            currentUser.name,
+            capture(inviteLinkSlot),
+            workspaceName,
+            isAgentic = expectedIsAgentic,
+          )
+        }
 
-        val capturedEmailConfig = emailConfigCaptor.firstValue
+        val capturedEmailConfig = emailConfigSlot.captured
         Assertions.assertEquals(invitedEmail, capturedEmailConfig.to)
 
-        val capturedInviteLink = inviteLinkCaptor.firstValue
+        // agentic orgs route to the agents host (app.airbyte.ai), everything else to the cloud host.
+        val expectedHost = if (expectedIsAgentic) agenticBaseUrl else webappBaseUrl
+        val capturedInviteLink = inviteLinkSlot.captured
         Assertions.assertEquals(
-          webappBaseUrl + UserInvitationHandler.ACCEPT_INVITE_PATH + capturedUserInvitation.inviteCode,
+          "$expectedHost/accept-invite?inviteCode=${capturedUserInvitation.inviteCode}",
           capturedInviteLink,
         )
 
-        // make sure no other emails are sent.
-        Mockito.verifyNoMoreInteractions(customerIoEmailNotificationSender)
-
         // make sure we never created a permission, because the invitation path was taken instead.
-        verify(permissionHandler!!, Mockito.times(0)).createPermission(org.mockito.kotlin.any<Permission>())
+        verify(exactly = 0) { permissionHandler.createPermission(any<Permission>()) }
 
         // make sure the final result is correct
-        Assertions.assertFalse(result.directlyAdded)
-        Assertions.assertEquals(capturedUserInvitation.inviteCode, result.inviteCode)
+        Assertions.assertFalse(result.directlyAdded!!)
 
         // verify we sent an invitation tracking event
-        verify(trackingClient!!, Mockito.times(1)).track(
-          eq(workspaceId),
-          eq(ScopeType.WORKSPACE),
-          eq(UserInvitationHandler.USER_INVITED),
-          org.mockito.kotlin.any<Map<String, Any?>>(),
-        )
+        verify(exactly = 1) {
+          trackingClient.track(
+            workspaceId,
+            ScopeType.WORKSPACE,
+            UserInvitationHandler.USER_INVITED,
+            any<Map<String, Any?>>(),
+          )
+        }
       }
     }
 
@@ -288,37 +276,30 @@ internal class UserInvitationHandlerTest {
     internal inner class DirectlyAddPermission {
       @BeforeEach
       fun setup() {
-        Mockito.`when`<StandardWorkspace>(workspaceService!!.getStandardWorkspaceNoSecrets(workspaceId, false)).thenReturn(
-          StandardWorkspace().withName(
-            workspaceName,
-          ),
-        )
+        every { workspaceService.getStandardWorkspaceNoSecrets(workspaceId, false) } returns StandardWorkspace().withName(workspaceName)
       }
 
       @Test
       fun testExistingEmailInsideWorkspaceOrg() {
-        Mockito
-          .`when`(workspaceService!!.getOrganizationIdFromWorkspaceId(workspaceId))
-          .thenReturn(Optional.of(orgId))
+        every { workspaceService.getOrganizationIdFromWorkspaceId(workspaceId) } returns Optional.of(orgId)
 
         // set up user with the same email
         val matchingUserInOrg1 = User().withUserId(UUID.randomUUID()).withEmail(invitedEmail)
-        Mockito
-          .`when`(userPersistence!!.getUserByEmail(invitedEmail))
-          .thenReturn(Optional.of(matchingUserInOrg1))
+        every { userPersistence.getUserByEmail(invitedEmail) } returns Optional.of(matchingUserInOrg1)
 
         // set up two users inside the workspace's org, one with the same email and one with a different email.
         val otherUserInOrg = User().withUserId(UUID.randomUUID()).withEmail("other@airbyte.io")
-        Mockito.`when`(permissionHandler!!.listUsersInOrganization(orgId)).thenReturn(
+        every { permissionHandler.listUsersInOrganization(orgId) } returns
           listOf(
             UserPermission().withUser(matchingUserInOrg1),
             UserPermission().withUser(otherUserInOrg),
-          ),
-        )
+          )
+        every { permissionHandler.createPermission(any()) } returns mockk()
+        every { customerIoEmailNotificationSender.sendNotificationOnInvitingExistingUser(any(), any(), any()) } returns Unit
 
         // call the handler method under test.
         val result: UserInvitationCreateResponse =
-          handler!!.createInvitationOrPermission(
+          handler.createInvitationOrPermission(
             userInvitationCreateRequestBody,
             currentUser,
           )
@@ -331,47 +312,42 @@ internal class UserInvitationHandlerTest {
         expectedUserIds: Set<UUID>,
         result: UserInvitationCreateResponse,
       ) {
-        // capture and verify the permissions that are created by the permission handler!!.
-        val permissionCreateCaptor =
-          org.mockito.kotlin.argumentCaptor<Permission>()
-        verify(permissionHandler!!, Mockito.times(expectedUserIds.size))
-          .createPermission(permissionCreateCaptor.capture())
-        Mockito.verifyNoMoreInteractions(permissionHandler)
+        // capture and verify the permissions that are created by the permission handler.
+        val permissionCreateSlot = mutableListOf<Permission>()
+        verify(exactly = expectedUserIds.size) {
+          permissionHandler.createPermission(capture(permissionCreateSlot))
+        }
 
         // verify one captured permissionCreate per expected userId.
-        val capturedPermissionCreateValues = permissionCreateCaptor.allValues
-        Assertions.assertEquals(expectedUserIds.size, capturedPermissionCreateValues.size)
+        Assertions.assertEquals(expectedUserIds.size, permissionCreateSlot.size)
 
-        for (capturedPermissionCreate in capturedPermissionCreateValues) {
+        for (capturedPermissionCreate in permissionCreateSlot) {
           Assertions.assertEquals(workspaceId, capturedPermissionCreate.workspaceId)
           Assertions.assertEquals(Permission.PermissionType.WORKSPACE_ADMIN, capturedPermissionCreate.permissionType)
           Assertions.assertTrue(expectedUserIds.contains(capturedPermissionCreate.userId))
         }
 
         // make sure the email sender was called with the correct inputs.
-        val emailConfigCaptor = org.mockito.kotlin.argumentCaptor<CustomerIoEmailConfig>()
-        verify(customerIoEmailNotificationSender!!, Mockito.times(1))
-          .sendNotificationOnInvitingExistingUser(
-            emailConfigCaptor.capture(),
-            eq<String>(currentUser.name),
-            eq<String>(workspaceName),
+        val emailConfigSlot = slot<CustomerIoEmailConfig>()
+        verify(exactly = 1) {
+          customerIoEmailNotificationSender.sendNotificationOnInvitingExistingUser(
+            capture(emailConfigSlot),
+            currentUser.name,
+            workspaceName,
           )
+        }
 
-        Assertions.assertEquals(invitedEmail, emailConfigCaptor.firstValue.to)
-
-        // make sure no other emails are sent.
-        Mockito.verifyNoMoreInteractions(customerIoEmailNotificationSender)
+        Assertions.assertEquals(invitedEmail, emailConfigSlot.captured.to)
 
         // make sure we never created a user invitation, because the add-permission path was taken instead.
-        verify(service!!, Mockito.times(0)).createUserInvitation(org.mockito.kotlin.any<UserInvitation>())
+        verify(exactly = 0) { service.createUserInvitation(any<UserInvitation>()) }
 
         // make sure the final result is correct
-        Assertions.assertTrue(result.directlyAdded)
-        Assertions.assertNull(result.inviteCode)
-
+        Assertions.assertTrue(result.directlyAdded!!)
         // we don't send a "user invited" event when a user is directly added to a workspace.
-        verify(trackingClient!!, Mockito.never())
-          .track(org.mockito.kotlin.any<UUID>(), org.mockito.kotlin.any<ScopeType>(), org.mockito.kotlin.any<String>())
+        verify(exactly = 0) {
+          trackingClient.track(any<UUID>(), any<ScopeType>(), any<String>())
+        }
       }
     }
   }
@@ -379,7 +355,7 @@ internal class UserInvitationHandlerTest {
   @Nested
   internal inner class AcceptInvitation {
     private val inviteCode = "invite-code"
-    private val inviteCodeRequestBody: InviteCodeRequestBody = InviteCodeRequestBody().inviteCode(inviteCode)
+    private val inviteCodeRequestBody: InviteCodeRequestBody = InviteCodeRequestBody(inviteCode = inviteCode)
     private val currentUser: AuthenticatedUser = AuthenticatedUser().withUserId(UUID.randomUUID()).withEmail(CURRENT_USER_EMAIL)
 
     @ParameterizedTest
@@ -390,123 +366,140 @@ internal class UserInvitationHandlerTest {
           .withInviteCode(inviteCode)
           .withInvitedEmail(invitedEmail)
 
-      val invitationRead =
-        Mockito.mock(
-          UserInvitationRead::class.java,
-        )
+      val invitationRead = mockk<UserInvitationRead>()
 
-      Mockito.`when`(service!!.getUserInvitationByInviteCode(inviteCode)).thenReturn(invitation)
-      Mockito
-        .`when`(service!!.acceptUserInvitation(inviteCode, currentUser.userId))
-        .thenReturn(invitation)
+      every { service.getUserInvitationByInviteCode(inviteCode) } returns invitation
+      every { service.acceptUserInvitation(inviteCode, currentUser.userId) } returns invitation
+      every { mapper.toApi(invitation) } returns invitationRead
 
-      Mockito.`when`(mapper!!.toApi(invitation)).thenReturn(invitationRead)
+      val result = handler.accept(inviteCodeRequestBody, currentUser)
 
-      val result = handler!!.accept(inviteCodeRequestBody, currentUser)
-
-      verify(service!!, Mockito.times(1)).acceptUserInvitation(inviteCode, currentUser.userId)
-      Mockito.verifyNoMoreInteractions(service)
+      verify(exactly = 1) { service.acceptUserInvitation(inviteCode, currentUser.userId) }
 
       // make sure the result is whatever the mapper outputs.
       Assertions.assertEquals(invitationRead, result)
     }
 
     @Test
-    @Throws(Exception::class)
     fun testEmailDoesNotMatch() {
       val invitation =
         UserInvitation()
           .withInviteCode(inviteCode)
           .withInvitedEmail("different@airbyte.io")
 
-      Mockito.`when`(service!!.getUserInvitationByInviteCode(inviteCode)).thenReturn(invitation)
+      every { service.getUserInvitationByInviteCode(inviteCode) } returns invitation
 
       Assertions.assertThrows(
         OperationNotAllowedException::class.java,
-      ) { handler!!.accept(inviteCodeRequestBody, currentUser) }
+      ) { handler.accept(inviteCodeRequestBody, currentUser) }
 
       // make sure the service method to accept the invitation was never called.
-      verify(service!!, Mockito.times(0)).acceptUserInvitation(org.mockito.kotlin.any(), org.mockito.kotlin.any())
+      verify(exactly = 0) { service.acceptUserInvitation(any(), any()) }
     }
 
     @Test
-    @Throws(Exception::class)
     fun testInvitationStatusUnexpected() {
       val invitation =
         UserInvitation()
           .withInviteCode(inviteCode)
           .withInvitedEmail(CURRENT_USER_EMAIL)
 
-      Mockito.`when`(service!!.getUserInvitationByInviteCode(inviteCode)).thenReturn(invitation)
-
-      Mockito
-        .doThrow(InvitationStatusUnexpectedException("not pending"))
-        .`when`(service!!)
-        .acceptUserInvitation(inviteCode, currentUser.userId)
+      every { service.getUserInvitationByInviteCode(inviteCode) } returns invitation
+      every { service.acceptUserInvitation(inviteCode, currentUser.userId) } answers { throw InvitationStatusUnexpectedException("not pending") }
 
       Assertions.assertThrows(
         ConflictException::class.java,
-      ) { handler!!.accept(inviteCodeRequestBody, currentUser) }
+      ) { handler.accept(inviteCodeRequestBody, currentUser) }
     }
 
     @Test
-    @Throws(Exception::class)
     fun testInvitationExpired() {
       val invitation =
         UserInvitation()
           .withInviteCode(inviteCode)
           .withInvitedEmail(CURRENT_USER_EMAIL)
 
-      Mockito.`when`(service!!.getUserInvitationByInviteCode(inviteCode)).thenReturn(invitation)
-      Mockito
-        .doThrow(InvitationStatusUnexpectedException("expired"))
-        .`when`(service!!)
-        .acceptUserInvitation(inviteCode, currentUser.userId)
+      every { service.getUserInvitationByInviteCode(inviteCode) } returns invitation
+      every { service.acceptUserInvitation(inviteCode, currentUser.userId) } answers { throw InvitationStatusUnexpectedException("expired") }
 
       Assertions.assertThrows(
         ConflictException::class.java,
-      ) { handler!!.accept(inviteCodeRequestBody, currentUser) }
+      ) { handler.accept(inviteCodeRequestBody, currentUser) }
+    }
+
+    @Test
+    fun testInactiveScimUser() {
+      val invitation =
+        UserInvitation()
+          .withInviteCode(inviteCode)
+          .withInvitedEmail(CURRENT_USER_EMAIL)
+
+      every { service.getUserInvitationByInviteCode(inviteCode) } returns invitation
+      every { service.acceptUserInvitation(inviteCode, currentUser.userId) } throws
+        InactiveUserAccessException("inactive")
+
+      Assertions.assertThrows(
+        ConflictException::class.java,
+      ) { handler.accept(inviteCodeRequestBody, currentUser) }
     }
   }
 
   @Nested
   internal inner class CancelInvitation {
     @Test
-    @Throws(Exception::class)
     fun testCancelInvitationCallsService() {
-      val inviteCode = "invite-code"
-      val req = InviteCodeRequestBody().inviteCode(inviteCode)
+      val invitationId = UUID.randomUUID()
+      val req = UserInvitationCancelRequestBody(id = invitationId)
 
+      val cancelledInvitation =
+        UserInvitation()
+          .withId(invitationId)
+          .withInvitedEmail("invited@airbyte.io")
+          .withStatus(InvitationStatus.CANCELLED)
+
+      every { service.cancelUserInvitation(invitationId) } returns cancelledInvitation
+      every { mapper.toAdminApi(cancelledInvitation) } returns mockk<UserInvitationAdminRead>()
+
+      handler.cancel(req)
+
+      verify(exactly = 1) { service.cancelUserInvitation(invitationId) }
+    }
+
+    @Test
+    fun testCancelInvitationThrowsConflictExceptionOnUnexpectedStatus() {
+      val invitationId = UUID.randomUUID()
+      val req = UserInvitationCancelRequestBody(id = invitationId)
+
+      every { service.cancelUserInvitation(invitationId) } answers { throw InvitationStatusUnexpectedException("unexpected status") }
+
+      Assertions.assertThrows(
+        ConflictException::class.java,
+      ) { handler.cancel(req) }
+    }
+
+    @Test
+    fun testCancelInvitationByInviteCodeCallsService() {
+      val inviteCode = "invite-code"
+      val req = UserInvitationCancelRequestBody(inviteCode = inviteCode)
       val cancelledInvitation =
         UserInvitation()
           .withInviteCode(inviteCode)
           .withInvitedEmail("invited@airbyte.io")
           .withStatus(InvitationStatus.CANCELLED)
 
-      Mockito.`when`(service!!.cancelUserInvitation(inviteCode)).thenReturn(cancelledInvitation)
-      Mockito.`when`(mapper!!.toApi(cancelledInvitation)).thenReturn(
-        Mockito.mock(
-          UserInvitationRead::class.java,
-        ),
-      )
+      every { service.cancelUserInvitation(inviteCode) } returns cancelledInvitation
+      every { mapper.toAdminApi(cancelledInvitation) } returns mockk<UserInvitationAdminRead>()
 
-      handler!!.cancel(req)
+      handler.cancel(req)
 
-      verify(service!!, Mockito.times(1)).cancelUserInvitation(inviteCode)
-      Mockito.verifyNoMoreInteractions(service)
+      verify(exactly = 1) { service.cancelUserInvitation(inviteCode) }
     }
 
     @Test
-    @Throws(Exception::class)
-    fun testCancelInvitationThrowsConflictExceptionOnUnexpectedStatus() {
-      val inviteCode = "invite-code"
-      val req = InviteCodeRequestBody().inviteCode(inviteCode)
-
-      Mockito.`when`(service!!.cancelUserInvitation(inviteCode)).thenThrow(InvitationStatusUnexpectedException("unexpected status"))
-
+    fun testCancelInvitationWithoutIdentifierThrowsBadRequestException() {
       Assertions.assertThrows(
-        ConflictException::class.java,
-      ) { handler!!.cancel(req) }
+        io.airbyte.commons.server.errors.BadRequestException::class.java,
+      ) { handler.cancel(UserInvitationCancelRequestBody()) }
     }
   }
 
@@ -515,53 +508,46 @@ internal class UserInvitationHandlerTest {
     val workspaceId = UUID.randomUUID()
     val organizationId = UUID.randomUUID()
     val workspaceInvitations =
-      java.util.List.of(
-        Mockito.mock(
-          UserInvitation::class.java,
-        ),
-        Mockito.mock(UserInvitation::class.java),
+      listOf(
+        mockk<UserInvitation>(),
+        mockk<UserInvitation>(),
       )
     val organizationInvitations =
-      java.util.List.of(
-        Mockito.mock(
-          UserInvitation::class.java,
-        ),
-        Mockito.mock(UserInvitation::class.java),
-        Mockito.mock(
-          UserInvitation::class.java,
-        ),
+      listOf(
+        mockk<UserInvitation>(),
+        mockk<UserInvitation>(),
+        mockk<UserInvitation>(),
       )
 
-    Mockito.`when`(service!!.getPendingInvitations(ScopeType.WORKSPACE, workspaceId)).thenReturn(workspaceInvitations)
-    Mockito.`when`(service!!.getPendingInvitations(ScopeType.ORGANIZATION, organizationId)).thenReturn(organizationInvitations)
+    every { service.getPendingInvitations(ScopeType.WORKSPACE, workspaceId) } returns workspaceInvitations
+    every { service.getPendingInvitations(ScopeType.ORGANIZATION, organizationId) } returns organizationInvitations
 
-    Mockito.`when`(mapper!!.toDomain(io.airbyte.api.model.generated.ScopeType.WORKSPACE)).thenReturn(ScopeType.WORKSPACE)
-    Mockito.`when`(mapper!!.toDomain(io.airbyte.api.model.generated.ScopeType.ORGANIZATION)).thenReturn(ScopeType.ORGANIZATION)
-    Mockito
-      .`when`(
-        mapper!!.toApi(org.mockito.kotlin.any<UserInvitation>()),
-      ).thenReturn(Mockito.mock(UserInvitationRead::class.java))
+    every { mapper.toDomain(io.airbyte.api.server.generated.models.ScopeType.WORKSPACE) } returns ScopeType.WORKSPACE
+    every { mapper.toDomain(io.airbyte.api.server.generated.models.ScopeType.ORGANIZATION) } returns ScopeType.ORGANIZATION
+    every { mapper.toAdminApi(any<UserInvitation>()) } returns mockk<UserInvitationAdminRead>()
 
     val workspaceResult =
-      handler!!.getPendingInvitations(
-        UserInvitationListRequestBody()
-          .scopeType(io.airbyte.api.model.generated.ScopeType.WORKSPACE)
-          .scopeId(workspaceId),
+      handler.getPendingInvitations(
+        UserInvitationListRequestBody(
+          scopeType = io.airbyte.api.server.generated.models.ScopeType.WORKSPACE,
+          scopeId = workspaceId,
+        ),
       )
     val organizationResult =
-      handler!!.getPendingInvitations(
-        UserInvitationListRequestBody()
-          .scopeType(io.airbyte.api.model.generated.ScopeType.ORGANIZATION)
-          .scopeId(organizationId),
+      handler.getPendingInvitations(
+        UserInvitationListRequestBody(
+          scopeType = io.airbyte.api.server.generated.models.ScopeType.ORGANIZATION,
+          scopeId = organizationId,
+        ),
       )
 
     Assertions.assertEquals(workspaceInvitations.size, workspaceResult.size)
     Assertions.assertEquals(organizationInvitations.size, organizationResult.size)
 
-    verify(service!!, Mockito.times(1)).getPendingInvitations(ScopeType.WORKSPACE, workspaceId)
-    verify(service!!, Mockito.times(1)).getPendingInvitations(ScopeType.ORGANIZATION, organizationId)
+    verify(exactly = 1) { service.getPendingInvitations(ScopeType.WORKSPACE, workspaceId) }
+    verify(exactly = 1) { service.getPendingInvitations(ScopeType.ORGANIZATION, organizationId) }
 
-    verify(mapper, Mockito.times(workspaceInvitations.size + organizationInvitations.size))?.toApi(org.mockito.kotlin.any<UserInvitation>())
+    verify(exactly = workspaceInvitations.size + organizationInvitations.size) { mapper.toAdminApi(any<UserInvitation>()) }
   }
 
   companion object {

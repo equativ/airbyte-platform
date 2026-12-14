@@ -2,14 +2,7 @@ plugins {
   id("io.airbyte.gradle.jvm.lib")
 }
 
-airbyte {
-  spotless {
-    excludes = listOf("src/main/openapi/workload-openapi.yaml")
-  }
-}
-
 dependencies {
-  annotationProcessor(libs.micronaut.openapi)
 
   ksp(libs.micronaut.openapi)
   ksp(platform(libs.micronaut.platform))
@@ -18,7 +11,7 @@ dependencies {
   ksp(libs.jackson.kotlin)
   ksp(libs.moshi.kotlin)
 
-  api(project(":oss:airbyte-api:server-api"))
+  api(project(":oss:airbyte-api:server-api-client"))
   api(project(":oss:airbyte-api:commons"))
 
   implementation(platform(libs.micronaut.platform))
@@ -35,6 +28,7 @@ dependencies {
   implementation(libs.slf4j.api)
   implementation(libs.swagger.annotations)
   implementation(project(":oss:airbyte-commons"))
+  implementation(project(":oss:airbyte-commons-micronaut"))
 
   compileOnly(libs.v3.swagger.annotations)
 
@@ -42,10 +36,9 @@ dependencies {
   testImplementation(libs.bundles.junit)
   testImplementation(libs.bundles.jackson)
   testImplementation(libs.assertj.core)
-  testImplementation(libs.junit.pioneer)
   testImplementation(libs.mockk)
+  testImplementation(libs.mockwebserver)
   testImplementation(libs.retrofit.mock)
-  testImplementation(libs.kotlin.test.runner.junit5)
 }
 
 tasks.withType<JavaCompile>().configureEach {

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.persistence.job.tracker
@@ -7,14 +7,11 @@ package io.airbyte.persistence.job.tracker
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.google.common.annotations.VisibleForTesting
-import com.google.common.base.Preconditions
 import io.airbyte.analytics.TrackingClient
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.json.Jsons
-import io.airbyte.commons.lang.Exceptions
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.ActorType
-import io.airbyte.config.Attempt
 import io.airbyte.config.AttemptSyncConfig
 import io.airbyte.config.ConfiguredAirbyteCatalog
 import io.airbyte.config.ConnectorJobOutput
@@ -29,30 +26,36 @@ import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.StandardSourceDefinition
 import io.airbyte.config.StandardSync
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
-import io.airbyte.data.ConfigNotFoundException
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
+import io.airbyte.data.services.JobService
 import io.airbyte.data.services.OperationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
+import io.airbyte.metrics.MetricAttribute
+import io.airbyte.metrics.MetricClient
+import io.airbyte.metrics.OssMetricsRegistry
+import io.airbyte.metrics.lib.MetricTags
 import io.airbyte.persistence.job.JobPersistence
-import io.airbyte.persistence.job.WorkspaceHelper
+import io.airbyte.persistence.job.tracker.JobTracker.JobState
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
-import java.io.IOException
-import java.util.Collections
-import java.util.List
+import io.github.oshai.kotlinlogging.KotlinLogging
+import jakarta.inject.Singleton
 import java.util.Locale
 import java.util.Optional
-import java.util.Set
 import java.util.UUID
-import java.util.stream.Collectors
+import kotlin.jvm.optionals.getOrNull
+
+private val log = KotlinLogging.logger {}
+private val TERMINAL_JOB_STATES = listOf(JobState.SUCCEEDED, JobState.FAILED)
 
 /**
  * Tracking calls to each job type.
  */
+@Singleton
 class JobTracker
-  @VisibleForTesting
+  @InternalForTesting
   internal constructor(
     private val jobPersistence: JobPersistence,
     private val workspaceHelper: WorkspaceHelper,
@@ -63,6 +66,8 @@ class JobTracker
     private val connectionService: ConnectionService,
     private val operationService: OperationService,
     private val workspaceService: WorkspaceService,
+    private val jobService: JobService,
+    private val metricClient: MetricClient,
   ) {
     /**
      * Job state.
@@ -72,27 +77,6 @@ class JobTracker
       SUCCEEDED,
       FAILED,
     }
-
-    constructor(
-      jobPersistence: JobPersistence,
-      trackingClient: TrackingClient,
-      actorDefinitionVersionHelper: ActorDefinitionVersionHelper,
-      sourceService: SourceService,
-      destinationService: DestinationService,
-      connectionService: ConnectionService,
-      operationService: OperationService,
-      workspaceService: WorkspaceService,
-    ) : this(
-      jobPersistence,
-      WorkspaceHelper(jobPersistence, connectionService, sourceService, destinationService, operationService, workspaceService),
-      trackingClient,
-      actorDefinitionVersionHelper,
-      sourceService,
-      destinationService,
-      connectionService,
-      operationService,
-      workspaceService,
-    )
 
     /**
      * Track telemetry for check connection.
@@ -114,7 +98,7 @@ class JobTracker
       val responseOutput = jobOutput?.checkConnection
       val failureReason = jobOutput?.failureReason
 
-      Exceptions.swallow {
+      runCatching {
         val checkConnMetadata = generateCheckConnectionMetadata(responseOutput)
         val failureReasonMetadata = generateFailureReasonMetadata(failureReason)
         val jobMetadata =
@@ -123,11 +107,11 @@ class JobTracker
           generateSourceDefinitionMetadata(sourceDefinitionId, workspaceId, actorId)
         val stateMetadata = generateStateMetadata(jobState)
         track(
-          workspaceId,
-          CHECK_CONNECTION_SOURCE_EVENT,
-          checkConnMetadata + failureReasonMetadata + jobMetadata + sourceDefMetadata + stateMetadata,
+          workspaceId = workspaceId,
+          action = CHECK_CONNECTION_SOURCE_EVENT,
+          metadata = checkConnMetadata + failureReasonMetadata + jobMetadata + sourceDefMetadata + stateMetadata,
         )
-      }
+      }.onFailure { log.error(it) { "Failed to track the source check connection job" } }
     }
 
     /**
@@ -150,7 +134,7 @@ class JobTracker
       val responseOutput = jobOutput?.checkConnection
       val failureReason = jobOutput?.failureReason
 
-      Exceptions.swallow {
+      runCatching {
         val checkConnMetadata = generateCheckConnectionMetadata(responseOutput)
         val failureReasonMetadata = generateFailureReasonMetadata(failureReason)
         val jobMetadata =
@@ -159,11 +143,11 @@ class JobTracker
           generateDestinationDefinitionMetadata(destinationDefinitionId, workspaceId, actorId)
         val stateMetadata = generateStateMetadata(jobState)
         track(
-          workspaceId,
-          CHECK_CONNECTION_DESTINATION_EVENT,
-          checkConnMetadata + failureReasonMetadata + jobMetadata + destinationDefinitionMetadata + stateMetadata,
+          workspaceId = workspaceId,
+          action = CHECK_CONNECTION_DESTINATION_EVENT,
+          metadata = checkConnMetadata + failureReasonMetadata + jobMetadata + destinationDefinitionMetadata + stateMetadata,
         )
-      }
+      }.onFailure { log.error(it) { "Failed to track the destination check connection job" } }
     }
 
     /**
@@ -186,7 +170,7 @@ class JobTracker
     ) {
       val failureReason = jobOutput?.failureReason
 
-      Exceptions.swallow {
+      runCatching {
         val jobMetadata = generateJobMetadata(jobId.toString(), ConfigType.DISCOVER_SCHEMA)
         val failureReasonMetadata = generateFailureReasonMetadata(failureReason)
         val actorDefMetadata =
@@ -197,11 +181,11 @@ class JobTracker
           }
         val stateMetadata = generateStateMetadata(jobState)
         track(
-          workspaceId,
-          DISCOVER_EVENT,
-          jobMetadata + failureReasonMetadata + actorDefMetadata + stateMetadata,
+          workspaceId = workspaceId,
+          action = DISCOVER_EVENT,
+          metadata = jobMetadata + failureReasonMetadata + actorDefMetadata + stateMetadata,
         )
-      }
+      }.onFailure { log.error(it) { "Failed to track the discover job" } }
     }
 
     /**
@@ -214,15 +198,14 @@ class JobTracker
       job: Job,
       jobState: JobState,
     ) {
-      Exceptions.swallow {
+      runCatching {
         val jobConfig = JobConfigProxy(job.config)
         val configType = job.configType
         val allowedJob = Job.REPLICATION_TYPES.contains(configType)
-        Preconditions.checkArgument(allowedJob, "Job type $configType is not allowed!")
+        require(allowedJob) { "Job type $configType is not allowed!" }
         val jobId = job.id
         val lastAttempt = job.getLastAttempt()
-        val attemptSyncConfig =
-          lastAttempt.flatMap { obj: Attempt -> obj.getSyncConfig() }
+        val attemptSyncConfig = lastAttempt.getOrNull()?.syncConfig
 
         val connectionId = UUID.fromString(job.scope)
         val workspaceId = workspaceHelper.getWorkspaceForJobIdIgnoreExceptions(jobId)
@@ -234,9 +217,22 @@ class JobTracker
         val destinationVersion =
           actorDefinitionVersionHelper.getDestinationVersion(destinationDefinition, workspaceId, standardSync.destinationId)
 
+        if (jobState != JobState.STARTED) {
+          // This would be better suited elsewhere, but this happens to be the one place where we already look up all related entities
+          // before emitting the event. Rather than duplicating the looks up, we're emitting from here until further refactoring happens.
+          emitJobCompletedMetric(
+            configType = configType,
+            jobState = jobState,
+            connectionId = connectionId,
+            workspaceId = workspaceId,
+            sourceVersion = sourceVersion,
+            destinationVersion = destinationVersion,
+          )
+        }
+
         val jobsHistory =
           jobPersistence.listJobsIncludingId(
-            Set.of(ConfigType.SYNC, ConfigType.RESET_CONNECTION, ConfigType.REFRESH),
+            setOf(ConfigType.SYNC, ConfigType.RESET_CONNECTION, ConfigType.REFRESH),
             connectionId.toString(),
             jobId,
             2,
@@ -253,24 +249,54 @@ class JobTracker
         val syncConfigMetadata =
           generateSyncConfigMetadata(
             jobConfig,
-            attemptSyncConfig.orElse(null),
+            attemptSyncConfig,
             sourceVersion.spec.connectionSpecification,
             destinationVersion.spec.connectionSpecification,
           )
         val refreshMetadata = generateRefreshMetadata(jobConfig)
         track(
-          workspaceId,
-          SYNC_EVENT,
-          jobMetadata +
-            jobAttemptMetadata +
-            sourceDefMetadata +
-            destinationDefMetadata +
-            syncMetadata +
-            stateMetadata +
-            syncConfigMetadata +
-            refreshMetadata,
+          workspaceId = workspaceId,
+          action = SYNC_EVENT,
+          metadata =
+            jobMetadata +
+              jobAttemptMetadata +
+              sourceDefMetadata +
+              destinationDefMetadata +
+              syncMetadata +
+              stateMetadata +
+              syncConfigMetadata +
+              refreshMetadata,
         )
-      }
+      }.onFailure { log.error(it) { "Failed to track the sync job" } }
+    }
+
+    /**
+     * Emits a job completion metric.
+     */
+    private fun emitJobCompletedMetric(
+      configType: ConfigType,
+      jobState: JobState,
+      connectionId: UUID,
+      workspaceId: UUID,
+      sourceVersion: ActorDefinitionVersion,
+      destinationVersion: ActorDefinitionVersion,
+    ) {
+      val dataplaneGroupId = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, false).dataplaneGroupId
+      metricClient.count(
+        OssMetricsRegistry.JOB_COMPLETED,
+        1,
+        MetricAttribute(MetricTags.CONFIG_TYPES, configType.toString()),
+        MetricAttribute(MetricTags.STATUS, jobState.toString()),
+        MetricAttribute(MetricTags.CONNECTION_ID, connectionId.toString()),
+        MetricAttribute(MetricTags.WORKSPACE_ID, workspaceId.toString()),
+        MetricAttribute(MetricTags.SOURCE_DEFINITION_ID, sourceVersion.actorDefinitionId.toString()),
+        MetricAttribute(MetricTags.SOURCE_IMAGE, sourceVersion.dockerRepository),
+        MetricAttribute(MetricTags.SOURCE_IMAGE_TAG, sourceVersion.dockerImageTag),
+        MetricAttribute(MetricTags.DESTINATION_DEFINITION_ID, destinationVersion.actorDefinitionId.toString()),
+        MetricAttribute(MetricTags.DESTINATION_IMAGE, destinationVersion.dockerRepository),
+        MetricAttribute(MetricTags.DESTINATION_IMAGE_TAG, destinationVersion.dockerImageTag),
+        MetricAttribute(MetricTags.DATA_PLANE_GROUP_TAG, dataplaneGroupId.toString()),
+      )
     }
 
     /**
@@ -289,7 +315,7 @@ class JobTracker
       jobState: JobState,
       e: Exception,
     ) {
-      Exceptions.swallow {
+      runCatching {
         val workspaceId = workspaceHelper.getWorkspaceForJobIdIgnoreExceptions(jobId)
         val standardSync = connectionService.getStandardSync(connectionId)
         val sourceDefinition = sourceService.getSourceDefinitionFromConnection(connectionId)
@@ -310,20 +336,17 @@ class JobTracker
         val syncMetadata = generateSyncMetadata(standardSync)
         val stateMetadata = generateStateMetadata(jobState)
         val generalMetadata =
-          java.util.Map.of<String, Any?>(
-            "connection_id",
-            connectionId,
-            "internal_error_cause",
-            e.message,
-            "internal_error_type",
-            e.javaClass.name,
+          mapOf(
+            "connection_id" to connectionId,
+            "internal_error_cause" to e.message,
+            "internal_error_type" to e.javaClass.name,
           )
         track(
-          workspaceId,
-          INTERNAL_FAILURE_SYNC_EVENT,
-          jobMetadata + jobAttemptMetadata + sourceDefMetadata + destinationDefMetadata + syncMetadata + stateMetadata + generalMetadata,
+          workspaceId = workspaceId,
+          action = INTERNAL_FAILURE_SYNC_EVENT,
+          metadata = jobMetadata + jobAttemptMetadata + sourceDefMetadata + destinationDefMetadata + syncMetadata + stateMetadata + generalMetadata,
         )
-      }
+      }.onFailure { log.error(it) { "Failed to track the internal sync failure" } }
     }
 
     private fun generateRefreshMetadata(jobConfig: JobConfigProxy): Map<String, Any?> {
@@ -331,17 +354,14 @@ class JobTracker
         val refreshTypes =
           jobConfig
             .raw
-            ?.getRefresh()
+            ?.refresh
             ?.streamsToRefresh
-            ?.stream()
             ?.map { obj: RefreshStream -> obj.refreshType }
-            ?.collect(Collectors.toSet())
-            ?.stream()
+            ?.toSet()
             ?.map { obj: RefreshStream.RefreshType -> obj.value() }
-            ?.toList()
-        return java.util.Map.of<String, Any?>("refresh_types", refreshTypes)
+        return mapOf("refresh_types" to refreshTypes)
       }
-      return java.util.Map.of()
+      return emptyMap()
     }
 
     private fun generateSyncConfigMetadata(
@@ -357,10 +377,10 @@ class JobTracker
           val sourceConfiguration = attemptSyncConfig.sourceConfiguration
           val destinationConfiguration = attemptSyncConfig.destinationConfiguration
 
-          actorConfigMetadata[CONFIG + ".source"] =
+          actorConfigMetadata["$CONFIG.source"] =
             mapToJsonString(configToMetadata(sourceConfiguration, sourceConfigSchema))
 
-          actorConfigMetadata[CONFIG + ".destination"] =
+          actorConfigMetadata["$CONFIG.destination"] =
             mapToJsonString(configToMetadata(destinationConfiguration, destinationConfigSchema))
         }
 
@@ -382,27 +402,24 @@ class JobTracker
       val output: MutableMap<String, Any?> = HashMap()
 
       for ((_, syncMode, destinationSyncMode) in catalog.streams) {
-        output[CATALOG + ".sync_mode." + syncMode.name.lowercase(Locale.getDefault())] =
+        output["$CATALOG.sync_mode.${syncMode.name.lowercase(Locale.getDefault())}"] =
           SET
-        output[CATALOG + ".destination_sync_mode." + destinationSyncMode.name.lowercase(Locale.getDefault())] =
+        output["$CATALOG.destination_sync_mode.${destinationSyncMode.name.lowercase(Locale.getDefault())}"] =
           SET
       }
 
       return output
     }
 
-    @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class)
     private fun generateSyncMetadata(standardSync: StandardSync): Map<String, Any?> {
-      val operationUsage: MutableMap<String, Any?> = HashMap()
+      val operationUsage: MutableMap<String, Any?> = hashMapOf()
       for (operationId in standardSync.operationIds) {
         val operation = operationService.getStandardSyncOperation(operationId)
-        if (operation != null) {
-          val usageCount = operationUsage.getOrDefault(OPERATION + operation.operatorType, 0) as Int?
-          operationUsage[OPERATION + operation.operatorType] = usageCount!! + 1
-        }
+        val usageCount = operationUsage.getOrDefault(OPERATION + operation.operatorType, 0) as Int?
+        operationUsage[OPERATION + operation.operatorType] = usageCount!! + 1
       }
 
-      val streamCountData: MutableMap<String, Any?> = HashMap()
+      val streamCountData: MutableMap<String, Any?> = hashMapOf()
       val streamCount = standardSync.catalog.streams.size
       streamCountData["number_of_streams"] = streamCount
 
@@ -416,7 +433,7 @@ class JobTracker
      * the whole picture. The `check_connection_outcome` field tracks this.
      */
     private fun generateCheckConnectionMetadata(output: StandardCheckConnectionOutput?): Map<String, Any?> {
-      val metadata: MutableMap<String, Any?> = HashMap()
+      val metadata: MutableMap<String, Any?> = hashMapOf()
 
       if (output == null) {
         return metadata
@@ -426,17 +443,16 @@ class JobTracker
         metadata["check_connection_message"] = output.message
       }
       metadata["check_connection_outcome"] = output.status.toString()
-      return Collections.unmodifiableMap(metadata)
+      return metadata.toMap()
     }
 
     private fun generateFailureReasonMetadata(failureReason: FailureReason?): Map<String, Any?> {
       if (failureReason == null) {
-        return java.util.Map.of()
+        return emptyMap()
       }
-      return java.util.Map.of<String, Any?>("failure_reason", TrackingMetadata.failureReasonAsJson(failureReason).toString())
+      return mapOf("failure_reason" to TrackingMetadata.failureReasonAsJson(failureReason).toString())
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     private fun generateDestinationDefinitionMetadata(
       destinationDefinitionId: UUID,
       workspaceId: UUID,
@@ -452,7 +468,6 @@ class JobTracker
       destinationVersion: ActorDefinitionVersion,
     ): Map<String, Any?> = TrackingMetadata.generateDestinationDefinitionMetadata(destinationDefinition, destinationVersion)
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     private fun generateSourceDefinitionMetadata(
       sourceDefinitionId: UUID,
       workspaceId: UUID,
@@ -473,33 +488,31 @@ class JobTracker
       configType: ConfigType,
     ): Map<String, Any?> = generateJobMetadata(jobId, configType, 0, Optional.empty())
 
-    @VisibleForTesting
+    @InternalForTesting
     fun generateJobMetadata(
       jobId: String?,
       configType: ConfigType?,
       attempt: Int,
       previousJob: Optional<Job>,
-    ): Map<String, Any?> {
-      val metadata: MutableMap<String, Any?> = HashMap()
-      if (configType != null) {
-        // This is a cosmetic fix for our job tracking.
-        // https://github.com/airbytehq/airbyte-internal-issues/issues/7671 tracks the more complete
-        // refactoring. Once that is done, this should no longer be needed as we can directly log
-        // configType.
-        val eventConfigType = if (configType == ConfigType.RESET_CONNECTION) ConfigType.CLEAR else configType
-        metadata["job_type"] = eventConfigType
-      }
-      metadata["job_id"] = jobId
-      metadata["attempt_id"] = attempt
-      previousJob.ifPresent { job: Job ->
-        if (job.configType != null) {
-          metadata["previous_job_type"] = job.configType
+    ): Map<String, Any?> =
+      buildMap {
+        configType?.let {
+          // This is a cosmetic fix for our job tracking.
+          // https://github.com/airbytehq/airbyte-internal-issues/issues/7671 tracks the more complete
+          // refactoring. Once that is done, this should no longer be needed as we can directly log
+          // configType.
+          val eventConfigType = if (configType == ConfigType.RESET_CONNECTION) ConfigType.CLEAR else configType
+          put("job_type", eventConfigType)
+        }
+        put("job_id", jobId)
+        put("attempt_id", attempt)
+        previousJob.ifPresent { job: Job ->
+          job.configType.let {
+            put("previous_job_type", job.configType)
+          }
         }
       }
-      return Collections.unmodifiableMap(metadata)
-    }
 
-    @Throws(IOException::class)
     private fun generateJobAttemptMetadata(
       jobId: Long,
       jobState: JobState,
@@ -508,11 +521,10 @@ class JobTracker
       return if (jobState != JobState.STARTED) {
         TrackingMetadata.generateJobAttemptMetadata(job)
       } else {
-        java.util.Map.of()
+        emptyMap()
       }
     }
 
-    @Throws(JsonValidationException::class, IOException::class, ConfigNotFoundException::class)
     private fun track(
       workspaceId: UUID?,
       action: String,
@@ -522,16 +534,19 @@ class JobTracker
       // track it.
       if (workspaceId != null) {
         val standardWorkspace = workspaceService.getStandardWorkspaceNoSecrets(workspaceId, true)
-        if (standardWorkspace?.name != null) {
+        if (standardWorkspace.name != null) {
           val standardTrackingMetadata =
-            java.util.Map.of<String, Any?>(
-              "workspace_id",
-              workspaceId,
-              "workspace_name",
-              standardWorkspace.name,
+            mapOf(
+              "workspace_id" to workspaceId,
+              "workspace_name" to standardWorkspace.name,
             )
 
-          trackingClient.track(workspaceId, ScopeType.WORKSPACE, action, metadata + standardTrackingMetadata)
+          trackingClient.track(
+            scopeId = workspaceId,
+            scopeType = ScopeType.WORKSPACE,
+            action = action,
+            metadata = metadata + standardTrackingMetadata,
+          )
         }
       }
     }
@@ -552,7 +567,7 @@ class JobTracker
       private fun mapToJsonString(map: Map<String?, Any?>): String =
         try {
           OBJECT_MAPPER.writeValueAsString(map)
-        } catch (e: JsonProcessingException) {
+        } catch (_: JsonProcessingException) {
           "<failed to convert to JSON>"
         }
 
@@ -621,27 +636,24 @@ class JobTracker
           }
           return output
         } else if (config.isBoolean) {
-          return Collections.singletonMap<String?, Any>(null, config.asBoolean())
+          return mapOf(null to config.asBoolean())
         } else if ((!config.isTextual && !config.isNull) || (config.isTextual && !config.asText().isEmpty())) {
           // This is either non-textual (e.g. integer, array, etc) or non-empty text
-          return Collections.singletonMap<String?, Any>(null, SET)
+          return mapOf<String?, Any>(null to SET)
         } else {
           // Otherwise, this is an empty string, so just ignore it
           return emptyMap()
         }
       }
 
-      private fun generateStateMetadata(jobState: JobState): Map<String, Any?> {
-        val metadata: MutableMap<String, Any?> = HashMap()
-
-        if (JobState.STARTED == jobState) {
-          metadata["attempt_stage"] = "STARTED"
-        } else if (List.of<JobState>(JobState.SUCCEEDED, JobState.FAILED).contains(jobState)) {
-          metadata["attempt_stage"] = "ENDED"
-          metadata["attempt_completion_status"] = jobState
+      private fun generateStateMetadata(jobState: JobState): Map<String, Any?> =
+        buildMap {
+          if (JobState.STARTED == jobState) {
+            put("attempt_stage", "STARTED")
+          } else if (TERMINAL_JOB_STATES.contains(jobState)) {
+            put("attempt_stage", "ENDED")
+            put("attempt_completion_status", jobState)
+          }
         }
-
-        return Collections.unmodifiableMap(metadata)
-      }
     }
   }

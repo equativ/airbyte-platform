@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.impls.data
@@ -7,6 +7,7 @@ package io.airbyte.data.services.impls.data
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.repositories.ScopedConfigurationRepository
 import io.airbyte.data.repositories.entities.ScopedConfiguration
+import io.airbyte.data.repositories.entities.ScopedConfigurationAuthorization
 import io.airbyte.data.services.impls.data.mappers.EntityConfigOriginType
 import io.airbyte.data.services.impls.data.mappers.ModelConfigOriginType
 import io.airbyte.data.services.impls.data.mappers.ModelConfigScopeType
@@ -22,6 +23,9 @@ import io.mockk.justRun
 import io.mockk.mockk
 import io.mockk.verify
 import io.mockk.verifyAll
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -41,6 +45,36 @@ internal class ScopedConfigurationServiceDataImplTest {
   @BeforeEach
   fun reset() {
     clearAllMocks()
+  }
+
+  @Test
+  fun `authorization reads metadata and only the explicit connector version selector without full row hydration`() {
+    val id = UUID.randomUUID()
+    val scope = UUID.randomUUID()
+    val resource = UUID.randomUUID()
+    val row =
+      ScopedConfigurationAuthorization(
+        id,
+        "network_security_token",
+        EntityConfigScopeType.workspace,
+        scope,
+        EntityConfigResourceType.connection,
+        resource,
+        ConfigOriginType.private_link,
+        "link",
+      )
+    every { scopedConfigurationRepository.findAuthorizationMetadataById(id) } returns Optional.of(row)
+    every { scopedConfigurationRepository.findConnectorVersionSelectorById(id) } returns Optional.empty()
+    val metadata = scopedConfigurationService.getScopedConfigurationMetadata(id)
+    assertEquals(id, metadata.id)
+    assertEquals(ModelConfigScopeType.WORKSPACE, metadata.scopeType)
+    assertEquals(Optional.of(ModelConfigResourceType.CONNECTION), metadata.resourceType)
+    assertEquals(Optional.of(resource), metadata.resourceId)
+    assertEquals("link", metadata.origin)
+    assertThrows<ConfigNotFoundException> { scopedConfigurationService.getConnectorVersionSelector(id) }
+    every { scopedConfigurationRepository.findAuthorizationMetadataById(id) } returns Optional.empty()
+    assertThrows<ConfigNotFoundException> { scopedConfigurationService.getScopedConfigurationMetadata(id) }
+    verify(exactly = 0) { scopedConfigurationRepository.findById(any()) }
   }
 
   @Test
@@ -64,7 +98,7 @@ internal class ScopedConfigurationServiceDataImplTest {
     every { scopedConfigurationRepository.findById(configId) } returns Optional.of(expectedConfig)
 
     val config = scopedConfigurationService.getScopedConfiguration(configId)
-    assert(config == expectedConfig.toConfigModel())
+    assertEquals(expectedConfig.toConfigModel(), config)
 
     verify { scopedConfigurationRepository.findById(configId) }
   }
@@ -117,7 +151,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         scopeId,
       )
 
-    assert(retrievedConfig.get() == config.toConfigModel())
+    assertEquals(config.toConfigModel(), retrievedConfig.get())
 
     verify {
       scopedConfigurationRepository.getByKeyAndResourceTypeAndResourceIdAndScopeTypeAndScopeId(
@@ -175,7 +209,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         scopeId,
       )
 
-    assert(retrievedConfig.get() == config.toConfigModel())
+    assertEquals(config.toConfigModel(), retrievedConfig.get())
 
     verify {
       scopedConfigurationRepository.getByKeyAndResourceTypeAndResourceIdAndScopeTypeAndScopeId(
@@ -227,7 +261,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         mapOf(ModelConfigScopeType.WORKSPACE to scopeId),
       )
 
-    assert(retrievedConfig == listOf(config.toConfigModel()))
+    assertEquals(listOf(config.toConfigModel()), retrievedConfig)
 
     verify {
       scopedConfigurationRepository.findByKeyAndScopeTypeAndScopeId(
@@ -236,6 +270,55 @@ internal class ScopedConfigurationServiceDataImplTest {
         scopeId,
       )
     }
+  }
+
+  @Test
+  fun `getScopedConfigurations returns every workspace-scope row when rows have null resourceId`() {
+    // Regression: when a workspace has multiple scoped configs at the same scope with no resource
+    // attached (e.g. network_security_token, one per privatelink endpoint), the service must
+    // return EVERY row. The buggy version dedupes by resourceId and collapses all null-resourceId
+    // rows to a single entry.
+    val configKey =
+      ScopedConfigurationKey(
+        key = "network_security_token",
+        supportedScopes = listOf(ModelConfigScopeType.WORKSPACE),
+      )
+
+    val workspaceId = UUID.randomUUID()
+
+    val rows =
+      listOf("token-1", "token-2", "token-3").map { tokenValue ->
+        ScopedConfiguration(
+          id = UUID.randomUUID(),
+          key = configKey.key,
+          value = tokenValue,
+          scopeType = EntityConfigScopeType.workspace,
+          scopeId = workspaceId,
+          resourceType = null,
+          resourceId = null,
+          originType = ConfigOriginType.user,
+          origin = "test-user",
+          description = "test",
+        )
+      }
+
+    every {
+      scopedConfigurationRepository.findByKeyAndScopeTypeAndScopeId(
+        configKey.key,
+        EntityConfigScopeType.workspace,
+        workspaceId,
+      )
+    } returns rows
+
+    val retrieved =
+      scopedConfigurationService.getScopedConfigurations(
+        configKey,
+        mapOf(ModelConfigScopeType.WORKSPACE to workspaceId),
+      )
+
+    val values = retrieved.map { it.value }.toSet()
+    assertEquals(3, retrieved.size, "expected 3 rows, got ${retrieved.size} (values=$values)")
+    assertEquals(setOf("token-1", "token-2", "token-3"), values, "expected all 3 token values, got $values")
   }
 
   @Test
@@ -307,10 +390,10 @@ internal class ScopedConfigurationServiceDataImplTest {
         ModelConfigResourceType.ACTOR_DEFINITION,
       )
 
-    assert(retrievedConfig.size == 1)
+    assertEquals(1, retrievedConfig.size)
     val firstConfig1 = retrievedConfig.stream().findFirst().get()
-    assert(firstConfig1 == config1.toConfigModel())
-    assert(firstConfig1.scopeType == ModelConfigScopeType.WORKSPACE)
+    assertEquals(config1.toConfigModel(), firstConfig1)
+    assertEquals(ModelConfigScopeType.WORKSPACE, firstConfig1.scopeType)
 
     val retrievedConfig2 =
       scopedConfigurationService.getScopedConfigurations(
@@ -321,10 +404,10 @@ internal class ScopedConfigurationServiceDataImplTest {
         ModelConfigResourceType.ACTOR_DEFINITION,
       )
 
-    assert(retrievedConfig2.size == 1)
+    assertEquals(1, retrievedConfig2.size)
     val firstConfig2 = retrievedConfig2.stream().findFirst().get()
-    assert(firstConfig2 == config2.toConfigModel())
-    assert(firstConfig2.scopeType == ModelConfigScopeType.ORGANIZATION)
+    assertEquals(config2.toConfigModel(), firstConfig2)
+    assertEquals(ModelConfigScopeType.ORGANIZATION, firstConfig2.scopeType)
   }
 
   @Test
@@ -404,7 +487,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         ),
       )
 
-    assert(retrievedConfig.get() == config.toConfigModel())
+    assertEquals(config.toConfigModel(), retrievedConfig.get())
 
     verify {
       scopedConfigurationRepository.findByKeyAndResourceTypeAndResourceIdAndScopeTypeAndScopeIdInList(
@@ -541,11 +624,11 @@ internal class ScopedConfigurationServiceDataImplTest {
       )
 
     // keys that have a config are in the result map, with the resolved config as the value
-    assert(retrievedConfigs[workspaceId1] == workspace1Config.toConfigModel())
-    assert(retrievedConfigs[workspaceId2] == orgConfig.toConfigModel())
+    assertEquals(workspace1Config.toConfigModel(), retrievedConfigs[workspaceId1])
+    assertEquals(orgConfig.toConfigModel(), retrievedConfigs[workspaceId2])
 
     // keys that don't have a config are not included in the result map
-    assert(!retrievedConfigs.containsKey(workspaceId3))
+    assertFalse(retrievedConfigs.containsKey(workspaceId3))
 
     verifyAll {
       scopedConfigurationRepository.findByKeyAndResourceTypeAndResourceIdAndScopeTypeAndScopeIdInList(
@@ -609,7 +692,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         scopeId,
       )
 
-    assert(retrievedConfig.isEmpty)
+    assertTrue(retrievedConfig.isEmpty)
 
     verify {
       scopedConfigurationRepository.getByKeyAndResourceTypeAndResourceIdAndScopeTypeAndScopeId(
@@ -649,7 +732,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         ),
       )
 
-    assert(retrievedConfig.isEmpty)
+    assertTrue(retrievedConfig.isEmpty)
 
     verify {
       scopedConfigurationRepository.findByKeyAndResourceTypeAndResourceIdAndScopeTypeAndScopeIdInList(
@@ -693,7 +776,7 @@ internal class ScopedConfigurationServiceDataImplTest {
     every { scopedConfigurationRepository.save(config) } returns config
 
     val res = scopedConfigurationService.writeScopedConfiguration(config.toConfigModel())
-    assert(res == config.toConfigModel())
+    assertEquals(config.toConfigModel(), res)
 
     verify {
       scopedConfigurationRepository.existsById(configId)
@@ -725,7 +808,7 @@ internal class ScopedConfigurationServiceDataImplTest {
     every { scopedConfigurationRepository.update(config) } returns config
 
     val res = scopedConfigurationService.writeScopedConfiguration(config.toConfigModel())
-    assert(res == config.toConfigModel())
+    assertEquals(config.toConfigModel(), res)
 
     verify {
       scopedConfigurationRepository.existsById(configId)
@@ -768,10 +851,141 @@ internal class ScopedConfigurationServiceDataImplTest {
     every { scopedConfigurationRepository.saveAll(listOf(config, config2)) } returns listOf(config, config2)
 
     val res = scopedConfigurationService.insertScopedConfigurations(listOf(config.toConfigModel(), config2.toConfigModel()))
-    assert(res == listOf(config.toConfigModel(), config2.toConfigModel()))
+    assertEquals(listOf(config.toConfigModel(), config2.toConfigModel()), res)
 
     verifyAll {
       scopedConfigurationRepository.saveAll(listOf(config, config2))
+    }
+  }
+
+  @Test
+  fun `test bulk insert empty list returns empty`() {
+    val res = scopedConfigurationService.insertScopedConfigurations(emptyList())
+    assertTrue(res.isEmpty())
+
+    verify(exactly = 0) { scopedConfigurationRepository.saveAll(any<List<ScopedConfiguration>>()) }
+  }
+
+  @Test
+  fun `test upsert scoped configurations calls upsertByNaturalKey for each config`() {
+    val resourceId = UUID.randomUUID()
+    val scopeId1 = UUID.randomUUID()
+    val scopeId2 = UUID.randomUUID()
+    val id1 = UUID.randomUUID()
+    val id2 = UUID.randomUUID()
+
+    val config1 =
+      ScopedConfiguration(
+        id = id1,
+        key = "key",
+        value = "value1",
+        scopeType = EntityConfigScopeType.actor,
+        scopeId = scopeId1,
+        resourceType = EntityConfigResourceType.actor_definition,
+        resourceId = resourceId,
+        originType = ConfigOriginType.breaking_change,
+        origin = "1.0.0",
+      )
+
+    val config2 =
+      ScopedConfiguration(
+        id = id2,
+        key = "key",
+        value = "value2",
+        scopeType = EntityConfigScopeType.actor,
+        scopeId = scopeId2,
+        resourceType = EntityConfigResourceType.actor_definition,
+        resourceId = resourceId,
+        originType = ConfigOriginType.breaking_change,
+        origin = "1.0.0",
+      )
+
+    every {
+      scopedConfigurationRepository.upsertByNaturalKey(
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+      )
+    } just io.mockk.Runs
+
+    scopedConfigurationService.upsertScopedConfigurations(listOf(config1.toConfigModel(), config2.toConfigModel()))
+
+    verify(exactly = 2) {
+      scopedConfigurationRepository.upsertByNaturalKey(
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+      )
+    }
+    verify {
+      scopedConfigurationRepository.upsertByNaturalKey(
+        id = id1,
+        key = "key",
+        value = "value1",
+        scopeType = EntityConfigScopeType.actor,
+        scopeId = scopeId1,
+        resourceType = EntityConfigResourceType.actor_definition,
+        resourceId = resourceId,
+        originType = ConfigOriginType.breaking_change,
+        origin = "1.0.0",
+        description = null,
+        referenceUrl = null,
+        expiresAt = null,
+      )
+      scopedConfigurationRepository.upsertByNaturalKey(
+        id = id2,
+        key = "key",
+        value = "value2",
+        scopeType = EntityConfigScopeType.actor,
+        scopeId = scopeId2,
+        resourceType = EntityConfigResourceType.actor_definition,
+        resourceId = resourceId,
+        originType = ConfigOriginType.breaking_change,
+        origin = "1.0.0",
+        description = null,
+        referenceUrl = null,
+        expiresAt = null,
+      )
+    }
+  }
+
+  @Test
+  fun `test upsert scoped configurations with empty list does nothing`() {
+    scopedConfigurationService.upsertScopedConfigurations(emptyList())
+
+    verify(exactly = 0) {
+      scopedConfigurationRepository.upsertByNaturalKey(
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+        any(),
+      )
     }
   }
 
@@ -812,7 +1026,7 @@ internal class ScopedConfigurationServiceDataImplTest {
     every { scopedConfigurationRepository.findAll() } returns listOf(config, config2)
 
     val res = scopedConfigurationService.listScopedConfigurations()
-    assert(res == listOf(config.toConfigModel(), config2.toConfigModel()))
+    assertEquals(listOf(config.toConfigModel(), config2.toConfigModel()), res)
 
     verify {
       scopedConfigurationRepository.findAll()
@@ -856,7 +1070,7 @@ internal class ScopedConfigurationServiceDataImplTest {
     every { scopedConfigurationRepository.findByKey("key") } returns listOf(config, config2)
 
     val res = scopedConfigurationService.listScopedConfigurations("key")
-    assert(res == listOf(config.toConfigModel(), config2.toConfigModel()))
+    assertEquals(listOf(config.toConfigModel(), config2.toConfigModel()), res)
 
     verify {
       scopedConfigurationRepository.findByKey("key")
@@ -911,7 +1125,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         ModelConfigScopeType.WORKSPACE,
         listOf(config.scopeId, config2.scopeId),
       )
-    assert(res == listOf(config.toConfigModel(), config2.toConfigModel()))
+    assertEquals(listOf(config.toConfigModel(), config2.toConfigModel()), res)
 
     verify {
       scopedConfigurationRepository.findByKeyAndResourceTypeAndResourceIdAndScopeTypeAndScopeIdInList(
@@ -974,7 +1188,7 @@ internal class ScopedConfigurationServiceDataImplTest {
         ModelConfigOriginType.USER,
         listOf(config.value, config2.value),
       )
-    assert(res == listOf(config.toConfigModel(), config2.toConfigModel()))
+    assertEquals(listOf(config.toConfigModel(), config2.toConfigModel()), res)
 
     verify {
       scopedConfigurationRepository.findByKeyAndResourceTypeAndResourceIdAndScopeTypeAndOriginTypeAndValueInList(
@@ -1026,7 +1240,7 @@ internal class ScopedConfigurationServiceDataImplTest {
 
     val res =
       scopedConfigurationService.listScopedConfigurations(io.airbyte.config.ConfigOriginType.USER)
-    assert(res == listOf(config.toConfigModel(), config2.toConfigModel()))
+    assertEquals(listOf(config.toConfigModel(), config2.toConfigModel()), res)
 
     verify {
       scopedConfigurationRepository.findByOriginType(ConfigOriginType.user)

@@ -1,14 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
-import com.google.common.base.Strings
-import io.airbyte.api.model.generated.WorkspaceCreateWithId
 import io.airbyte.api.problems.model.generated.ProblemMessageData
 import io.airbyte.api.problems.throwable.generated.NotificationMissingUrlProblem
 import io.airbyte.api.problems.throwable.generated.NotificationRequiredProblem
+import io.airbyte.api.server.generated.models.WorkspaceCreateWithId
 import io.airbyte.commons.server.converters.NotificationConverter
 import io.airbyte.commons.server.converters.NotificationSettingsConverter
 import io.airbyte.commons.server.converters.WorkspaceWebhookConfigsConverter
@@ -30,14 +29,13 @@ fun buildStandardWorkspace(
   organization: Organization,
   uuidSupplier: Supplier<UUID>,
   dataplaneGroupService: DataplaneGroupService,
-  airbyteEdition: AirbyteEdition,
 ): StandardWorkspace {
   // if not set on the workspaceCreate, set the dataplaneGroupId to the default
   val resolvedDataplaneGroupId =
-    workspaceCreateWithId.dataplaneGroupId ?: dataplaneGroupService.getDefaultDataplaneGroupForAirbyteEdition(airbyteEdition).id
+    workspaceCreateWithId.dataplaneGroupId ?: dataplaneGroupService.getDefaultDataplaneGroup().id
 
   return StandardWorkspace().apply {
-    workspaceId = workspaceCreateWithId.id ?: uuidSupplier.get()
+    workspaceId = workspaceCreateWithId.id
     customerId = uuidSupplier.get() // "customer_id" should be deprecated
     name = workspaceCreateWithId.name
     slug = uuidSupplier.get().toString()
@@ -89,6 +87,7 @@ fun validateWorkspace(
     validateNotificationItem(settings.sendOnConnectionUpdateActionRequired, "connectionUpdateActionRequired")
     validateNotificationItem(settings.sendOnSyncDisabled, "syncDisabled")
     validateNotificationItem(settings.sendOnSyncDisabledWarning, "syncDisabledWarning")
+    validateNotificationItem(settings.sendOnConnectionSyncQueued, "connectionSyncQueued")
 
     // email notifications for connectionUpdateActionRequired and syncDisabled can't be disabled.
     // this rule only applies to Airbyte Cloud, because OSS doesn't support email notifications.
@@ -121,9 +120,9 @@ private fun validateNotificationItem(
   }
 
   if (item.notificationType != null && item.notificationType.contains(Notification.NotificationType.SLACK)) {
-    if (item.slackConfiguration == null || Strings.isNullOrEmpty(item.slackConfiguration.webhook)) {
+    if (item.slackConfiguration == null || item.slackConfiguration.webhook.isNullOrBlank()) {
       throw NotificationMissingUrlProblem(
-        ProblemMessageData().message(String.format("The '%s' notification is enabled but is missing a URL.", notificationName)),
+        ProblemMessageData().message("The '$notificationName' notification is enabled but is missing a URL."),
       )
     }
   }

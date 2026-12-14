@@ -4,7 +4,12 @@ import { DefaultValues, useFormContext } from "react-hook-form";
 import { useIntl } from "react-intl";
 import { z } from "zod";
 
-import { Builder } from "components/connectorBuilder/Builder/Builder";
+import { FlexContainer } from "components/ui/Flex";
+import { SchemaForm } from "components/ui/forms/SchemaForm/SchemaForm";
+import { HeadTitle } from "components/ui/HeadTitle";
+import { ResizablePanels } from "components/ui/ResizablePanels";
+
+import { Builder } from "area/connectorBuilder/components/Builder/Builder";
 import {
   RequestBodyGraphQL,
   RequestOptionFieldPath,
@@ -13,18 +18,20 @@ import {
   DeclarativeOAuthWithClientId,
   GrantTypeSelector,
   JinjaBuilderField,
-} from "components/connectorBuilder/Builder/overrides";
-import { DEFAULT_JSON_MANIFEST_VALUES_WITH_STREAM } from "components/connectorBuilder/constants";
-import { MenuBar } from "components/connectorBuilder/MenuBar";
-import { StreamTestingPanel } from "components/connectorBuilder/StreamTestingPanel";
-import { BuilderState } from "components/connectorBuilder/types";
-import { useBuilderWatch } from "components/connectorBuilder/useBuilderWatch";
-import { YamlManifestEditor } from "components/connectorBuilder/YamlEditor";
-import { SchemaForm } from "components/forms/SchemaForm/SchemaForm";
-import { HeadTitle } from "components/HeadTitle";
-import { FlexContainer } from "components/ui/Flex";
-import { ResizablePanels } from "components/ui/ResizablePanels";
-
+  BackoffStrategies,
+  CursorField,
+  CursorDatetimeFormats,
+} from "area/connectorBuilder/components/Builder/overrides";
+import { DEFAULT_JSON_MANIFEST_VALUES_WITH_STREAM } from "area/connectorBuilder/components/constants";
+import { MenuBar } from "area/connectorBuilder/components/MenuBar";
+import { StreamTestingPanel } from "area/connectorBuilder/components/StreamTestingPanel";
+import { BuilderState } from "area/connectorBuilder/components/types";
+import { useBuilderWatch } from "area/connectorBuilder/components/useBuilderWatch";
+import { YamlManifestEditor } from "area/connectorBuilder/components/YamlEditor";
+import {
+  ConnectorBuilderLocalStorageProvider,
+  useConnectorBuilderLocalStorage,
+} from "core/services/connectorBuilder/ConnectorBuilderLocalStorageService";
 import {
   ConnectorBuilderResolveProvider,
   useConnectorBuilderResolve,
@@ -33,17 +40,14 @@ import {
   ConnectorBuilderSchemaProvider,
   useConnectorBuilderSchema,
 } from "core/services/connectorBuilder/ConnectorBuilderSchemaContext";
-import { useExperiment } from "hooks/services/Experiment";
-import {
-  ConnectorBuilderLocalStorageProvider,
-  useConnectorBuilderLocalStorage,
-} from "services/connectorBuilder/ConnectorBuilderLocalStorageService";
 import {
   ConnectorBuilderTestReadProvider,
   ConnectorBuilderFormStateProvider,
   ConnectorBuilderFormManagementStateProvider,
   ConnectorBuilderMainRHFContext,
-} from "services/connectorBuilder/ConnectorBuilderStateService";
+} from "core/services/connectorBuilder/ConnectorBuilderStateService";
+import { useExperiment } from "core/services/Experiment";
+import { MAX_ARRAY_LENGTH } from "core/utils/zod";
 
 import styles from "./ConnectorBuilderEditPage.module.scss";
 
@@ -105,19 +109,19 @@ const ConnectorBuilderEditPageInner: React.FC = React.memo(() => {
       overrideByObjectField={{
         RequestBodyGraphQL: {
           fieldOverrides: {
-            value: (path) => <RequestBodyGraphQL path={path} />,
+            value: (path) => <RequestBodyGraphQL path={path} key={path} />,
           },
         },
         RequestOption: {
           fieldOverrides: {
-            field_name: (path) => <RequestOptionFieldName path={path} />,
-            field_path: (path) => <RequestOptionFieldPath path={path} />,
-            inject_into: (path) => <RequestOptionInjectSelector path={path} />,
+            field_name: (path) => <RequestOptionFieldName path={path} key={path} />,
+            field_path: (path) => <RequestOptionFieldPath path={path} key={path} />,
+            inject_into: (path) => <RequestOptionInjectSelector path={path} key={path} />,
           },
           validate: z
             .object({
               field_name: z.string().trim().optional(),
-              field_path: z.array(z.string()).optional(),
+              field_path: z.array(z.string()).max(MAX_ARRAY_LENGTH).optional(),
               inject_into: z.string(),
             })
             .superRefine((val, ctx) => {
@@ -127,29 +131,37 @@ const ConnectorBuilderEditPageInner: React.FC = React.memo(() => {
                   message: formatMessage({ id: "form.empty.error" }),
                   path: ["field_name"],
                 });
-                return false;
               } else if (val.inject_into === "body_json" && (!val.field_path || val.field_path?.length === 0)) {
                 ctx.addIssue({
                   code: z.ZodIssueCode.custom,
                   message: formatMessage({ id: "form.empty.error" }),
                   path: ["field_path"],
                 });
-                return false;
               }
-              return true;
             }),
         },
         OAuthAuthenticator: {
           fieldOverrides: {
-            client_id: (path) => <DeclarativeOAuthWithClientId clientIdPath={path} />,
-            grant_type: (path) => <GrantTypeSelector path={path} />,
+            client_id: (path) => <DeclarativeOAuthWithClientId clientIdPath={path} key={path} />,
+            grant_type: (path) => <GrantTypeSelector path={path} key={path} />,
+          },
+        },
+        DefaultErrorHandler: {
+          fieldOverrides: {
+            backoff_strategies: (path) => <BackoffStrategies path={path} key={path} />,
+          },
+        },
+        DatetimeBasedCursor: {
+          fieldOverrides: {
+            cursor_field: (path) => <CursorField path={path} key={path} />,
+            cursor_datetime_formats: (path) => <CursorDatetimeFormats path={path} key={path} />,
           },
         },
       }}
       overrideByFieldSchema={[
         {
           shouldOverride: (schema) => schema.type === "string" && !!schema.interpolation_context,
-          renderOverride: (controlProps) => <JinjaBuilderField {...controlProps} />,
+          renderOverride: (controlProps) => <JinjaBuilderField {...controlProps} key={controlProps.name} />,
         },
       ]}
     >

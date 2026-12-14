@@ -1,16 +1,13 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
-import io.airbyte.api.model.generated.LicenseInfoResponse
-import io.airbyte.api.model.generated.LicenseStatus
 import io.airbyte.commons.csp.CheckResult
 import io.airbyte.commons.csp.CspChecker
 import io.airbyte.commons.csp.Storage
 import io.airbyte.commons.server.helpers.KubernetesClientPermissionHelper
-import io.airbyte.commons.storage.StorageType
 import io.airbyte.config.ActorDefinitionVersion
 import io.airbyte.config.DestinationConnection
 import io.airbyte.config.SourceConnection
@@ -22,6 +19,7 @@ import io.airbyte.data.services.ConnectionService
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.SourceService
 import io.airbyte.data.services.WorkspaceService
+import io.airbyte.micronaut.runtime.StorageType
 import io.fabric8.kubernetes.api.model.Container
 import io.fabric8.kubernetes.api.model.Node
 import io.fabric8.kubernetes.api.model.NodeCondition
@@ -43,7 +41,6 @@ import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.io.FileInputStream
-import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -80,11 +77,7 @@ internal class DiagnosticToolHandlerTest {
             Assertions.assertTrue(content.toString().contains("workspaces"))
             Assertions.assertTrue(content.toString().contains("connections"))
             Assertions.assertTrue(content.toString().contains("connectors"))
-            // license information
-            Assertions.assertTrue(content.toString().contains("license"))
-            Assertions.assertTrue(content.toString().contains("expiryDate"))
-            Assertions.assertTrue(content.toString().contains("usedNodes"))
-          } else if (entry!!.name == AIRBYTE_DEPLOYMENT_YAML) {
+          } else if (entry.name == AIRBYTE_DEPLOYMENT_YAML) {
             foundDeploymentYaml = true
 
             // Check the content of airbyte_deployment.yaml
@@ -98,7 +91,7 @@ internal class DiagnosticToolHandlerTest {
             Assertions.assertTrue(content.toString().contains("k8s"))
             Assertions.assertTrue(content.toString().contains("nodes"))
             Assertions.assertTrue(content.toString().contains("pods"))
-          } else if (entry!!.name == AIRBYTE_CSP_CHECKS) {
+          } else if (entry.name == AIRBYTE_CSP_CHECKS) {
             foundCspChecksYaml = true
           }
         }
@@ -139,11 +132,7 @@ internal class DiagnosticToolHandlerTest {
             Assertions.assertTrue(content.toString().contains("workspaces"))
             Assertions.assertTrue(content.toString().contains("connections"))
             Assertions.assertTrue(content.toString().contains("connectors"))
-            // license information
-            Assertions.assertTrue(content.toString().contains("license"))
-            Assertions.assertTrue(content.toString().contains("expiryDate"))
-            Assertions.assertTrue(content.toString().contains("usedNodes"))
-          } else if (entry!!.name == AIRBYTE_DEPLOYMENT_YAML) {
+          } else if (entry.name == AIRBYTE_DEPLOYMENT_YAML) {
             foundDeploymentYaml = true
 
             // Check the content of airbyte_deployment.yaml
@@ -157,7 +146,7 @@ internal class DiagnosticToolHandlerTest {
             Assertions.assertTrue(content.toString().contains("k8s"))
             Assertions.assertTrue(content.toString().contains("nodes"))
             Assertions.assertTrue(content.toString().contains("pods"))
-          } else if (entry!!.name == AIRBYTE_CSP_CHECKS) {
+          } else if (entry.name == AIRBYTE_CSP_CHECKS) {
             foundCspChecksYaml = true
           }
         }
@@ -207,17 +196,6 @@ private fun mockDiagnosticToolHandler(withNodes: Boolean): DiagnosticToolHandler
       every { check() } returns CheckResult(Storage(StorageType.LOCAL, emptyList()))
     }
 
-  val instanceConfigurationHandler: InstanceConfigurationHandler =
-    mockk {
-      every { licenseInfo() } returns
-        LicenseInfoResponse()
-          .edition(
-            "pro",
-          ).licenseStatus(LicenseStatus.PRO)
-          .expirationDate(OffsetDateTime.now().plusDays(10).toEpochSecond())
-          .usedNodes(2)
-    }
-
   val kubernetesClient: KubernetesClient = mockk {}
   val kubernetesClientPermissionHelper: KubernetesClientPermissionHelper = mockk {}
 
@@ -228,7 +206,6 @@ private fun mockDiagnosticToolHandler(withNodes: Boolean): DiagnosticToolHandler
       sourceService,
       destinationService,
       actorDefinitionVersionHelper,
-      instanceConfigurationHandler,
       kubernetesClient,
       kubernetesClientPermissionHelper,
       cspChecker,

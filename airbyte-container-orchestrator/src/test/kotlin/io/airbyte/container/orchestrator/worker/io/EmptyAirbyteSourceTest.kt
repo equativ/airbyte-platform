@@ -1,11 +1,10 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.worker.io
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.collect.Lists
 import io.airbyte.commons.json.Jsons
 import io.airbyte.config.AirbyteStream
 import io.airbyte.config.ConfiguredAirbyteCatalog
@@ -40,7 +39,7 @@ private fun getAirbyteStream(name: String): AirbyteStream =
 private val AIRBYTE_CATALOG: ConfiguredAirbyteCatalog =
   ConfiguredAirbyteCatalog()
     .withStreams(
-      Lists.newArrayList<ConfiguredAirbyteStream>(
+      listOf(
         ConfiguredAirbyteStream(getAirbyteStream("a"), SyncMode.INCREMENTAL, DestinationSyncMode.APPEND),
         ConfiguredAirbyteStream(getAirbyteStream("b"), SyncMode.INCREMENTAL, DestinationSyncMode.APPEND),
         ConfiguredAirbyteStream(getAirbyteStream("c"), SyncMode.INCREMENTAL, DestinationSyncMode.APPEND),
@@ -56,7 +55,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testLegacy() {
     emptyAirbyteSource.start(sourceConfig = WorkerSourceConfig(), jobRoot = null, connectionId = null)
 
@@ -64,7 +62,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testLegacyWithEmptyConfig() {
     emptyAirbyteSource.start(
       sourceConfig =
@@ -78,7 +75,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testLegacyWithWrongConfigFormat() {
     emptyAirbyteSource.start(
       sourceConfig =
@@ -93,7 +89,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testEmptyListOfStreams() {
     val resetSourceConfiguration =
       ResetSourceConfiguration()
@@ -116,7 +111,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testGlobal() {
     val streamDescriptors = getProtocolStreamDescriptorFromName(mutableListOf("a", "b", "c"))
     val expectedStreamDescriptors = streamDescriptors.map { obj: StreamDescriptor -> obj.toProtocol() }.toList()
@@ -175,7 +169,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testGlobalPartial() {
     val notResetStreamName = "c"
 
@@ -224,7 +217,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testGlobalNewStream() {
     val newStream = "c"
 
@@ -275,7 +267,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testPerStream() {
     val streamDescriptors = getProtocolStreamDescriptorFromName(mutableListOf("a", "b", "c"))
 
@@ -301,7 +292,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testPerStreamCustomFormat() {
     emptyAirbyteSource = EmptyAirbyteSource(true)
 
@@ -329,7 +319,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testPerStreamWithExtraState() {
     // This should never happen but nothing keeps us from processing the reset and not fail
     val streamDescriptors = getProtocolStreamDescriptorFromName(mutableListOf("a", "b", "c", "d"))
@@ -356,7 +345,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testPerStreamWithMissingState() {
     val newStream = "c"
 
@@ -417,7 +405,6 @@ internal class EmptyAirbyteSourceTest {
   // If there are extra streams to reset that do not exist in the Catalog, the reset should work
   // properly with all streams being reset
   @Test
-  @Throws(Exception::class)
   fun testLegacyWithResettingExtraStreamNotInCatalog() {
     val streamsToResetWithExtra = getConfigStreamDescriptorFromName(mutableListOf("a", "b", "c", "d"))
 
@@ -461,7 +448,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testLegacyWithNewConfig() {
     val streamsToReset = getConfigStreamDescriptorFromName(mutableListOf("a", "b", "c"))
 
@@ -505,7 +491,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testLegacyWithNewConfigWithCustomFormat() {
     emptyAirbyteSource = EmptyAirbyteSource(true)
     val streamsToReset = getConfigStreamDescriptorFromName(mutableListOf("a", "b", "c"))
@@ -548,7 +533,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun testLegacyWithNullState() {
     val streamsToReset = getConfigStreamDescriptorFromName(mutableListOf("a", "b", "c"))
 
@@ -701,7 +685,6 @@ internal class EmptyAirbyteSourceTest {
   }
 
   @Test
-  @Throws(Exception::class)
   fun emptyLegacyStateShouldNotEmitState() {
     val streamDescriptor = StreamDescriptor().withName("test").withNamespace("schema")
     val resetSourceConfiguration =

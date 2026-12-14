@@ -1,9 +1,10 @@
-# if Cloud or Pro/Enterprise, render the keycloak StatefulSet template.
-{{- if or (eq .Values.global.edition "cloud") (eq .Values.global.edition "enterprise") }}
+# If Cloud, render the keycloak StatefulSet template.
+{{- if eq .Values.global.edition "cloud" }}
 {{- if .Values.keycloak.enabled }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
+  namespace: {{ include "airbyte.namespace" . }}
   name: {{ .Release.Name }}-keycloak
   labels:
     {{- include "airbyte.labels" . | nindent 4 }}

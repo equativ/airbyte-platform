@@ -4,12 +4,12 @@ micronaut:
 
 airbyte:
   edition: COMMUNITY
-  role: ${AIRBYTE_ROLE:}
   version: 0.4128173.0
   acceptance:
     test:
       enabled: false
-  config-dir: src/test/resources/files
+  connector:
+    config-dir: src/test/resources/files
   control:
     plane:
       auth-endpoint: ""

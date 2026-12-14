@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.workload.launcher.metrics
@@ -23,6 +23,8 @@ class MeterFilterFactory {
         Tag.of(MetricTags.DATA_PLANE_NAME_TAG, UNDEFINED),
         Tag.of(MetricTags.DATA_PLANE_GROUP_TAG, UNDEFINED),
         Tag.of(MetricTags.DATA_PLANE_GROUP_NAME_TAG, UNDEFINED),
+        Tag.of(MetricTags.DATA_PLANE_VISIBILITY, UNDEFINED),
+        Tag.of(MetricTags.DATA_PLANE_ORG_ID, UNDEFINED),
       ),
     )
 

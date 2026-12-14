@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.config.specs
 
 import com.fasterxml.jackson.databind.JsonNode
-import com.google.common.annotations.VisibleForTesting
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.commons.constants.AirbyteCatalogConstants
 import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.version.AirbyteProtocolVersion
@@ -15,10 +15,11 @@ import io.airbyte.config.Configs.AirbyteEdition
 import io.airbyte.config.ConnectorRegistry
 import io.airbyte.config.ConnectorRegistryDestinationDefinition
 import io.airbyte.config.ConnectorRegistrySourceDefinition
+import io.airbyte.micronaut.runtime.AirbyteConfig
+import io.airbyte.micronaut.runtime.AirbyteConnectorRegistryConfig
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.micronaut.cache.annotation.CacheConfig
 import io.micronaut.cache.annotation.Cacheable
-import io.micronaut.context.annotation.Value
 import io.micronaut.http.HttpHeaders
 import io.micronaut.http.MediaType
 import jakarta.inject.Singleton
@@ -47,9 +48,8 @@ import java.util.zip.ZipInputStream
 @Singleton
 @CacheConfig("remote-definitions-provider")
 open class RemoteDefinitionsProvider(
-  @Value("\${airbyte.connector-registry.remote.base-url}") remoteRegistryBaseUrl: String?,
-  airbyteEdition: AirbyteEdition,
-  @Value("\${airbyte.connector-registry.remote.timeout-ms}") remoteCatalogTimeoutMs: Long,
+  airbyteConfig: AirbyteConfig,
+  airbyteConnectorRegistryConfig: AirbyteConnectorRegistryConfig,
 ) : DefinitionsProvider {
   private val okHttpClient: OkHttpClient
 
@@ -70,20 +70,16 @@ open class RemoteDefinitionsProvider(
   }
 
   init {
-    val remoteRegistryBaseUrlUri = parsedRemoteRegistryBaseUrlOrDefault(remoteRegistryBaseUrl)
+    val remoteRegistryBaseUrlUri = parsedRemoteRegistryBaseUrlOrDefault(airbyteConnectorRegistryConfig.remote.baseUrl)
 
     this.remoteRegistryBaseUrl = remoteRegistryBaseUrlUri
-    this.airbyteEdition = airbyteEdition
+    this.airbyteEdition = airbyteConfig.edition
     this.okHttpClient =
       OkHttpClient
         .Builder()
-        .callTimeout(Duration.ofMillis(remoteCatalogTimeoutMs))
+        .callTimeout(Duration.ofMillis(airbyteConnectorRegistryConfig.remote.timeoutMs))
         .build()
-    log.info(
-      "Created remote definitions provider for URL '{}' and registry '{}'...",
-      remoteRegistryBaseUrlUri,
-      getRegistryName(airbyteEdition),
-    )
+    log.info { "Created remote definitions provider for URL '$remoteRegistryBaseUrlUri' and registry '${getRegistryName(airbyteEdition)}'..." }
   }
 
   private fun getSourceDefinitionsMap(): Map<UUID, ConnectorRegistrySourceDefinition> {
@@ -116,7 +112,6 @@ open class RemoteDefinitionsProvider(
     )
   }
 
-  @Throws(RegistryDefinitionNotFoundException::class)
   override fun getSourceDefinition(definitionId: UUID): ConnectorRegistrySourceDefinition {
     val definition =
       getSourceDefinitionsMap()[definitionId]
@@ -143,7 +138,6 @@ open class RemoteDefinitionsProvider(
 
   override fun getSourceDefinitions(): List<ConnectorRegistrySourceDefinition> = ArrayList(getSourceDefinitionsMap().values)
 
-  @Throws(RegistryDefinitionNotFoundException::class)
   override fun getDestinationDefinition(definitionId: UUID): ConnectorRegistryDestinationDefinition {
     val definition =
       getDestinationDefinitionsMap()[definitionId]
@@ -170,7 +164,7 @@ open class RemoteDefinitionsProvider(
 
   override fun getDestinationDefinitions(): List<ConnectorRegistryDestinationDefinition> = ArrayList(getDestinationDefinitionsMap().values)
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getRemoteRegistryUrlForPath(path: String): URL {
     try {
       return remoteRegistryBaseUrl.resolve(path).toURL()
@@ -179,11 +173,11 @@ open class RemoteDefinitionsProvider(
     }
   }
 
-  @get:VisibleForTesting
+  @get:InternalForTesting
   val registryPath: String
     get() = String.format("registries/v0/%s_registry.json", getRegistryName(airbyteEdition))
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getRegistryEntryPath(
     connectorRepository: String?,
     version: String?,
@@ -206,8 +200,8 @@ open class RemoteDefinitionsProvider(
 
     try {
       okHttpClient.newCall(request).execute().use { response ->
-        if (response.isSuccessful && response.body != null) {
-          val responseBody = response.body!!.string()
+        if (response.isSuccessful) {
+          val responseBody = response.body.string()
           log.info { "Fetched latest remote definitions (${responseBody.hashCode()})" }
           return Jsons.deserialize(responseBody, ConnectorRegistry::class.java)
         } else {
@@ -219,7 +213,7 @@ open class RemoteDefinitionsProvider(
     }
   }
 
-  @VisibleForTesting
+  @InternalForTesting
   fun getConnectorRegistryEntryJson(
     connectorName: String?,
     version: String?,
@@ -236,10 +230,10 @@ open class RemoteDefinitionsProvider(
       okHttpClient.newCall(request).execute().use { response ->
         return if (response.code == NOT_FOUND) {
           Optional.empty()
-        } else if (response.isSuccessful && response.body != null) {
+        } else if (response.isSuccessful) {
           Optional.of(
             Jsons.deserialize(
-              response.body!!.string(),
+              response.body.string(),
             ),
           )
         } else {
@@ -248,6 +242,65 @@ open class RemoteDefinitionsProvider(
       }
     } catch (e: IOException) {
       throw RuntimeException(String.format("Failed to fetch connector registry entry for %s:%s", connectorName, version), e)
+    }
+  }
+
+  /**
+   * Retrieves the live documentation for a connector directly from GitHub.
+   * This fetches the latest docs from the airbyte repo's master branch, which is the source
+   * of truth for docs.airbyte.com. This ensures users see the most up-to-date documentation
+   * even if the connector hasn't been republished.
+   *
+   * The documentationUrl field from ActorDefinitionVersion is used as the primary source
+   * to derive the GitHub path. This is more reliable than parsing docker repository names
+   * since it uses the same URL that docs.airbyte.com uses.
+   *
+   * @param documentationUrl The documentation URL from ActorDefinitionVersion (e.g., "https://docs.airbyte.com/integrations/sources/postgres")
+   * @return Optional containing the live doc if it can be found, or empty otherwise.
+   */
+  fun getLiveConnectorDocumentation(documentationUrl: String?): Optional<String> {
+    if (documentationUrl == null) {
+      return Optional.empty()
+    }
+
+    val relativePath = extractPathFromDocumentationUrl(documentationUrl)
+    if (relativePath == null) {
+      log.debug { "Could not extract path from documentationUrl: $documentationUrl" }
+      return Optional.empty()
+    }
+
+    val githubDocUrl = "$GITHUB_DOCS_BASE_URL/$relativePath.md"
+    return fetchDocFromUrl(githubDocUrl)
+  }
+
+  /**
+   * Fetches documentation from a GitHub URL.
+   * Returns Optional.empty() on 404 or any error (to allow fallback to next path or registry).
+   */
+  private fun fetchDocFromUrl(githubDocUrl: String): Optional<String> {
+    val request =
+      Request
+        .Builder()
+        .url(githubDocUrl)
+        .header(HttpHeaders.ACCEPT, MediaType.TEXT_PLAIN)
+        .build()
+
+    try {
+      okHttpClient.newCall(request).execute().use { response ->
+        return if (response.code == NOT_FOUND) {
+          log.debug { "Live documentation not found at $githubDocUrl" }
+          Optional.empty()
+        } else if (response.isSuccessful) {
+          log.info { "Successfully fetched live documentation from $githubDocUrl" }
+          Optional.of(response.body.string())
+        } else {
+          log.warn { "Failed to fetch live documentation from $githubDocUrl: ${response.code} ${response.message}" }
+          Optional.empty()
+        }
+      }
+    } catch (e: IOException) {
+      log.warn(e) { "Error fetching live documentation from $githubDocUrl" }
+      return Optional.empty()
     }
   }
 
@@ -272,8 +325,8 @@ open class RemoteDefinitionsProvider(
       okHttpClient.newCall(request).execute().use { response ->
         return if (response.code == NOT_FOUND) {
           Optional.empty()
-        } else if (response.isSuccessful && response.body != null) {
-          Optional.of(response.body!!.string())
+        } else if (response.isSuccessful) {
+          Optional.of(response.body.string())
         } else {
           throw IOException(formatStatusCodeException("getConnectorDocumentation", response))
         }
@@ -307,8 +360,8 @@ open class RemoteDefinitionsProvider(
       okHttpClient.newCall(request).execute().use { response ->
         if (response.code == NOT_FOUND) {
           return Optional.empty()
-        } else if (response.isSuccessful && response.body != null) {
-          val manifestYamlContent = response.body!!.string()
+        } else if (response.isSuccessful) {
+          val manifestYamlContent = response.body.string()
           return Optional.of(Yamls.deserialize(manifestYamlContent))
         } else {
           throw IOException(formatStatusCodeException("getConnectorManifest", response))
@@ -343,8 +396,8 @@ open class RemoteDefinitionsProvider(
       okHttpClient.newCall(request).execute().use { response ->
         return if (response.code == NOT_FOUND) {
           Optional.empty()
-        } else if (response.isSuccessful && response.body != null) {
-          extractFileContentFromZip(response.body!!.bytes(), CUSTOM_COMPONENTS_FILE_NAME)
+        } else if (response.isSuccessful) {
+          extractFileContentFromZip(response.body.bytes(), CUSTOM_COMPONENTS_FILE_NAME)
         } else {
           throw IOException(formatStatusCodeException("getConnectorCustomComponents", response))
         }
@@ -365,7 +418,6 @@ open class RemoteDefinitionsProvider(
    * @return Optional containing the file contents if found, empty otherwise
    * @throws IOException if there is an error reading the zip file
    */
-  @Throws(IOException::class)
   private fun extractFileContentFromZip(
     zipBytes: ByteArray,
     fileName: String,
@@ -378,7 +430,6 @@ open class RemoteDefinitionsProvider(
   /**
    * Finds and extracts a specific file from a ZipInputStream.
    */
-  @Throws(IOException::class)
   private fun findAndExtractFile(
     zipStream: ZipInputStream,
     fileName: String,
@@ -397,7 +448,6 @@ open class RemoteDefinitionsProvider(
   /**
    * Reads a stream into a String using UTF-8 encoding.
    */
-  @Throws(IOException::class)
   private fun readStreamToString(inputStream: InputStream): String {
     val outputStream = ByteArrayOutputStream()
     inputStream.transferTo(outputStream)
@@ -414,29 +464,59 @@ open class RemoteDefinitionsProvider(
 
     private const val NOT_FOUND = 404
     private const val CUSTOM_COMPONENTS_FILE_NAME = "components.py"
+    private const val GITHUB_DOCS_BASE_URL = "https://raw.githubusercontent.com/airbytehq/airbyte/master/docs/integrations"
+
+    /**
+     * Extracts the relative path from a docs.airbyte.com documentation URL.
+     * For example:
+     * - "https://docs.airbyte.com/integrations/sources/postgres" -> "sources/postgres"
+     * - "https://docs.airbyte.com/integrations/enterprise-connectors/source-oracle-enterprise" -> "enterprise-connectors/source-oracle-enterprise"
+     *
+     * Returns null if the URL is not a valid docs.airbyte.com integrations URL.
+     */
+    @JvmStatic
+    @InternalForTesting
+    fun extractPathFromDocumentationUrl(documentationUrl: String): String? =
+      try {
+        val uri = java.net.URI(documentationUrl)
+        if (uri.host != "docs.airbyte.com") {
+          null
+        } else {
+          val rawPath = uri.path.removePrefix("/")
+          if (!rawPath.startsWith("integrations/")) {
+            null
+          } else {
+            // "integrations/sources/postgres" -> "sources/postgres"
+            rawPath.removePrefix("integrations/")
+          }
+        }
+      } catch (e: java.net.URISyntaxException) {
+        log.warn(e) { "Invalid documentationUrl: $documentationUrl" }
+        null
+      }
 
     @JvmStatic
     fun getRegistryName(airbyteEdition: AirbyteEdition): String =
       when (airbyteEdition) {
-        AirbyteEdition.COMMUNITY, AirbyteEdition.ENTERPRISE -> "oss"
+        AirbyteEdition.COMMUNITY -> "oss"
         AirbyteEdition.CLOUD -> "cloud"
       }
 
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun getDocPath(
       connectorRepository: String?,
       version: String?,
     ): String = String.format("metadata/%s/%s/doc.md", connectorRepository, version)
 
     @JvmStatic
-    @VisibleForTesting
+    @InternalForTesting
     fun getManifestPath(
       connectorRepository: String?,
       version: String?,
     ): String = String.format("metadata/%s/%s/manifest.yaml", connectorRepository, version)
 
-    @VisibleForTesting
+    @InternalForTesting
     fun getComponentsZipPath(
       connectorRepository: String?,
       version: String?,

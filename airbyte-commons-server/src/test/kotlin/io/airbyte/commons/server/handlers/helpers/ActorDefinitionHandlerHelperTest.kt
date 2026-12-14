@@ -1,11 +1,11 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers.helpers
 
-import io.airbyte.api.model.generated.ActorDefinitionVersionBreakingChanges
-import io.airbyte.api.model.generated.DeadlineAction
+import io.airbyte.api.server.generated.models.ActorDefinitionVersionBreakingChanges
+import io.airbyte.api.server.generated.models.DeadlineAction
 import io.airbyte.commons.json.Jsons.clone
 import io.airbyte.commons.server.converters.ApiPojoConverters
 import io.airbyte.commons.server.errors.UnsupportedProtocolVersionException
@@ -26,11 +26,18 @@ import io.airbyte.config.SupportLevel
 import io.airbyte.config.VersionBreakingChange
 import io.airbyte.config.helpers.ConnectorRegistryConverters.toActorDefinitionBreakingChanges
 import io.airbyte.config.helpers.FieldGenerator
+import io.airbyte.config.init.AirbyteCompatibleConnectorsValidator
+import io.airbyte.config.init.ConnectorPlatformCompatibilityValidationResult
 import io.airbyte.config.persistence.ActorDefinitionVersionResolver
 import io.airbyte.config.specs.RemoteDefinitionsProvider
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.micronaut.http.uri.UriBuilder
+import io.mockk.Called
+import io.mockk.confirmVerified
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
@@ -38,10 +45,6 @@ import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.mockito.Mockito
-import org.mockito.kotlin.anyOrNull
-import org.mockito.kotlin.eq
-import java.io.IOException
 import java.net.URI
 import java.time.LocalDate
 import java.util.Optional
@@ -57,11 +60,13 @@ internal class ActorDefinitionHandlerHelperTest {
 
   @BeforeEach
   fun setUp() {
-    synchronousSchedulerClient = Mockito.mock(SynchronousSchedulerClient::class.java)
+    val compatibleConnectorsValidator = mockk<AirbyteCompatibleConnectorsValidator>()
+    every { compatibleConnectorsValidator.validate(any(), any()) } returns ConnectorPlatformCompatibilityValidationResult(true, null)
+    synchronousSchedulerClient = mockk<SynchronousSchedulerClient>()
     val protocolVersionRange = AirbyteProtocolVersionRange(Version("0.0.0"), Version("0.3.0"))
-    actorDefinitionVersionResolver = Mockito.mock(ActorDefinitionVersionResolver::class.java)
-    remoteDefinitionsProvider = Mockito.mock(RemoteDefinitionsProvider::class.java)
-    actorDefinitionService = Mockito.mock(ActorDefinitionService::class.java)
+    actorDefinitionVersionResolver = mockk<ActorDefinitionVersionResolver>()
+    remoteDefinitionsProvider = mockk<RemoteDefinitionsProvider>()
+    actorDefinitionService = mockk<ActorDefinitionService>()
     actorDefinitionHandlerHelper =
       ActorDefinitionHandlerHelper(
         synchronousSchedulerClient,
@@ -70,6 +75,7 @@ internal class ActorDefinitionHandlerHelperTest {
         remoteDefinitionsProvider,
         actorDefinitionService,
         apiPojoConverters,
+        compatibleConnectorsValidator,
       )
   }
 
@@ -77,22 +83,19 @@ internal class ActorDefinitionHandlerHelperTest {
   internal inner class TestDefaultDefinitionVersionFromCreate {
     @Test
     @DisplayName("The ActorDefinitionVersion created fromCreate should always be custom")
-    @Throws(IOException::class)
     fun testDefaultDefinitionVersionFromCreate() {
-      Mockito
-        .`when`(
-          synchronousSchedulerClient.createGetSpecJob(
-            getDockerImageForTag(
-              DOCKER_IMAGE_TAG,
-            ),
-            true,
-            WORKSPACE_ID,
+      every {
+        synchronousSchedulerClient.createGetSpecJob(
+          getDockerImageForTag(
+            DOCKER_IMAGE_TAG,
           ),
-        ).thenReturn(
-          SynchronousResponse(
-            ConnectorSpecification().withProtocolVersion(VALID_PROTOCOL_VERSION),
-            mock(ConfigType.GET_SPEC),
-          ),
+          true,
+          WORKSPACE_ID,
+        )
+      } returns
+        SynchronousResponse(
+          ConnectorSpecification().withProtocolVersion(VALID_PROTOCOL_VERSION),
+          mock(ConfigType.GET_SPEC),
         )
 
       val expectedNewVersion =
@@ -114,35 +117,29 @@ internal class ActorDefinitionHandlerHelperTest {
           DOCUMENTATION_URL,
           WORKSPACE_ID,
         )
-      Mockito
-        .verify(synchronousSchedulerClient)
-        .createGetSpecJob(getDockerImageForTag(DOCKER_IMAGE_TAG), true, WORKSPACE_ID)
+      verify { synchronousSchedulerClient.createGetSpecJob(getDockerImageForTag(DOCKER_IMAGE_TAG), true, WORKSPACE_ID) }
       Assertions.assertEquals(expectedNewVersion, newVersion)
 
-      Mockito.verifyNoMoreInteractions(synchronousSchedulerClient)
-      Mockito.verifyNoInteractions(actorDefinitionVersionResolver, remoteDefinitionsProvider)
+      confirmVerified(synchronousSchedulerClient)
+      verify { actorDefinitionVersionResolver wasNot Called }
+      verify { remoteDefinitionsProvider wasNot Called }
     }
 
     @Test
     @DisplayName("Creating an ActorDefinitionVersion from create with an invalid protocol version should throw an exception")
-    @Throws(
-      IOException::class,
-    )
     fun testDefaultDefinitionVersionFromCreateInvalidProtocolVersionThrows() {
-      Mockito
-        .`when`(
-          synchronousSchedulerClient.createGetSpecJob(
-            getDockerImageForTag(
-              DOCKER_IMAGE_TAG,
-            ),
-            true,
-            WORKSPACE_ID,
+      every {
+        synchronousSchedulerClient.createGetSpecJob(
+          getDockerImageForTag(
+            DOCKER_IMAGE_TAG,
           ),
-        ).thenReturn(
-          SynchronousResponse(
-            ConnectorSpecification().withProtocolVersion(INVALID_PROTOCOL_VERSION),
-            mock(ConfigType.GET_SPEC),
-          ),
+          true,
+          WORKSPACE_ID,
+        )
+      } returns
+        SynchronousResponse(
+          ConnectorSpecification().withProtocolVersion(INVALID_PROTOCOL_VERSION),
+          mock(ConfigType.GET_SPEC),
         )
 
       Assertions.assertThrows(
@@ -155,38 +152,32 @@ internal class ActorDefinitionHandlerHelperTest {
           WORKSPACE_ID,
         )
       }
-      Mockito
-        .verify(synchronousSchedulerClient)
-        .createGetSpecJob(getDockerImageForTag(DOCKER_IMAGE_TAG), true, WORKSPACE_ID)
+      verify { synchronousSchedulerClient.createGetSpecJob(getDockerImageForTag(DOCKER_IMAGE_TAG), true, WORKSPACE_ID) }
 
-      Mockito.verifyNoMoreInteractions(synchronousSchedulerClient)
-      Mockito.verifyNoInteractions(actorDefinitionVersionResolver, remoteDefinitionsProvider)
+      confirmVerified(synchronousSchedulerClient)
+      verify { actorDefinitionVersionResolver wasNot Called }
+      verify { remoteDefinitionsProvider wasNot Called }
     }
   }
 
   @Nested
   internal inner class TestDefaultDefinitionVersionFromUpdate {
     @BeforeEach
-    @Throws(IOException::class)
     fun setUp() {
       // default version resolver to not have the new version already
-      Mockito
-        .`when`(
-          actorDefinitionVersionResolver.resolveVersionForTag(
-            eq(actorDefinitionVersion.getActorDefinitionId()),
-            eq(ActorType.SOURCE),
-            eq(actorDefinitionVersion.getDockerRepository()),
-            anyOrNull(),
-          ),
-        ).thenReturn(Optional.empty())
+      every {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          actorDefinitionVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          actorDefinitionVersion.getDockerRepository(),
+          any(),
+        )
+      } returns Optional.empty()
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     @DisplayName("Creating an ActorDefinitionVersion from update with a new version gets a new spec and new protocol version")
-    @Throws(
-      IOException::class,
-    )
     fun testDefaultDefinitionVersionFromUpdateNewVersion(isCustomConnector: Boolean) {
       val previousDefaultVersion: ActorDefinitionVersion = actorDefinitionVersion
       val newDockerImageTag = "newTag"
@@ -195,18 +186,16 @@ internal class ActorDefinitionHandlerHelperTest {
       val newSpec =
         ConnectorSpecification().withProtocolVersion(newValidProtocolVersion).withAdditionalProperty(SPEC_KEY, "new")
 
-      Mockito
-        .`when`(
-          synchronousSchedulerClient.createGetSpecJob(
-            newDockerImage,
-            isCustomConnector,
-            WORKSPACE_ID,
-          ),
-        ).thenReturn(
-          SynchronousResponse(
-            newSpec,
-            mock(ConfigType.GET_SPEC),
-          ),
+      every {
+        synchronousSchedulerClient.createGetSpecJob(
+          newDockerImage,
+          isCustomConnector,
+          WORKSPACE_ID,
+        )
+      } returns
+        SynchronousResponse(
+          newSpec,
+          mock(ConfigType.GET_SPEC),
         )
 
       val newVersion =
@@ -218,41 +207,39 @@ internal class ActorDefinitionHandlerHelperTest {
           WORKSPACE_ID,
         )
 
-      Mockito.verify(actorDefinitionVersionResolver).resolveVersionForTag(
-        previousDefaultVersion.getActorDefinitionId(),
-        ActorType.SOURCE,
-        previousDefaultVersion.getDockerRepository(),
-        newDockerImageTag,
-      )
-      Mockito.verify(synchronousSchedulerClient).createGetSpecJob(newDockerImage, isCustomConnector, WORKSPACE_ID)
+      verify {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          previousDefaultVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          previousDefaultVersion.getDockerRepository(),
+          newDockerImageTag,
+        )
+      }
+      verify { synchronousSchedulerClient.createGetSpecJob(newDockerImage, isCustomConnector, WORKSPACE_ID) }
 
       Assertions.assertNotEquals(previousDefaultVersion, newVersion)
       Assertions.assertEquals(newSpec, newVersion.getSpec())
       Assertions.assertEquals(newValidProtocolVersion, newVersion.getProtocolVersion())
 
-      Mockito.verifyNoMoreInteractions(synchronousSchedulerClient, actorDefinitionVersionResolver)
-      Mockito.verifyNoInteractions(remoteDefinitionsProvider)
+      confirmVerified(synchronousSchedulerClient, actorDefinitionVersionResolver)
+      verify { remoteDefinitionsProvider wasNot Called }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     @DisplayName("If the 'new' version has the same dockerImageTag, we don't attempt to fetch a new spec")
-    @Throws(
-      IOException::class,
-    )
     fun testDefaultDefinitionVersionFromUpdateSameVersion(isCustomConnector: Boolean) {
       val previousDefaultVersion: ActorDefinitionVersion = actorDefinitionVersion
       val newDockerImageTag = previousDefaultVersion.getDockerImageTag()
 
-      Mockito
-        .`when`(
-          actorDefinitionVersionResolver.resolveVersionForTag(
-            previousDefaultVersion.getActorDefinitionId(),
-            ActorType.SOURCE,
-            previousDefaultVersion.getDockerRepository(),
-            newDockerImageTag,
-          ),
-        ).thenReturn(Optional.of(previousDefaultVersion))
+      every {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          previousDefaultVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          previousDefaultVersion.getDockerRepository(),
+          newDockerImageTag,
+        )
+      } returns Optional.of(previousDefaultVersion)
 
       val newVersion =
         actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
@@ -263,23 +250,25 @@ internal class ActorDefinitionHandlerHelperTest {
           WORKSPACE_ID,
         )
 
-      Mockito.verify(actorDefinitionVersionResolver).resolveVersionForTag(
-        previousDefaultVersion.getActorDefinitionId(),
-        ActorType.SOURCE,
-        previousDefaultVersion.getDockerRepository(),
-        newDockerImageTag,
-      )
+      verify {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          previousDefaultVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          previousDefaultVersion.getDockerRepository(),
+          newDockerImageTag,
+        )
+      }
 
       Assertions.assertEquals(previousDefaultVersion, newVersion)
 
-      Mockito.verifyNoMoreInteractions(actorDefinitionVersionResolver)
-      Mockito.verifyNoInteractions(synchronousSchedulerClient, remoteDefinitionsProvider)
+      confirmVerified(actorDefinitionVersionResolver)
+      verify { synchronousSchedulerClient wasNot Called }
+      verify { remoteDefinitionsProvider wasNot Called }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     @DisplayName("Always fetch specs for dev versions")
-    @Throws(IOException::class)
     fun testDefaultDefinitionVersionFromUpdateSameDevVersion(isCustomConnector: Boolean) {
       val previousDefaultVersion = clone(actorDefinitionVersion).withDockerImageTag(DEV)
       val newDockerImageTag: String = DEV
@@ -288,18 +277,16 @@ internal class ActorDefinitionHandlerHelperTest {
 
       val newSpec =
         ConnectorSpecification().withProtocolVersion(newValidProtocolVersion).withAdditionalProperty(SPEC_KEY, "new")
-      Mockito
-        .`when`(
-          synchronousSchedulerClient.createGetSpecJob(
-            newDockerImage,
-            isCustomConnector,
-            WORKSPACE_ID,
-          ),
-        ).thenReturn(
-          SynchronousResponse(
-            newSpec,
-            mock(ConfigType.GET_SPEC),
-          ),
+      every {
+        synchronousSchedulerClient.createGetSpecJob(
+          newDockerImage,
+          isCustomConnector,
+          WORKSPACE_ID,
+        )
+      } returns
+        SynchronousResponse(
+          newSpec,
+          mock(ConfigType.GET_SPEC),
         )
 
       val newVersion =
@@ -310,43 +297,40 @@ internal class ActorDefinitionHandlerHelperTest {
           isCustomConnector,
           WORKSPACE_ID,
         )
-      Mockito.verify(actorDefinitionVersionResolver).resolveVersionForTag(
-        previousDefaultVersion.getActorDefinitionId(),
-        ActorType.SOURCE,
-        previousDefaultVersion.getDockerRepository(),
-        newDockerImageTag,
-      )
+      verify {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          previousDefaultVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          previousDefaultVersion.getDockerRepository(),
+          newDockerImageTag,
+        )
+      }
 
       Assertions.assertEquals(previousDefaultVersion.getDockerImageTag(), newVersion.getDockerImageTag())
       Assertions.assertNotEquals(previousDefaultVersion, newVersion)
-      Mockito.verify(synchronousSchedulerClient).createGetSpecJob(newDockerImage, isCustomConnector, WORKSPACE_ID)
+      verify { synchronousSchedulerClient.createGetSpecJob(newDockerImage, isCustomConnector, WORKSPACE_ID) }
 
-      Mockito.verifyNoMoreInteractions(synchronousSchedulerClient, actorDefinitionVersionResolver)
-      Mockito.verifyNoInteractions(remoteDefinitionsProvider)
+      confirmVerified(synchronousSchedulerClient, actorDefinitionVersionResolver)
+      verify { remoteDefinitionsProvider wasNot Called }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     @DisplayName("Creating an ActorDefinitionVersion from update with an invalid protocol version should throw an exception")
-    @Throws(
-      IOException::class,
-    )
     fun testDefaultDefinitionVersionFromUpdateInvalidProtocolVersion(isCustomConnector: Boolean) {
       val previousDefaultVersion: ActorDefinitionVersion = actorDefinitionVersion
       val newDockerImageTag = "newTag"
       val newDockerImage = getDockerImageForTag(newDockerImageTag)
-      Mockito
-        .`when`(
-          synchronousSchedulerClient.createGetSpecJob(
-            newDockerImage,
-            isCustomConnector,
-            WORKSPACE_ID,
-          ),
-        ).thenReturn(
-          SynchronousResponse(
-            ConnectorSpecification().withProtocolVersion(INVALID_PROTOCOL_VERSION),
-            mock(ConfigType.GET_SPEC),
-          ),
+      every {
+        synchronousSchedulerClient.createGetSpecJob(
+          newDockerImage,
+          isCustomConnector,
+          WORKSPACE_ID,
+        )
+      } returns
+        SynchronousResponse(
+          ConnectorSpecification().withProtocolVersion(INVALID_PROTOCOL_VERSION),
+          mock(ConfigType.GET_SPEC),
         )
 
       Assertions.assertThrows(
@@ -360,24 +344,23 @@ internal class ActorDefinitionHandlerHelperTest {
           WORKSPACE_ID,
         )
       }
-      Mockito.verify(actorDefinitionVersionResolver).resolveVersionForTag(
-        previousDefaultVersion.getActorDefinitionId(),
-        ActorType.SOURCE,
-        previousDefaultVersion.getDockerRepository(),
-        newDockerImageTag,
-      )
-      Mockito.verify(synchronousSchedulerClient).createGetSpecJob(newDockerImage, isCustomConnector, WORKSPACE_ID)
+      verify {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          previousDefaultVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          previousDefaultVersion.getDockerRepository(),
+          newDockerImageTag,
+        )
+      }
+      verify { synchronousSchedulerClient.createGetSpecJob(newDockerImage, isCustomConnector, WORKSPACE_ID) }
 
-      Mockito.verifyNoMoreInteractions(synchronousSchedulerClient, actorDefinitionVersionResolver)
-      Mockito.verifyNoInteractions(remoteDefinitionsProvider)
+      confirmVerified(synchronousSchedulerClient, actorDefinitionVersionResolver)
+      verify { remoteDefinitionsProvider wasNot Called }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     @DisplayName("Creating an ActorDefinitionVersion from update should return an already existing one from db/remote before creating a new one")
-    @Throws(
-      IOException::class,
-    )
     fun testDefaultDefinitionVersionFromUpdateVersionResolved(isCustomConnector: Boolean) {
       val previousDefaultVersion: ActorDefinitionVersion = actorDefinitionVersion
 
@@ -387,15 +370,14 @@ internal class ActorDefinitionHandlerHelperTest {
           .withDockerImageTag(newDockerImageTag)
           .withSpec(ConnectorSpecification().withProtocolVersion(VALID_PROTOCOL_VERSION).withAdditionalProperty(SPEC_KEY, "existing"))
 
-      Mockito
-        .`when`(
-          actorDefinitionVersionResolver.resolveVersionForTag(
-            ACTOR_DEFINITION_ID,
-            ActorType.SOURCE,
-            DOCKER_REPOSITORY,
-            newDockerImageTag,
-          ),
-        ).thenReturn(Optional.of(oldExistingADV))
+      every {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          ACTOR_DEFINITION_ID,
+          ActorType.SOURCE,
+          DOCKER_REPOSITORY,
+          newDockerImageTag,
+        )
+      } returns Optional.of(oldExistingADV)
 
       val newVersion =
         actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
@@ -405,58 +387,55 @@ internal class ActorDefinitionHandlerHelperTest {
           isCustomConnector,
           WORKSPACE_ID,
         )
-      Mockito.verify(actorDefinitionVersionResolver).resolveVersionForTag(
-        previousDefaultVersion.getActorDefinitionId(),
-        ActorType.SOURCE,
-        previousDefaultVersion.getDockerRepository(),
-        newDockerImageTag,
-      )
+      verify {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          previousDefaultVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          previousDefaultVersion.getDockerRepository(),
+          newDockerImageTag,
+        )
+      }
 
       Assertions.assertEquals(oldExistingADV, newVersion)
 
-      Mockito.verifyNoMoreInteractions(actorDefinitionVersionResolver)
-      Mockito.verifyNoInteractions(synchronousSchedulerClient, remoteDefinitionsProvider)
+      confirmVerified(actorDefinitionVersionResolver)
+      verify { synchronousSchedulerClient wasNot Called }
+      verify { remoteDefinitionsProvider wasNot Called }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [true, false])
     @DisplayName("Re-fetch spec for dev versions resolved from the db")
-    @Throws(
-      IOException::class,
-    )
     fun testUpdateVersionResolvedDevVersion(isCustomConnector: Boolean) {
       val previousDefaultVersion = clone(actorDefinitionVersion).withDockerImageTag(DEV)
       val dockerImage = getDockerImageForTag(DEV)
 
       val newSpec =
         ConnectorSpecification().withProtocolVersion(VALID_PROTOCOL_VERSION).withAdditionalProperty(SPEC_KEY, "new")
-      Mockito
-        .`when`(
-          synchronousSchedulerClient.createGetSpecJob(
-            dockerImage,
-            isCustomConnector,
-            WORKSPACE_ID,
-          ),
-        ).thenReturn(
-          SynchronousResponse(
-            newSpec,
-            mock(ConfigType.GET_SPEC),
-          ),
+      every {
+        synchronousSchedulerClient.createGetSpecJob(
+          dockerImage,
+          isCustomConnector,
+          WORKSPACE_ID,
+        )
+      } returns
+        SynchronousResponse(
+          newSpec,
+          mock(ConfigType.GET_SPEC),
         )
 
       val oldExistingADV =
         clone(actorDefinitionVersion)
           .withSpec(ConnectorSpecification().withProtocolVersion(VALID_PROTOCOL_VERSION).withAdditionalProperty(SPEC_KEY, "existing"))
 
-      Mockito
-        .`when`(
-          actorDefinitionVersionResolver.resolveVersionForTag(
-            ACTOR_DEFINITION_ID,
-            ActorType.SOURCE,
-            DOCKER_REPOSITORY,
-            DEV,
-          ),
-        ).thenReturn(Optional.of(oldExistingADV))
+      every {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          ACTOR_DEFINITION_ID,
+          ActorType.SOURCE,
+          DOCKER_REPOSITORY,
+          DEV,
+        )
+      } returns Optional.of(oldExistingADV)
 
       val newVersion =
         actorDefinitionHandlerHelper.defaultDefinitionVersionFromUpdate(
@@ -466,25 +445,26 @@ internal class ActorDefinitionHandlerHelperTest {
           isCustomConnector,
           WORKSPACE_ID,
         )
-      Mockito.verify(actorDefinitionVersionResolver).resolveVersionForTag(
-        previousDefaultVersion.getActorDefinitionId(),
-        ActorType.SOURCE,
-        previousDefaultVersion.getDockerRepository(),
-        DEV,
-      )
-      Mockito.verify(synchronousSchedulerClient).createGetSpecJob(dockerImage, isCustomConnector, WORKSPACE_ID)
+      verify {
+        actorDefinitionVersionResolver.resolveVersionForTag(
+          previousDefaultVersion.getActorDefinitionId(),
+          ActorType.SOURCE,
+          previousDefaultVersion.getDockerRepository(),
+          DEV,
+        )
+      }
+      verify { synchronousSchedulerClient.createGetSpecJob(dockerImage, isCustomConnector, WORKSPACE_ID) }
 
       Assertions.assertEquals(oldExistingADV.withSpec(newSpec), newVersion)
 
-      Mockito.verifyNoMoreInteractions(actorDefinitionVersionResolver, synchronousSchedulerClient)
-      Mockito.verifyNoInteractions(remoteDefinitionsProvider)
+      confirmVerified(actorDefinitionVersionResolver, synchronousSchedulerClient)
+      verify { remoteDefinitionsProvider wasNot Called }
     }
   }
 
   @Nested
   internal inner class TestGetBreakingChanges {
     @Test
-    @Throws(IOException::class)
     fun testGetBreakingChanges() {
       val sourceRegistryBreakingChanges =
         BreakingChanges().withAdditionalProperty(
@@ -498,13 +478,12 @@ internal class ActorDefinitionHandlerHelperTest {
         clone(connectorRegistrySourceDefinition)
           .withReleases(ConnectorReleasesSource().withBreakingChanges(sourceRegistryBreakingChanges))
 
-      Mockito
-        .`when`(
-          remoteDefinitionsProvider.getSourceDefinitionByVersion(
-            DOCKER_REPOSITORY,
-            LATEST,
-          ),
-        ).thenReturn(Optional.of(sourceDefWithBreakingChanges))
+      every {
+        remoteDefinitionsProvider.getSourceDefinitionByVersion(
+          DOCKER_REPOSITORY,
+          LATEST,
+        )
+      } returns Optional.of(sourceDefWithBreakingChanges)
 
       val breakingChanges: List<ActorDefinitionBreakingChange> =
         actorDefinitionHandlerHelper.getBreakingChanges(
@@ -513,17 +492,17 @@ internal class ActorDefinitionHandlerHelperTest {
         )
       Assertions.assertEquals(toActorDefinitionBreakingChanges(sourceDefWithBreakingChanges), breakingChanges)
 
-      Mockito.verify(remoteDefinitionsProvider).getSourceDefinitionByVersion(DOCKER_REPOSITORY, LATEST)
+      verify { remoteDefinitionsProvider.getSourceDefinitionByVersion(DOCKER_REPOSITORY, LATEST) }
 
-      Mockito.verifyNoMoreInteractions(remoteDefinitionsProvider)
-      Mockito.verifyNoInteractions(synchronousSchedulerClient, actorDefinitionVersionResolver)
+      confirmVerified(remoteDefinitionsProvider)
+      verify { synchronousSchedulerClient wasNot Called }
+      verify { actorDefinitionVersionResolver wasNot Called }
     }
   }
 
   @Nested
   internal inner class TestGetVersionBreakingChanges {
     @Test
-    @Throws(IOException::class)
     fun testGetVersionBreakingChanges() {
       val breakingChangeList =
         listOf(
@@ -542,35 +521,34 @@ internal class ActorDefinitionHandlerHelperTest {
             .withMessage("This is another breaking change"),
         )
 
-      Mockito
-        .`when`(
-          actorDefinitionService.listBreakingChangesForActorDefinitionVersion(
-            actorDefinitionVersion,
-          ),
-        ).thenReturn(breakingChangeList as MutableList<ActorDefinitionBreakingChange>)
+      every {
+        actorDefinitionService.listBreakingChangesForActorDefinitionVersion(
+          actorDefinitionVersion,
+        )
+      } returns breakingChangeList as MutableList<ActorDefinitionBreakingChange>
 
       val expected =
-        ActorDefinitionVersionBreakingChanges()
-          .minUpgradeDeadline(LocalDate.parse("2023-01-01"))
-          .deadlineAction(DeadlineAction.AUTO_UPGRADE)
-          .upcomingBreakingChanges(
+        ActorDefinitionVersionBreakingChanges(
+          minUpgradeDeadline = LocalDate.parse("2023-01-01"),
+          deadlineAction = DeadlineAction.AUTO_UPGRADE,
+          upcomingBreakingChanges =
             listOf(
-              io.airbyte.api.model.generated
-                .ActorDefinitionBreakingChange()
-                .migrationDocumentationUrl("https://docs.airbyte.io/2")
-                .version("2.0.0")
-                .upgradeDeadline(LocalDate.parse(("2023-01-01")))
-                .message("This is a breaking change")
-                .deadlineAction(DeadlineAction.AUTO_UPGRADE),
-              io.airbyte.api.model.generated
-                .ActorDefinitionBreakingChange()
-                .migrationDocumentationUrl("https://docs.airbyte.io/3")
-                .version("3.0.0")
-                .upgradeDeadline(LocalDate.parse("2023-05-01"))
-                .message("This is another breaking change")
-                .deadlineAction(DeadlineAction.DISABLE),
+              io.airbyte.api.server.generated.models.ActorDefinitionBreakingChange(
+                migrationDocumentationUrl = "https://docs.airbyte.io/2",
+                version = "2.0.0",
+                upgradeDeadline = LocalDate.parse(("2023-01-01")),
+                message = "This is a breaking change",
+                deadlineAction = DeadlineAction.AUTO_UPGRADE,
+              ),
+              io.airbyte.api.server.generated.models.ActorDefinitionBreakingChange(
+                migrationDocumentationUrl = "https://docs.airbyte.io/3",
+                version = "3.0.0",
+                upgradeDeadline = LocalDate.parse("2023-05-01"),
+                message = "This is another breaking change",
+                deadlineAction = DeadlineAction.DISABLE,
+              ),
             ),
-          )
+        )
 
       val actual: Optional<ActorDefinitionVersionBreakingChanges> =
         actorDefinitionHandlerHelper.getVersionBreakingChanges(
@@ -580,14 +558,12 @@ internal class ActorDefinitionHandlerHelperTest {
     }
 
     @Test
-    @Throws(IOException::class)
     fun testGetVersionBreakingChangesNoBreakingChanges() {
-      Mockito
-        .`when`(
-          actorDefinitionService.listBreakingChangesForActorDefinitionVersion(
-            actorDefinitionVersion,
-          ),
-        ).thenReturn(mutableListOf())
+      every {
+        actorDefinitionService.listBreakingChangesForActorDefinitionVersion(
+          actorDefinitionVersion,
+        )
+      } returns mutableListOf()
 
       val actual: Optional<ActorDefinitionVersionBreakingChanges> =
         actorDefinitionHandlerHelper.getVersionBreakingChanges(
@@ -598,15 +574,13 @@ internal class ActorDefinitionHandlerHelperTest {
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetNoBreakingChangesAvailable() {
-    Mockito
-      .`when`(
-        remoteDefinitionsProvider.getSourceDefinitionByVersion(
-          DOCKER_REPOSITORY,
-          LATEST,
-        ),
-      ).thenReturn(Optional.of(connectorRegistrySourceDefinition))
+    every {
+      remoteDefinitionsProvider.getSourceDefinitionByVersion(
+        DOCKER_REPOSITORY,
+        LATEST,
+      )
+    } returns Optional.of(connectorRegistrySourceDefinition)
 
     val breakingChanges: List<ActorDefinitionBreakingChange> =
       actorDefinitionHandlerHelper.getBreakingChanges(
@@ -615,35 +589,34 @@ internal class ActorDefinitionHandlerHelperTest {
       )
     Assertions.assertEquals(toActorDefinitionBreakingChanges(connectorRegistrySourceDefinition), breakingChanges)
 
-    Mockito.verify(remoteDefinitionsProvider).getSourceDefinitionByVersion(DOCKER_REPOSITORY, LATEST)
+    verify { remoteDefinitionsProvider.getSourceDefinitionByVersion(DOCKER_REPOSITORY, LATEST) }
 
-    Mockito.verifyNoMoreInteractions(remoteDefinitionsProvider)
-    Mockito.verifyNoInteractions(synchronousSchedulerClient, actorDefinitionVersionResolver)
+    confirmVerified(remoteDefinitionsProvider)
+    verify { synchronousSchedulerClient wasNot Called }
+    verify { actorDefinitionVersionResolver wasNot Called }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testGetBreakingChangesIfDefinitionNotFound() {
-    Mockito
-      .`when`(
-        remoteDefinitionsProvider.getSourceDefinitionByVersion(
-          DOCKER_REPOSITORY,
-          DOCKER_IMAGE_TAG,
-        ),
-      ).thenReturn(
-        Optional.empty(),
+    every {
+      remoteDefinitionsProvider.getSourceDefinitionByVersion(
+        DOCKER_REPOSITORY,
+        DOCKER_IMAGE_TAG,
       )
+    } returns Optional.empty()
+    every { remoteDefinitionsProvider.getSourceDefinitionByVersion(DOCKER_REPOSITORY, LATEST) } returns Optional.empty()
 
     val breakingChanges: List<ActorDefinitionBreakingChange?> =
       actorDefinitionHandlerHelper.getBreakingChanges(
         actorDefinitionVersion,
         ActorType.SOURCE,
       )
-    Mockito.verify(remoteDefinitionsProvider).getSourceDefinitionByVersion(DOCKER_REPOSITORY, LATEST)
+    verify { remoteDefinitionsProvider.getSourceDefinitionByVersion(DOCKER_REPOSITORY, LATEST) }
     Assertions.assertEquals(mutableListOf<ActorDefinitionBreakingChange>(), breakingChanges)
 
-    Mockito.verifyNoMoreInteractions(remoteDefinitionsProvider)
-    Mockito.verifyNoInteractions(synchronousSchedulerClient, actorDefinitionVersionResolver)
+    confirmVerified(remoteDefinitionsProvider)
+    verify { synchronousSchedulerClient wasNot Called }
+    verify { actorDefinitionVersionResolver wasNot Called }
   }
 
   private fun getDockerImageForTag(dockerImageTag: String?): String = String.format("%s:%s", DOCKER_REPOSITORY, dockerImageTag)

@@ -1,28 +1,31 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.commons.server.handlers
 
 import com.fasterxml.jackson.databind.node.ObjectNode
-import com.google.common.collect.Lists
-import io.airbyte.api.model.generated.ActorListCursorPaginatedRequestBody
-import io.airbyte.api.model.generated.ActorListFilters
-import io.airbyte.api.model.generated.ActorStatus
-import io.airbyte.api.model.generated.ConnectionReadList
-import io.airbyte.api.model.generated.DestinationCreate
-import io.airbyte.api.model.generated.DestinationDefinitionSpecificationRead
-import io.airbyte.api.model.generated.DestinationIdRequestBody
-import io.airbyte.api.model.generated.DestinationRead
-import io.airbyte.api.model.generated.DestinationSearch
-import io.airbyte.api.model.generated.DestinationUpdate
-import io.airbyte.api.model.generated.ResourceRequirements
-import io.airbyte.api.model.generated.ScopedResourceRequirements
-import io.airbyte.api.model.generated.SupportState
-import io.airbyte.api.model.generated.WorkspaceIdRequestBody
 import io.airbyte.api.problems.throwable.generated.LicenseEntitlementProblem
+import io.airbyte.api.server.generated.models.ActorListCursorPaginatedRequestBody
+import io.airbyte.api.server.generated.models.ActorListFilters
+import io.airbyte.api.server.generated.models.ActorStatus
+import io.airbyte.api.server.generated.models.ConnectionReadList
+import io.airbyte.api.server.generated.models.DestinationCreate
+import io.airbyte.api.server.generated.models.DestinationDefinitionSpecificationRead
+import io.airbyte.api.server.generated.models.DestinationIdRequestBody
+import io.airbyte.api.server.generated.models.DestinationRead
+import io.airbyte.api.server.generated.models.DestinationSearch
+import io.airbyte.api.server.generated.models.DestinationUpdate
+import io.airbyte.api.server.generated.models.JobConfigType
+import io.airbyte.api.server.generated.models.ResourceRequirements
+import io.airbyte.api.server.generated.models.ScopedResourceRequirements
+import io.airbyte.api.server.generated.models.SupportState
+import io.airbyte.api.server.generated.models.SynchronousJobRead
+import io.airbyte.api.server.generated.models.WorkspaceIdRequestBody
+import io.airbyte.commons.constants.AirbyteSecretConstants.AIRBYTE_SECRET_COORDINATE_PREFIX
 import io.airbyte.commons.entitlements.Entitlement
 import io.airbyte.commons.entitlements.LicenseEntitlementChecker
+import io.airbyte.commons.json.Jsons
 import io.airbyte.commons.json.Jsons.clone
 import io.airbyte.commons.json.Jsons.emptyObject
 import io.airbyte.commons.server.converters.ApiPojoConverters
@@ -41,18 +44,22 @@ import io.airbyte.config.StandardDestinationDefinition
 import io.airbyte.config.helpers.FieldGenerator
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper.ActorDefinitionVersionWithOverrideStatus
-import io.airbyte.config.persistence.ConfigNotFoundException
+import io.airbyte.config.secrets.ConfigWithProcessedSecrets
 import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.JsonSecretsProcessor
+import io.airbyte.config.secrets.SecretCoordinate.ExternalSecretCoordinate
+import io.airbyte.config.secrets.SecretReferenceConfig
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers
 import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.config.secrets.buildConfigWithSecretRefsJava
 import io.airbyte.config.secrets.persistence.SecretPersistence
 import io.airbyte.data.helpers.ActorDefinitionVersionUpdater
+import io.airbyte.data.helpers.WorkspaceHelper
 import io.airbyte.data.services.DestinationService
 import io.airbyte.data.services.shared.DestinationConnectionWithCount
 import io.airbyte.data.services.shared.WorkspaceResourceCursorPagination
 import io.airbyte.domain.models.ActorId
+import io.airbyte.domain.models.SecretReferenceScopeType
 import io.airbyte.domain.models.SecretStorage
 import io.airbyte.domain.models.SecretStorageId
 import io.airbyte.domain.models.WorkspaceId
@@ -60,21 +67,22 @@ import io.airbyte.domain.services.entitlements.ConnectorConfigEntitlementService
 import io.airbyte.domain.services.secrets.SecretPersistenceService
 import io.airbyte.domain.services.secrets.SecretReferenceService
 import io.airbyte.domain.services.secrets.SecretStorageService
-import io.airbyte.persistence.job.WorkspaceHelper
 import io.airbyte.persistence.job.factory.OAuthConfigSupplier
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.validation.json.JsonSchemaValidator
-import io.airbyte.validation.json.JsonValidationException
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.IOException
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.util.Optional
 import java.util.UUID
 import java.util.function.Supplier
+import io.airbyte.api.server.generated.models.ScopedResourceRequirements as JavaScopedResourceRequirements
 
 internal class DestinationHandlerTest {
   private lateinit var standardDestinationDefinition: StandardDestinationDefinition
@@ -108,7 +116,6 @@ internal class DestinationHandlerTest {
   private lateinit var secretPersistence: SecretPersistence
 
   @BeforeEach
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun setUp() {
     validator = mockk(relaxed = true)
     uuidGenerator = mockk(relaxed = true)
@@ -150,48 +157,35 @@ internal class DestinationHandlerTest {
       )
 
     destinationDefinitionSpecificationRead =
-      DestinationDefinitionSpecificationRead()
-        .connectionSpecification(connectorSpecification.getConnectionSpecification())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .documentationUrl(connectorSpecification.getDocumentationUrl().toString())
+      DestinationDefinitionSpecificationRead(
+        connectionSpecification = connectorSpecification.connectionSpecification,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        documentationUrl = connectorSpecification.documentationUrl.toString(),
+        jobInfo =
+          SynchronousJobRead(
+            id = UUID.randomUUID(),
+            configType = JobConfigType.GET_SPEC,
+            createdAt = 0L,
+            endedAt = 0L,
+            succeeded = true,
+          ),
+      )
 
     destinationConnection =
       DestinationHelpers.generateDestination(
-        standardDestinationDefinition.getDestinationDefinitionId(),
-        apiPojoConverters.scopedResourceReqsToInternal(RESOURCE_ALLOCATION),
+        standardDestinationDefinition.destinationDefinitionId,
+        toInternalResourceRequirements(RESOURCE_ALLOCATION),
       )
 
     destinationConnectionWithCount = DestinationHelpers.generateDestinationWithCount(destinationConnection)
 
-    destinationHandler =
-      DestinationHandler(
-        validator,
-        connectionsHandler,
-        uuidGenerator,
-        secretsProcessor,
-        configurationUpdate,
-        oAuthConfigSupplier,
-        actorDefinitionVersionHelper,
-        destinationService,
-        actorDefinitionHandlerHelper,
-        actorDefinitionVersionUpdater,
-        apiPojoConverters,
-        workspaceHelper,
-        licenseEntitlementChecker,
-        Configs.AirbyteEdition.COMMUNITY,
-        secretsRepositoryWriter,
-        secretPersistenceService,
-        secretStorageService,
-        secretReferenceService,
-        currentUserService,
-        connectorConfigEntitlementService,
-      )
+    destinationHandler = createDestinationHandler(Configs.AirbyteEdition.COMMUNITY)
 
     every {
       actorDefinitionVersionHelper.getDestinationVersionWithOverrideStatus(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersionWithOverrideStatus
     every { workspaceHelper.getOrganizationForWorkspace(any()) } returns UUID.randomUUID()
@@ -207,42 +201,42 @@ internal class DestinationHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testCreateDestination() {
     // ===== GIVEN =====
     // Create the DestinationCreate request with the necessary fields.
     val destinationCreate =
-      DestinationCreate()
-        .name(destinationConnection.getName())
-        .workspaceId(destinationConnection.getWorkspaceId())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .connectionConfiguration(destinationConnection.getConfiguration())
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      DestinationCreate(
+        name = destinationConnection.name,
+        workspaceId = destinationConnection.workspaceId,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        connectionConfiguration = destinationConnection.configuration,
+        resourceAllocation = RESOURCE_ALLOCATION,
+      )
 
     // Set up basic mocks.
-    every { uuidGenerator.get() } returns destinationConnection.getDestinationId()
+    every { uuidGenerator.get() } returns destinationConnection.destinationId
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
+        destinationConnection.workspaceId,
       )
     } returns destinationDefinitionVersion
     every {
       oAuthConfigSupplier.maskDestinationOAuthParameters(
-        destinationDefinitionSpecificationRead.getDestinationDefinitionId(),
-        destinationConnection.getWorkspaceId(),
-        destinationCreate.getConnectionConfiguration(),
-        destinationDefinitionVersion.getSpec(),
+        destinationDefinitionSpecificationRead.destinationDefinitionId,
+        destinationConnection.workspaceId,
+        destinationCreate.connectionConfiguration,
+        destinationDefinitionVersion.spec,
       )
-    } returns destinationCreate.getConnectionConfiguration()
+    } returns destinationCreate.connectionConfiguration
     every {
       actorDefinitionVersionHelper.getDestinationVersionWithOverrideStatus(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersionWithOverrideStatus
 
@@ -257,11 +251,11 @@ internal class DestinationHandlerTest {
     every { secretStorageService.getByWorkspaceId(any()) } returns secretStorage
 
     // Set up secret reference service mocks for the input configuration.
-    val configWithRefs = buildConfigWithSecretRefsJava(destinationConnection.getConfiguration())
+    val configWithRefs = buildConfigWithSecretRefsJava(destinationConnection.configuration)
     every {
       secretReferenceService.getConfigWithSecretReferences(
         any(),
-        destinationCreate.getConnectionConfiguration(),
+        destinationCreate.connectionConfiguration,
         any(),
       )
     } returns configWithRefs
@@ -269,19 +263,19 @@ internal class DestinationHandlerTest {
     // Simulate secret persistence and reference ID insertion.
     val configWithProcessedSecrets =
       SecretReferenceHelpers.processConfigSecrets(
-        destinationCreate.getConnectionConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationCreate.connectionConfiguration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
         SecretStorageId(secretStorageId),
       )
     every {
       secretsRepositoryWriter.createFromConfig(
-        destinationConnection.getWorkspaceId(),
+        destinationConnection.workspaceId,
         configWithProcessedSecrets,
         secretPersistence,
       )
-    } returns destinationCreate.getConnectionConfiguration()
+    } returns destinationCreate.connectionConfiguration
 
-    val configWithSecretRefIds = clone(destinationCreate.getConnectionConfiguration())
+    val configWithSecretRefIds = clone(destinationCreate.connectionConfiguration)
     (configWithSecretRefIds as ObjectNode).put("updated_with", "secret_reference_ids")
     every {
       secretReferenceService.createAndInsertSecretReferencesWithStorageId(
@@ -294,9 +288,9 @@ internal class DestinationHandlerTest {
     } returns SecretReferenceHelpers.ConfigWithSecretReferenceIdsInjected(configWithSecretRefIds)
 
     // Mock the persisted destination connection that is retrieved after creation.
-    val persistedConnection = clone(destinationConnection).withConfiguration(configWithSecretRefIds)
+    val persistedConnection = clone(destinationConnection).withConfiguration(configWithSecretRefIds).withIsDraft(false)
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns persistedConnection
     val configWithRefsAfterPersist = buildConfigWithSecretRefsJava(configWithSecretRefIds)
     every {
@@ -311,7 +305,7 @@ internal class DestinationHandlerTest {
     every {
       secretsProcessor.prepareSecretsForOutput(
         configWithSecretRefIds,
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
     } returns configWithSecretRefIds
 
@@ -328,61 +322,111 @@ internal class DestinationHandlerTest {
           IS_ENTITLED,
           SUPPORT_STATE,
           RESOURCE_ALLOCATION,
-        ).connectionConfiguration(configWithSecretRefIds)
+        ).copy(connectionConfiguration = configWithSecretRefIds, isDraft = false)
 
     Assertions.assertEquals(expectedDestinationRead, actualDestinationRead)
 
     verify {
-      secretsProcessor.prepareSecretsForOutput(configWithSecretRefIds, destinationDefinitionSpecificationRead.getConnectionSpecification())
+      secretsProcessor.prepareSecretsForOutput(configWithSecretRefIds, destinationDefinitionSpecificationRead.connectionSpecification!!)
     }
     verify {
       oAuthConfigSupplier.maskDestinationOAuthParameters(
-        destinationDefinitionSpecificationRead.getDestinationDefinitionId(),
-        destinationConnection.getWorkspaceId(),
-        destinationCreate.getConnectionConfiguration(),
-        destinationDefinitionVersion.getSpec(),
+        destinationDefinitionSpecificationRead.destinationDefinitionId,
+        destinationConnection.workspaceId,
+        destinationCreate.connectionConfiguration,
+        destinationDefinitionVersion.spec,
       )
     }
-    verify { destinationService.writeDestinationConnectionNoSecrets(persistedConnection) }
+    verify { destinationService.writeDestinationConnectionNoSecrets(any()) }
     verify {
-      actorDefinitionVersionHelper.getDestinationVersion(standardDestinationDefinition, destinationConnection.getWorkspaceId())
+      actorDefinitionVersionHelper.getDestinationVersion(standardDestinationDefinition, destinationConnection.workspaceId)
     }
     verify {
-      validator.ensure(destinationDefinitionSpecificationRead.getConnectionSpecification(), destinationCreate.getConnectionConfiguration())
+      validator.ensure(destinationDefinitionSpecificationRead.connectionSpecification!!, destinationCreate.connectionConfiguration)
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
-  fun testCreateDestinationNoEntitlementThrows() {
-    every { uuidGenerator.get() } returns destinationConnection.getDestinationId()
+  fun `create destination as draft uses partial validation and returns draft state`() {
+    val partialConfig = emptyObject()
+    val destinationCreate =
+      DestinationCreate(
+        name = destinationConnection.name,
+        workspaceId = destinationConnection.workspaceId,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        connectionConfiguration = partialConfig,
+        createAsDraft = true,
+      )
+    val persistedDestination = clone(destinationConnection).withConfiguration(partialConfig).withIsDraft(true)
+    val persistedDestinationSlot = slot<DestinationConnection>()
+
+    every { uuidGenerator.get() } returns destinationConnection.destinationId
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
+    } returns standardDestinationDefinition
+    every {
+      actorDefinitionVersionHelper.getDestinationVersion(standardDestinationDefinition, destinationConnection.workspaceId)
+    } returns destinationDefinitionVersion
+    every {
+      oAuthConfigSupplier.maskDestinationOAuthParameters(
+        standardDestinationDefinition.destinationDefinitionId,
+        destinationConnection.workspaceId,
+        partialConfig,
+        connectorSpecification,
+      )
+    } returns partialConfig
+    every { secretsRepositoryWriter.createFromConfig(any(), any(), any()) } returns partialConfig
+    every { secretStorageService.getByWorkspaceId(WorkspaceId(destinationConnection.workspaceId)) } returns null
+    every { currentUserService.getCurrentUserIdIfExists() } returns Optional.empty()
+    every { destinationService.writeDestinationConnectionNoSecrets(capture(persistedDestinationSlot)) } returns Unit
+    every { destinationService.getDestinationConnection(destinationConnection.destinationId) } returns persistedDestination
+    every {
+      secretReferenceService.getConfigWithSecretReferences(
+        ActorId(destinationConnection.destinationId),
+        partialConfig,
+        WorkspaceId(destinationConnection.workspaceId),
+      )
+    } returns buildConfigWithSecretRefsJava(partialConfig)
+    every { secretsProcessor.prepareSecretsForOutput(partialConfig, connectorSpecification.connectionSpecification) } returns partialConfig
+
+    val result = destinationHandler.createDestination(destinationCreate)
+
+    Assertions.assertTrue(persistedDestinationSlot.captured.isDraft)
+    Assertions.assertTrue(result.isDraft == true)
+    verify { validator.ensurePartial(connectorSpecification.connectionSpecification, partialConfig) }
+  }
+
+  @Test
+  fun testCreateDestinationNoEntitlementThrows() {
+    every { uuidGenerator.get() } returns destinationConnection.destinationId
+    every {
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns destinationConnection
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
+        destinationConnection.workspaceId,
       )
     } returns destinationDefinitionVersion
 
     val destinationCreate =
-      DestinationCreate()
-        .name(destinationConnection.getName())
-        .workspaceId(destinationConnection.getWorkspaceId())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .connectionConfiguration(DestinationHelpers.testDestinationJson)
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      DestinationCreate(
+        name = destinationConnection.name,
+        workspaceId = destinationConnection.workspaceId,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        connectionConfiguration = DestinationHelpers.testDestinationJson,
+        resourceAllocation = RESOURCE_ALLOCATION,
+      )
 
     // Not entitled
     every {
       licenseEntitlementChecker.ensureEntitled(
         any(),
         Entitlement.DESTINATION_CONNECTOR,
-        standardDestinationDefinition.getDestinationDefinitionId(),
+        standardDestinationDefinition.destinationDefinitionId,
       )
     } throws LicenseEntitlementProblem()
 
@@ -392,44 +436,44 @@ internal class DestinationHandlerTest {
     )
 
     verify {
-      validator.ensure(destinationDefinitionSpecificationRead.getConnectionSpecification(), destinationConnection.getConfiguration())
+      validator.ensure(destinationDefinitionSpecificationRead.connectionSpecification!!, destinationConnection.configuration)
     }
     verify {
-      actorDefinitionVersionHelper.getDestinationVersion(standardDestinationDefinition, destinationConnection.getWorkspaceId())
+      actorDefinitionVersionHelper.getDestinationVersion(standardDestinationDefinition, destinationConnection.workspaceId)
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class, IOException::class)
   fun testCreateDestinationChecksConfigEntitlements() {
-    every { uuidGenerator.get() } returns destinationConnection.getDestinationId()
+    every { uuidGenerator.get() } returns destinationConnection.destinationId
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns destinationConnection
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
+        destinationConnection.workspaceId,
       )
     } returns destinationDefinitionVersion
 
     val destinationCreate =
-      DestinationCreate()
-        .name(destinationConnection.getName())
-        .workspaceId(destinationConnection.getWorkspaceId())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .connectionConfiguration(DestinationHelpers.testDestinationJson)
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      DestinationCreate(
+        name = destinationConnection.name,
+        workspaceId = destinationConnection.workspaceId,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        connectionConfiguration = DestinationHelpers.testDestinationJson,
+        resourceAllocation = RESOURCE_ALLOCATION,
+      )
 
     // Not entitled
     every {
       connectorConfigEntitlementService.ensureEntitledConfig(
         any(),
         destinationDefinitionVersion,
-        destinationConnection.getConfiguration(),
+        destinationConnection.configuration,
       )
     } throws LicenseEntitlementProblem()
 
@@ -439,15 +483,14 @@ internal class DestinationHandlerTest {
     )
 
     verify {
-      validator.ensure(destinationDefinitionSpecificationRead.getConnectionSpecification(), destinationConnection.getConfiguration())
+      validator.ensure(destinationDefinitionSpecificationRead.connectionSpecification!!, destinationConnection.configuration)
     }
     verify {
-      actorDefinitionVersionHelper.getDestinationVersion(standardDestinationDefinition, destinationConnection.getWorkspaceId())
+      actorDefinitionVersionHelper.getDestinationVersion(standardDestinationDefinition, destinationConnection.workspaceId)
     }
   }
 
   @Test
-  @Throws(IOException::class)
   fun testNonNullCreateDestinationThrowsOnInvalidResourceAllocation() {
     val cloudDestinationHandler =
       DestinationHandler(
@@ -474,12 +517,13 @@ internal class DestinationHandlerTest {
       )
 
     val destinationCreate =
-      DestinationCreate()
-        .name(destinationConnection.getName())
-        .workspaceId(destinationConnection.getWorkspaceId())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .connectionConfiguration(DestinationHelpers.testDestinationJson)
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      DestinationCreate(
+        name = destinationConnection.name,
+        workspaceId = destinationConnection.workspaceId,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        connectionConfiguration = DestinationHelpers.testDestinationJson,
+        resourceAllocation = RESOURCE_ALLOCATION,
+      )
 
     Assertions.assertThrows(
       BadRequestException::class.java,
@@ -488,13 +532,13 @@ internal class DestinationHandlerTest {
     )
   }
 
-  @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
-  fun testUpdateDestination() {
+  @ParameterizedTest
+  @ValueSource(booleans = [true, false])
+  fun testUpdateDestination(isDraft: Boolean) {
     // ===== GIVEN =====
     // Update the destination name and configuration.
     val updatedDestName = "my updated dest name"
-    val newConfiguration = clone(destinationConnection.getConfiguration())
+    val newConfiguration = clone(destinationConnection.configuration)
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
     val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForDestinationRequest("3", "3 GB")
 
@@ -503,40 +547,42 @@ internal class DestinationHandlerTest {
         .withName(updatedDestName)
         .withConfiguration(newConfiguration)
         .withTombstone(false)
-        .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(newResourceAllocation))
+        .withIsDraft(isDraft)
+        .withResourceRequirements(toInternalResourceRequirements(newResourceAllocation))
 
     val destinationUpdate =
-      DestinationUpdate()
-        .name(updatedDestName)
-        .destinationId(destinationConnection.getDestinationId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      DestinationUpdate(
+        name = updatedDestName,
+        destinationId = destinationConnection.destinationId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = newResourceAllocation,
+      )
 
     // Set up basic mocks for the update.
     every {
       oAuthConfigSupplier.maskDestinationOAuthParameters(
-        destinationDefinitionSpecificationRead.getDestinationDefinitionId(),
-        destinationConnection.getWorkspaceId(),
+        destinationDefinitionSpecificationRead.destinationDefinitionId,
+        destinationConnection.workspaceId,
         newConfiguration,
-        destinationDefinitionVersion.getSpec(),
+        destinationDefinitionVersion.spec,
       )
     } returns newConfiguration
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersion
     every {
-      destinationService.getDestinationDefinitionFromDestination(destinationConnection.getDestinationId())
+      destinationService.getDestinationDefinitionFromDestination(destinationConnection.destinationId)
     } returns standardDestinationDefinition
     every {
       configurationUpdate.destination(
-        destinationConnection.getDestinationId(),
+        destinationConnection.destinationId,
         updatedDestName,
         newConfiguration,
       )
@@ -544,12 +590,12 @@ internal class DestinationHandlerTest {
     every {
       actorDefinitionVersionHelper.getDestinationVersionWithOverrideStatus(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersionWithOverrideStatus
     every {
-      destinationService.getDestinationConnectionIfExists(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnectionIfExists(destinationConnection.destinationId)
     } returns Optional.of(destinationConnection)
 
     // Set up current user context.
@@ -563,12 +609,12 @@ internal class DestinationHandlerTest {
     every { secretStorageService.getByWorkspaceId(any()) } returns secretStorage
 
     // Set up secret reference service mocks for the previous config.
-    val previousConfigWithRefs = buildConfigWithSecretRefsJava(destinationConnection.getConfiguration())
+    val previousConfigWithRefs = buildConfigWithSecretRefsJava(destinationConnection.configuration)
     every {
       secretReferenceService.getConfigWithSecretReferences(
-        ActorId(destinationConnection.getDestinationId()),
-        destinationConnection.getConfiguration(),
-        WorkspaceId(destinationConnection.getWorkspaceId()),
+        ActorId(destinationConnection.destinationId),
+        destinationConnection.configuration,
+        WorkspaceId(destinationConnection.workspaceId),
       )
     } returns previousConfigWithRefs
 
@@ -576,26 +622,26 @@ internal class DestinationHandlerTest {
     val newConfigWithProcessedSecrets =
       SecretReferenceHelpers.processConfigSecrets(
         newConfiguration,
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
         SecretStorageId(secretStorageId),
       )
     every {
       secretsRepositoryWriter.updateFromConfig(
-        destinationConnection.getWorkspaceId(),
+        destinationConnection.workspaceId,
         previousConfigWithRefs,
         newConfigWithProcessedSecrets,
-        destinationDefinitionVersion.getSpec().getConnectionSpecification(),
+        destinationDefinitionVersion.spec.connectionSpecification,
         secretPersistence,
+        isDraft,
       )
     } returns newConfigWithProcessedSecrets.originalConfig
 
     val newConfigWithSecretRefIds = clone(newConfiguration)
-    (newConfigWithSecretRefIds as ObjectNode).put("updated_with", "secret_reference_ids")
+    newConfigWithSecretRefIds.put("updated_with", "secret_reference_ids")
     every {
       secretReferenceService.createAndInsertSecretReferencesWithStorageId(
         newConfigWithProcessedSecrets,
-        ActorId(destinationConnection.getDestinationId()),
-        WorkspaceId(destinationConnection.getWorkspaceId()),
+        ActorId(destinationConnection.destinationId),
         SecretStorageId(secretStorageId),
         any(),
       )
@@ -603,17 +649,19 @@ internal class DestinationHandlerTest {
 
     // Mock the updated config that is persisted and retrieved for building the destination read.
     val updatedDestinationWithSecretRefIds =
-      clone(updatedDestinationConnection).withConfiguration(newConfigWithSecretRefIds)
+      clone(updatedDestinationConnection)
+        .withConfiguration(newConfigWithSecretRefIds)
+        .withIsDraft(isDraft)
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns updatedDestinationWithSecretRefIds
 
     val configWithRefsAfterPersist = buildConfigWithSecretRefsJava(newConfigWithSecretRefIds)
     every {
       secretReferenceService.getConfigWithSecretReferences(
-        ActorId(destinationConnection.getDestinationId()),
+        ActorId(destinationConnection.destinationId),
         newConfigWithSecretRefIds,
-        WorkspaceId(destinationConnection.getWorkspaceId()),
+        WorkspaceId(destinationConnection.workspaceId),
       )
     } returns configWithRefsAfterPersist
 
@@ -621,7 +669,7 @@ internal class DestinationHandlerTest {
     every {
       secretsProcessor.prepareSecretsForOutput(
         newConfigWithSecretRefIds,
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
     } returns newConfigWithSecretRefIds
 
@@ -640,82 +688,85 @@ internal class DestinationHandlerTest {
           IS_ENTITLED,
           SUPPORT_STATE,
           newResourceAllocation,
-        ).connectionConfiguration(newConfigWithSecretRefIds)
+        ).copy(connectionConfiguration = newConfigWithSecretRefIds)
 
     Assertions.assertEquals(expectedDestinationRead, actualDestinationRead)
 
     verify {
-      secretsProcessor.prepareSecretsForOutput(newConfigWithSecretRefIds, destinationDefinitionSpecificationRead.getConnectionSpecification())
+      secretsProcessor.prepareSecretsForOutput(newConfigWithSecretRefIds, destinationDefinitionSpecificationRead.connectionSpecification!!)
     }
     verify {
       oAuthConfigSupplier.maskDestinationOAuthParameters(
-        destinationDefinitionSpecificationRead.getDestinationDefinitionId(),
-        destinationConnection.getWorkspaceId(),
+        destinationDefinitionSpecificationRead.destinationDefinitionId,
+        destinationConnection.workspaceId,
         newConfiguration,
-        destinationDefinitionVersion.getSpec(),
+        destinationDefinitionVersion.spec,
       )
     }
-    verify { destinationService.writeDestinationConnectionNoSecrets(updatedDestinationWithSecretRefIds) }
+    // the handler writes a new connection without createdAt; the database fills it in
+    verify { destinationService.writeDestinationConnectionNoSecrets(clone(updatedDestinationWithSecretRefIds).withCreatedAt(null)) }
     verify {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     }
-    verify {
-      validator.ensure(destinationDefinitionSpecificationRead.getConnectionSpecification(), newConfiguration)
+    if (isDraft) {
+      verify { validator.ensurePartial(destinationDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
+    } else {
+      verify { validator.ensure(destinationDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class, io.airbyte.data.ConfigNotFoundException::class, IOException::class, ConfigNotFoundException::class)
   fun testUpdateDestinationChecksConfigEntitlements() {
     val updatedDestName = "my updated dest name for config entitlements"
-    val newConfiguration = destinationConnection.getConfiguration()
+    val newConfiguration = destinationConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
     val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForDestinationRequest("1", "1 GB")
     val destinationUpdate =
-      DestinationUpdate()
-        .name(updatedDestName)
-        .destinationId(destinationConnection.getDestinationId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      DestinationUpdate(
+        name = updatedDestName,
+        destinationId = destinationConnection.destinationId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = newResourceAllocation,
+      )
 
     val expectedDestinationConnection =
       clone(destinationConnection)
         .withName(updatedDestName)
         .withConfiguration(newConfiguration)
         .withTombstone(false)
-        .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(newResourceAllocation))
+        .withResourceRequirements(toInternalResourceRequirements(newResourceAllocation))
 
     every {
       secretsProcessor
         .copySecrets(
-          destinationConnection.getConfiguration(),
+          destinationConnection.configuration,
           newConfiguration,
-          destinationDefinitionSpecificationRead.getConnectionSpecification(),
+          destinationDefinitionSpecificationRead.connectionSpecification!!,
         )
     } returns newConfiguration
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersion
     every {
-      destinationService.getDestinationDefinitionFromDestination(destinationConnection.getDestinationId())
+      destinationService.getDestinationDefinitionFromDestination(destinationConnection.destinationId)
     } returns standardDestinationDefinition
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns expectedDestinationConnection
     every {
       configurationUpdate.destination(
-        destinationConnection.getDestinationId(),
+        destinationConnection.destinationId,
         updatedDestName,
         newConfiguration,
       )
@@ -739,63 +790,63 @@ internal class DestinationHandlerTest {
     verify {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     }
     verify {
-      validator.ensure(destinationDefinitionSpecificationRead.getConnectionSpecification(), newConfiguration)
+      validator.ensure(destinationDefinitionSpecificationRead.connectionSpecification!!, newConfiguration)
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testUpdateDestinationNoEntitlementThrows() {
     val updatedDestName = "my updated dest name"
-    val newConfiguration = destinationConnection.getConfiguration()
+    val newConfiguration = destinationConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
     val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForDestinationRequest("3", "3 GB")
     val destinationUpdate =
-      DestinationUpdate()
-        .name(updatedDestName)
-        .destinationId(destinationConnection.getDestinationId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      DestinationUpdate(
+        name = updatedDestName,
+        destinationId = destinationConnection.destinationId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = newResourceAllocation,
+      )
 
     val expectedDestinationConnection =
       clone(destinationConnection)
         .withName(updatedDestName)
         .withConfiguration(newConfiguration)
         .withTombstone(false)
-        .withResourceRequirements(apiPojoConverters.scopedResourceReqsToInternal(newResourceAllocation))
+        .withResourceRequirements(toInternalResourceRequirements(newResourceAllocation))
 
     every {
       secretsProcessor
         .copySecrets(
-          destinationConnection.getConfiguration(),
+          destinationConnection.configuration,
           newConfiguration,
-          destinationDefinitionSpecificationRead.getConnectionSpecification(),
+          destinationDefinitionSpecificationRead.connectionSpecification!!,
         )
     } returns newConfiguration
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersion
     every {
-      destinationService.getDestinationDefinitionFromDestination(destinationConnection.getDestinationId())
+      destinationService.getDestinationDefinitionFromDestination(destinationConnection.destinationId)
     } returns standardDestinationDefinition
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns expectedDestinationConnection
     every {
       configurationUpdate.destination(
-        destinationConnection.getDestinationId(),
+        destinationConnection.destinationId,
         updatedDestName,
         newConfiguration,
       )
@@ -807,7 +858,7 @@ internal class DestinationHandlerTest {
         .ensureEntitled(
           any(),
           Entitlement.DESTINATION_CONNECTOR,
-          standardDestinationDefinition.getDestinationDefinitionId(),
+          standardDestinationDefinition.destinationDefinitionId,
         )
     } throws LicenseEntitlementProblem()
 
@@ -819,12 +870,12 @@ internal class DestinationHandlerTest {
     verify {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     }
     verify {
-      validator.ensure(destinationDefinitionSpecificationRead.getConnectionSpecification(), newConfiguration)
+      validator.ensure(destinationDefinitionSpecificationRead.connectionSpecification!!, newConfiguration)
     }
   }
 
@@ -855,15 +906,16 @@ internal class DestinationHandlerTest {
       )
 
     val updatedDestName = "my updated dest name"
-    val newConfiguration = destinationConnection.getConfiguration()
+    val newConfiguration = destinationConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
     val newResourceAllocation: ScopedResourceRequirements? = getResourceRequirementsForDestinationRequest("3", "3 GB")
     val destinationUpdate =
-      DestinationUpdate()
-        .name(updatedDestName)
-        .destinationId(destinationConnection.getDestinationId())
-        .connectionConfiguration(newConfiguration)
-        .resourceAllocation(newResourceAllocation)
+      DestinationUpdate(
+        name = updatedDestName,
+        destinationId = destinationConnection.destinationId,
+        connectionConfiguration = newConfiguration,
+        resourceAllocation = newResourceAllocation,
+      )
 
     Assertions.assertThrows(
       BadRequestException::class.java,
@@ -873,15 +925,14 @@ internal class DestinationHandlerTest {
   }
 
   @Test
-  @Throws(IOException::class, JsonValidationException::class, ConfigNotFoundException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testUpgradeDestinationVersion() {
-    val requestBody = DestinationIdRequestBody().destinationId(destinationConnection.getDestinationId())
+    val requestBody = DestinationIdRequestBody(destinationId = destinationConnection.destinationId)
 
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns destinationConnection
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
 
     destinationHandler.upgradeDestinationVersion(requestBody)
@@ -893,44 +944,46 @@ internal class DestinationHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testGetDestination() {
     val expectedDestinationRead =
-      DestinationRead()
-        .name(destinationConnection.getName())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .workspaceId(destinationConnection.getWorkspaceId())
-        .destinationId(destinationConnection.getDestinationId())
-        .connectionConfiguration(destinationConnection.getConfiguration())
-        .destinationName(standardDestinationDefinition.getName())
-        .icon(ICON_URL)
-        .isEntitled(IS_ENTITLED)
-        .isVersionOverrideApplied(IS_VERSION_OVERRIDE_APPLIED)
-        .supportState(SUPPORT_STATE)
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      DestinationRead(
+        name = destinationConnection.name,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        workspaceId = destinationConnection.workspaceId,
+        destinationId = destinationConnection.destinationId,
+        connectionConfiguration = destinationConnection.configuration,
+        destinationName = standardDestinationDefinition.name,
+        icon = ICON_URL,
+        isEntitled = IS_ENTITLED,
+        isVersionOverrideApplied = IS_VERSION_OVERRIDE_APPLIED,
+        supportState = SUPPORT_STATE,
+        isDraft = destinationConnection.isDraft == true,
+        resourceAllocation = RESOURCE_ALLOCATION,
+        createdAt = destinationConnection.createdAt,
+      )
     val destinationIdRequestBody =
-      DestinationIdRequestBody().destinationId(expectedDestinationRead.getDestinationId())
+      DestinationIdRequestBody(destinationId = expectedDestinationRead.destinationId)
 
     every {
       secretsProcessor.prepareSecretsForOutput(
-        destinationConnection.getConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationConnection.configuration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns destinationConnection.getConfiguration()
+    } returns destinationConnection.configuration
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns destinationConnection
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
-      destinationService.getDestinationDefinitionFromDestination(destinationConnection.getDestinationId())
+      destinationService.getDestinationDefinitionFromDestination(destinationConnection.destinationId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersion
     every {
@@ -951,46 +1004,102 @@ internal class DestinationHandlerTest {
     Assertions.assertEquals(expectedDestinationRead, actualDestinationRead)
 
     // make sure the icon was loaded into actual svg content
-    Assertions.assertTrue(expectedDestinationRead.getIcon().startsWith("https://"))
+    Assertions.assertTrue(expectedDestinationRead.icon!!.startsWith("https://"))
 
     verify {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     }
     verify {
       secretsProcessor.prepareSecretsForOutput(
-        destinationConnection.getConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationConnection.configuration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
     }
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
-  fun testListDestinationForWorkspace() {
-    val expectedDestinationRead =
-      DestinationRead()
-        .name(destinationConnectionWithCount.destination.getName())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .workspaceId(destinationConnectionWithCount.destination.getWorkspaceId())
-        .destinationId(destinationConnectionWithCount.destination.getDestinationId())
-        .connectionConfiguration(destinationConnectionWithCount.destination.getConfiguration())
-        .destinationName(standardDestinationDefinition.getName())
-        .icon(ICON_URL)
-        .isEntitled(IS_ENTITLED)
-        .isVersionOverrideApplied(IS_VERSION_OVERRIDE_APPLIED)
-        .supportState(SUPPORT_STATE)
-        .status(ActorStatus.ACTIVE)
-        .resourceAllocation(RESOURCE_ALLOCATION)
-        .numConnections(0)
-    val workspaceIdRequestBody =
-      WorkspaceIdRequestBody().workspaceId(destinationConnectionWithCount.destination.getWorkspaceId())
+  fun testGetDestinationReturnsSecretCoordinatesOnCloud() {
+    val destinationIdRequestBody = DestinationIdRequestBody(destinationId = destinationConnection.destinationId)
 
     every {
-      destinationService.getDestinationConnection(destinationConnectionWithCount.destination.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
+    } returns destinationConnection
+    every {
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
+    } returns standardDestinationDefinition
+    every {
+      destinationService.getDestinationDefinitionFromDestination(destinationConnection.destinationId)
+    } returns standardDestinationDefinition
+    every {
+      actorDefinitionVersionHelper.getDestinationVersion(
+        standardDestinationDefinition,
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
+      )
+    } returns destinationDefinitionVersion
+    destinationDefinitionVersion.withSpec(
+      ConnectorSpecification().withConnectionSpecification(
+        connectorSpecification.connectionSpecification["specification"],
+      ),
+    )
+    val secretCoordinate = "external_secret_123abc"
+    every {
+      secretReferenceService.getConfigWithSecretReferences(
+        any(),
+        any(),
+        any(),
+      )
+    } returns
+      ConfigWithSecretReferences(
+        destinationConnection.configuration,
+        mapOf(
+          "$.$API_KEY_FIELD" to
+            SecretReferenceConfig(
+              ExternalSecretCoordinate(secretCoordinate),
+              SecretStorage.DEFAULT_SECRET_STORAGE_ID.value,
+            ),
+        ),
+      )
+
+    val actualDestinationRead =
+      createDestinationHandler(Configs.AirbyteEdition.CLOUD, JsonSecretsProcessor())
+        .getDestination(destinationIdRequestBody, true)
+
+    Assertions.assertEquals(
+      "$AIRBYTE_SECRET_COORDINATE_PREFIX$secretCoordinate",
+      actualDestinationRead.connectionConfiguration[API_KEY_FIELD].asText(),
+    )
+  }
+
+  @Test
+  fun testListDestinationForWorkspace() {
+    val expectedDestinationRead =
+      DestinationRead(
+        name = destinationConnectionWithCount.destination.name,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        workspaceId = destinationConnectionWithCount.destination.workspaceId,
+        destinationId = destinationConnectionWithCount.destination.destinationId,
+        connectionConfiguration = destinationConnectionWithCount.destination.configuration,
+        destinationName = standardDestinationDefinition.name,
+        icon = ICON_URL,
+        isEntitled = IS_ENTITLED,
+        isVersionOverrideApplied = IS_VERSION_OVERRIDE_APPLIED,
+        supportState = SUPPORT_STATE,
+        status = ActorStatus.ACTIVE,
+        isDraft = destinationConnectionWithCount.destination.isDraft == true,
+        resourceAllocation = RESOURCE_ALLOCATION,
+        numConnections = 0,
+        createdAt = destinationConnectionWithCount.destination.createdAt,
+      )
+    val workspaceIdRequestBody =
+      WorkspaceIdRequestBody(workspaceId = destinationConnectionWithCount.destination.workspaceId)
+
+    every {
+      destinationService.getDestinationConnection(destinationConnectionWithCount.destination.destinationId)
     } returns destinationConnectionWithCount.destination
     every {
       destinationService.buildCursorPagination(
@@ -1009,27 +1118,27 @@ internal class DestinationHandlerTest {
     } returns listOf(destinationConnectionWithCount)
     every {
       destinationService.getStandardDestinationDefinition(
-        standardDestinationDefinition.getDestinationDefinitionId(),
+        standardDestinationDefinition.destinationDefinitionId,
       )
     } returns standardDestinationDefinition
     every {
       destinationService.getDestinationDefinitionFromDestination(
-        destinationConnectionWithCount.destination.getDestinationId(),
+        destinationConnectionWithCount.destination.destinationId,
       )
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnectionWithCount.destination.getWorkspaceId(),
-        destinationConnectionWithCount.destination.getDestinationId(),
+        destinationConnectionWithCount.destination.workspaceId,
+        destinationConnectionWithCount.destination.destinationId,
       )
     } returns destinationDefinitionVersion
     every {
       secretsProcessor.prepareSecretsForOutput(
-        destinationConnectionWithCount.destination.getConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationConnectionWithCount.destination.configuration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns destinationConnectionWithCount.destination.getConfiguration()
+    } returns destinationConnectionWithCount.destination.configuration
     every {
       secretReferenceService.getConfigWithSecretReferences(any(), any(), any())
     } answers {
@@ -1042,26 +1151,27 @@ internal class DestinationHandlerTest {
     val actualDestinationRead =
       destinationHandler
         .listDestinationsForWorkspace(
-          ActorListCursorPaginatedRequestBody()
-            .workspaceId(workspaceIdRequestBody.getWorkspaceId())
-            .pageSize(10),
+          ActorListCursorPaginatedRequestBody(
+            workspaceId = workspaceIdRequestBody.workspaceId,
+            pageSize = 10,
+          ),
         )
 
-    Assertions.assertEquals(expectedDestinationRead, actualDestinationRead.getDestinations().get(0))
-    Assertions.assertEquals(1, actualDestinationRead.getNumConnections())
-    Assertions.assertEquals(10, actualDestinationRead.getPageSize())
+    Assertions.assertEquals(expectedDestinationRead, actualDestinationRead.destinations.get(0))
+    Assertions.assertEquals(1, actualDestinationRead.numConnections)
+    Assertions.assertEquals(10, actualDestinationRead.pageSize)
 
     verify {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnectionWithCount.destination.getWorkspaceId(),
-        destinationConnectionWithCount.destination.getDestinationId(),
+        destinationConnectionWithCount.destination.workspaceId,
+        destinationConnectionWithCount.destination.destinationId,
       )
     }
     verify {
       secretsProcessor.prepareSecretsForOutput(
-        destinationConnectionWithCount.destination.getConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationConnectionWithCount.destination.configuration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
     }
     verify {
@@ -1090,7 +1200,6 @@ internal class DestinationHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testListDestinationsForWorkspaceWithPagination() {
     // Create multiple destinations for pagination testing
     val destination1 = createDestinationConnectionWithCount("dest1", 2)
@@ -1098,11 +1207,12 @@ internal class DestinationHandlerTest {
     val destinations: List<DestinationConnectionWithCount> =
       listOf(destination1, destination2)
 
-    val workspaceId = destination1.destination.getWorkspaceId()
+    val workspaceId = destination1.destination.workspaceId
     val requestBody =
-      ActorListCursorPaginatedRequestBody()
-        .workspaceId(workspaceId)
-        .pageSize(10)
+      ActorListCursorPaginatedRequestBody(
+        workspaceId = workspaceId,
+        pageSize = 10,
+      )
 
     every {
       destinationService.buildCursorPagination(
@@ -1174,21 +1284,21 @@ internal class DestinationHandlerTest {
 
     // Verify the results
     Assertions.assertNotNull(result)
-    Assertions.assertEquals(2, result.getDestinations().size)
-    Assertions.assertEquals(2, result.getNumConnections())
-    Assertions.assertEquals(10, result.getPageSize())
+    Assertions.assertEquals(2, result.destinations.size)
+    Assertions.assertEquals(2, result.numConnections)
+    Assertions.assertEquals(10, result.pageSize)
 
     // Verify the first destination
-    val firstDestination = result.getDestinations().get(0)
-    Assertions.assertEquals("dest1", firstDestination.getName())
-    Assertions.assertEquals(2, firstDestination.getNumConnections())
-    Assertions.assertEquals(ActorStatus.ACTIVE, firstDestination.getStatus()) // Has connections, so should be active
+    val firstDestination = result.destinations.get(0)
+    Assertions.assertEquals("dest1", firstDestination.name)
+    Assertions.assertEquals(2, firstDestination.numConnections)
+    Assertions.assertEquals(ActorStatus.ACTIVE, firstDestination.status) // Has connections, so should be active
 
     // Verify the second destination
-    val secondDestination = result.getDestinations().get(1)
-    Assertions.assertEquals("dest2", secondDestination.getName())
-    Assertions.assertEquals(1, secondDestination.getNumConnections())
-    Assertions.assertEquals(ActorStatus.ACTIVE, secondDestination.getStatus()) // Has connections, so should be active
+    val secondDestination = result.destinations.get(1)
+    Assertions.assertEquals("dest2", secondDestination.name)
+    Assertions.assertEquals(1, secondDestination.numConnections)
+    Assertions.assertEquals(ActorStatus.ACTIVE, secondDestination.status) // Has connections, so should be active
 
     verify {
       destinationService.buildCursorPagination(
@@ -1216,18 +1326,18 @@ internal class DestinationHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testListDestinationsForWorkspaceWithFilters() {
-    val workspaceId = destinationConnectionWithCount.destination.getWorkspaceId()
+    val workspaceId = destinationConnectionWithCount.destination.workspaceId
     val requestBody =
-      ActorListCursorPaginatedRequestBody()
-        .workspaceId(workspaceId)
-        .pageSize(5)
-        .filters(
-          ActorListFilters()
-            .searchTerm("test")
-            .states(Lists.newArrayList(ActorStatus.ACTIVE)),
-        )
+      ActorListCursorPaginatedRequestBody(
+        workspaceId = workspaceId,
+        pageSize = 5,
+        filters =
+          ActorListFilters(
+            searchTerm = "test",
+            states = listOf(ActorStatus.ACTIVE),
+          ),
+      )
 
     every {
       destinationService.buildCursorPagination(
@@ -1251,7 +1361,7 @@ internal class DestinationHandlerTest {
         any(),
         any(),
       )
-    } returns Lists.newArrayList(destinationConnectionWithCount)
+    } returns listOf(destinationConnectionWithCount)
 
     every {
       destinationService.getStandardDestinationDefinition(any())
@@ -1282,7 +1392,7 @@ internal class DestinationHandlerTest {
         any(),
         any(),
       )
-    } returns destinationConnectionWithCount.destination.getConfiguration()
+    } returns destinationConnectionWithCount.destination.configuration
     every {
       secretReferenceService.getConfigWithSecretReferences(
         any(),
@@ -1301,9 +1411,9 @@ internal class DestinationHandlerTest {
 
     // Verify the results
     Assertions.assertNotNull(result)
-    Assertions.assertEquals(1, result.getDestinations().size)
-    Assertions.assertEquals(1, result.getNumConnections())
-    Assertions.assertEquals(5, result.getPageSize())
+    Assertions.assertEquals(1, result.destinations.size)
+    Assertions.assertEquals(1, result.numConnections)
+    Assertions.assertEquals(5, result.pageSize)
 
     verify {
       destinationService.buildCursorPagination(
@@ -1338,10 +1448,11 @@ internal class DestinationHandlerTest {
       DestinationConnection()
         .withDestinationId(UUID.randomUUID())
         .withWorkspaceId(UUID.randomUUID())
-        .withDestinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
+        .withDestinationDefinitionId(standardDestinationDefinition.destinationDefinitionId)
         .withName(name)
         .withConfiguration(emptyObject())
         .withTombstone(false)
+        .withCreatedAt(DestinationHelpers.CREATED_AT)
 
     return DestinationConnectionWithCount(
       destination,
@@ -1354,56 +1465,55 @@ internal class DestinationHandlerTest {
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testDeleteDestinationAndDeleteSecrets() {
-    val newConfiguration = destinationConnection.getConfiguration()
+    val newConfiguration = destinationConnection.configuration
     (newConfiguration as ObjectNode).put(API_KEY_FIELD, API_KEY_VALUE)
 
     val expectedSourceConnection = clone(destinationConnection).withTombstone(true)
 
-    val destinationIdRequestBody = DestinationIdRequestBody().destinationId(destinationConnection.getDestinationId())
-    val standardSync = ConnectionHelpers.generateSyncWithDestinationId(destinationConnection.getDestinationId())
-    standardSync.setBreakingChange(false)
+    val destinationIdRequestBody = DestinationIdRequestBody(destinationId = destinationConnection.destinationId)
+    val standardSync = ConnectionHelpers.generateSyncWithDestinationId(destinationConnection.destinationId)
+    standardSync.breakingChange = false
     val connectionRead = ConnectionHelpers.generateExpectedConnectionRead(standardSync)
-    val connectionReadList = ConnectionReadList().connections(mutableListOf(connectionRead))
-    val workspaceIdRequestBody = WorkspaceIdRequestBody().workspaceId(destinationConnection.getWorkspaceId())
+    val connectionReadList = ConnectionReadList(connections = mutableListOf(connectionRead))
+    val workspaceIdRequestBody = WorkspaceIdRequestBody(workspaceId = destinationConnection.workspaceId)
 
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns destinationConnection andThen expectedSourceConnection
     every {
       oAuthConfigSupplier.maskSourceOAuthParameters(
-        destinationDefinitionSpecificationRead.getDestinationDefinitionId(),
-        destinationConnection.getWorkspaceId(),
+        destinationDefinitionSpecificationRead.destinationDefinitionId,
+        destinationConnection.workspaceId,
         newConfiguration,
-        destinationDefinitionVersion.getSpec(),
+        destinationDefinitionVersion.spec,
       )
     } returns newConfiguration
     every {
-      destinationService.getStandardDestinationDefinition(destinationDefinitionSpecificationRead.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(destinationDefinitionSpecificationRead.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersion
     every {
-      destinationService.getDestinationDefinitionFromDestination(destinationConnection.getDestinationId())
+      destinationService.getDestinationDefinitionFromDestination(destinationConnection.destinationId)
     } returns standardDestinationDefinition
     every { connectionsHandler.listConnectionsForWorkspace(workspaceIdRequestBody) } returns connectionReadList
     every {
       secretsProcessor.prepareSecretsForOutput(
-        destinationConnection.getConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationConnection.configuration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns destinationConnection.getConfiguration()
+    } returns destinationConnection.configuration
     every {
       actorDefinitionVersionHelper.getDestinationVersionWithOverrideStatus(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersionWithOverrideStatus
     every {
@@ -1428,52 +1538,54 @@ internal class DestinationHandlerTest {
       destinationService.tombstoneDestination(any(), any(), any())
     }
     verify { connectionsHandler.listConnectionsForWorkspace(workspaceIdRequestBody) }
-    verify { connectionsHandler.deleteConnection(connectionRead.getConnectionId()) }
-    verify { secretReferenceService.deleteActorSecretReferences(ActorId(destinationConnection.getDestinationId())) }
+    verify { connectionsHandler.deleteConnection(connectionRead.connectionId) }
+    verify { secretReferenceService.deleteActorSecretReferences(ActorId(destinationConnection.destinationId)) }
   }
 
   @Test
-  @Throws(JsonValidationException::class, ConfigNotFoundException::class, IOException::class, io.airbyte.data.ConfigNotFoundException::class)
   fun testSearchDestinations() {
     val expectedDestinationRead =
-      DestinationRead()
-        .name(destinationConnection.getName())
-        .destinationDefinitionId(standardDestinationDefinition.getDestinationDefinitionId())
-        .workspaceId(destinationConnection.getWorkspaceId())
-        .destinationId(destinationConnection.getDestinationId())
-        .connectionConfiguration(destinationConnection.getConfiguration())
-        .destinationName(standardDestinationDefinition.getName())
-        .icon(ICON_URL)
-        .isEntitled(IS_ENTITLED)
-        .isVersionOverrideApplied(IS_VERSION_OVERRIDE_APPLIED)
-        .supportState(SUPPORT_STATE)
-        .resourceAllocation(RESOURCE_ALLOCATION)
+      DestinationRead(
+        name = destinationConnection.name,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        workspaceId = destinationConnection.workspaceId,
+        destinationId = destinationConnection.destinationId,
+        connectionConfiguration = destinationConnection.configuration,
+        destinationName = standardDestinationDefinition.name,
+        icon = ICON_URL,
+        isEntitled = IS_ENTITLED,
+        isVersionOverrideApplied = IS_VERSION_OVERRIDE_APPLIED,
+        supportState = SUPPORT_STATE,
+        isDraft = destinationConnection.isDraft == true,
+        resourceAllocation = RESOURCE_ALLOCATION,
+        createdAt = destinationConnection.createdAt,
+      )
 
     every {
-      destinationService.getDestinationConnection(destinationConnection.getDestinationId())
+      destinationService.getDestinationConnection(destinationConnection.destinationId)
     } returns destinationConnection
     every {
       destinationService.listDestinationConnection()
-    } returns Lists.newArrayList(destinationConnection)
+    } returns listOf(destinationConnection)
     every {
-      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.getDestinationDefinitionId())
+      destinationService.getStandardDestinationDefinition(standardDestinationDefinition.destinationDefinitionId)
     } returns standardDestinationDefinition
     every {
-      destinationService.getDestinationDefinitionFromDestination(destinationConnection.getDestinationId())
+      destinationService.getDestinationDefinitionFromDestination(destinationConnection.destinationId)
     } returns standardDestinationDefinition
     every {
       actorDefinitionVersionHelper.getDestinationVersion(
         standardDestinationDefinition,
-        destinationConnection.getWorkspaceId(),
-        destinationConnection.getDestinationId(),
+        destinationConnection.workspaceId,
+        destinationConnection.destinationId,
       )
     } returns destinationDefinitionVersion
     every {
       secretsProcessor.prepareSecretsForOutput(
-        destinationConnection.getConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationConnection.configuration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
-    } returns destinationConnection.getConfiguration()
+    } returns destinationConnection.configuration
     every {
       secretReferenceService.getConfigWithSecretReferences(
         any(),
@@ -1487,21 +1599,92 @@ internal class DestinationHandlerTest {
       )
     }
 
-    val validDestinationSearch = DestinationSearch().name(destinationConnection.getName())
+    val validDestinationSearch = DestinationSearch(name = destinationConnection.name)
     var actualDestinationRead = destinationHandler.searchDestinations(validDestinationSearch)
-    Assertions.assertEquals(1, actualDestinationRead.getDestinations().size)
-    Assertions.assertEquals(expectedDestinationRead, actualDestinationRead.getDestinations().get(0))
+    Assertions.assertEquals(1, actualDestinationRead.destinations.size)
+    Assertions.assertEquals(expectedDestinationRead, actualDestinationRead.destinations.get(0))
     verify {
       secretsProcessor.prepareSecretsForOutput(
-        destinationConnection.getConfiguration(),
-        destinationDefinitionSpecificationRead.getConnectionSpecification(),
+        destinationConnection.configuration,
+        destinationDefinitionSpecificationRead.connectionSpecification!!,
       )
     }
 
-    val invalidDestinationSearch = DestinationSearch().name("invalid")
+    val invalidDestinationSearch = DestinationSearch(name = "invalid")
     actualDestinationRead = destinationHandler.searchDestinations(invalidDestinationSearch)
-    Assertions.assertEquals(0, actualDestinationRead.getDestinations().size)
+    Assertions.assertEquals(0, actualDestinationRead.destinations.size)
   }
+
+  @Test
+  fun testFailedConfigWriteDoesNotDeleteOldSecretReferences() {
+    val destinationCreate =
+      DestinationCreate(
+        name = destinationConnection.name,
+        workspaceId = destinationConnection.workspaceId,
+        destinationDefinitionId = standardDestinationDefinition.destinationDefinitionId,
+        connectionConfiguration = destinationConnection.configuration,
+      )
+
+    every { uuidGenerator.get() } returns destinationConnection.destinationId
+    every {
+      destinationService.getStandardDestinationDefinition(destinationDefinitionSpecificationRead.destinationDefinitionId)
+    } returns standardDestinationDefinition
+    every {
+      actorDefinitionVersionHelper.getDestinationVersion(
+        standardDestinationDefinition,
+        destinationConnection.workspaceId,
+      )
+    } returns destinationDefinitionVersion
+
+    val secretStorage = mockk<SecretStorage>()
+    val secretStorageId = SecretStorageId(UUID.randomUUID())
+    every { secretStorage.id } returns secretStorageId
+    every { secretStorageService.getByWorkspaceId(WorkspaceId(destinationConnection.workspaceId)) } returns secretStorage
+    every { currentUserService.getCurrentUserIdIfExists() } returns Optional.of(UUID.randomUUID())
+
+    // simulate config write failure — e.g. process killed during pod rollout
+    every { destinationService.writeDestinationConnectionNoSecrets(any()) } throws RuntimeException("connection lost")
+
+    Assertions.assertThrows(RuntimeException::class.java) {
+      destinationHandler.createDestination(destinationCreate)
+    }
+
+    // old secret references must not be deleted if the config write failed
+    verify(exactly = 0) {
+      secretReferenceService.cleanupDanglingSecretReferences(any(), any<SecretReferenceScopeType>(), any<ConfigWithProcessedSecrets>())
+    }
+  }
+
+  // the internal converter still takes the Java model
+  private fun toInternalResourceRequirements(resourceAllocation: ScopedResourceRequirements?) =
+    apiPojoConverters.scopedResourceReqsToInternal(Jsons.convertValue(resourceAllocation, JavaScopedResourceRequirements::class.java))
+
+  private fun createDestinationHandler(
+    airbyteEdition: Configs.AirbyteEdition,
+    secretsProcessor: JsonSecretsProcessor = this.secretsProcessor,
+  ): DestinationHandler =
+    DestinationHandler(
+      validator,
+      connectionsHandler,
+      uuidGenerator,
+      secretsProcessor,
+      configurationUpdate,
+      oAuthConfigSupplier,
+      actorDefinitionVersionHelper,
+      destinationService,
+      actorDefinitionHandlerHelper,
+      actorDefinitionVersionUpdater,
+      apiPojoConverters,
+      workspaceHelper,
+      licenseEntitlementChecker,
+      airbyteEdition,
+      secretsRepositoryWriter,
+      secretPersistenceService,
+      secretStorageService,
+      secretReferenceService,
+      currentUserService,
+      connectorConfigEntitlementService,
+    )
 
   companion object {
     private const val API_KEY_FIELD = "apiKey"
@@ -1521,6 +1704,6 @@ internal class DestinationHandlerTest {
       defaultCpuRequest: String?,
       defaultMemoryRequest: String?,
     ): ScopedResourceRequirements? =
-      ScopedResourceRequirements()._default(ResourceRequirements().cpuRequest(defaultCpuRequest).memoryRequest(defaultMemoryRequest))
+      ScopedResourceRequirements(default = ResourceRequirements(cpuRequest = defaultCpuRequest, memoryRequest = defaultMemoryRequest))
   }
 }

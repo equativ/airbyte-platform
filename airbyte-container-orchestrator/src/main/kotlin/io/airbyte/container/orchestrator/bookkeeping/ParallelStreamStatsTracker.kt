@@ -1,14 +1,16 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.container.orchestrator.bookkeeping
 
+import io.airbyte.commons.annotation.InternalForTesting
 import io.airbyte.config.SyncStats
 import io.airbyte.container.orchestrator.worker.context.ReplicationInputFeatureFlagReader
 import io.airbyte.featureflag.FailSyncOnInvalidChecksum
 import io.airbyte.featureflag.LogStateMsgs
 import io.airbyte.metrics.MetricClient
+import io.airbyte.micronaut.runtime.AirbyteContainerOrchestratorConfig
 import io.airbyte.protocol.models.v0.AirbyteEstimateTraceMessage
 import io.airbyte.protocol.models.v0.AirbyteEstimateTraceMessage.Type
 import io.airbyte.protocol.models.v0.AirbyteRecordMessage
@@ -18,9 +20,9 @@ import io.airbyte.protocol.models.v0.AirbyteStreamState
 import io.airbyte.protocol.models.v0.StreamDescriptor
 import io.airbyte.workers.models.ArchitectureConstants
 import io.github.oshai.kotlinlogging.KotlinLogging
-import io.micronaut.context.annotation.Value
 import jakarta.inject.Named
 import jakarta.inject.Singleton
+import java.lang.IllegalStateException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -36,13 +38,13 @@ private data class SyncStatsCounters(
 class ParallelStreamStatsTracker(
   private val metricClient: MetricClient,
   private val stateCheckSumEventHandler: StateCheckSumCountEventHandler,
-  @Value("\${airbyte.platform-mode}") private val platformMode: String,
+  airbyteContainerOrchestratorConfig: AirbyteContainerOrchestratorConfig,
 ) : SyncStatsTracker {
   private val streamTrackers: MutableMap<AirbyteStreamNameNamespacePair, StreamStatsTracker> = ConcurrentHashMap()
   private val syncStatsCounters = SyncStatsCounters()
   private var expectedEstimateType: Type? = null
   private var replicationInputFeatureFlagReader: ReplicationInputFeatureFlagReader? = null
-  private val isBookkeeperMode: Boolean = platformMode == ArchitectureConstants.BOOKKEEPER
+  private val isBookkeeperMode: Boolean = airbyteContainerOrchestratorConfig.platformMode.equals(ArchitectureConstants.BOOKKEEPER, true)
 
   @Volatile
   private var hasEstimatesErrors = false
@@ -169,6 +171,41 @@ class ParallelStreamStatsTracker(
     streamTrackers
       .filterValues { it.nameNamespacePair.name != null }
       .mapValues { StreamStatsView(it.value, hasEstimatesErrors) }
+
+  // ForCurrentState methods are used for "backfilling" StateStats when not present on state messages sent from the source
+  @InternalForTesting
+  fun getEmittedCountForCurrentState(desc: AirbyteStreamNameNamespacePair) = streamTrackers[desc]?.getEmittedRecordCountForCurrentState()
+
+  @InternalForTesting
+  fun getFilteredCountForCurrentState(desc: AirbyteStreamNameNamespacePair) = streamTrackers[desc]?.getFilteredRecordCountForCurrentState()
+
+  fun getEmittedCountForCurrentState(state: AirbyteStateMessage) =
+    when (state.type) {
+      AirbyteStateMessage.AirbyteStateType.STREAM ->
+        getEmittedCountForCurrentState(
+          getNameNamespacePair(state.stream.streamDescriptor),
+        )
+      AirbyteStateMessage.AirbyteStateType.GLOBAL ->
+        state.global.streamStates.sumOf {
+          getEmittedCountForCurrentState(getNameNamespacePair(it.streamDescriptor))
+            ?: 0
+        }
+      else -> throw IllegalArgumentException("LEGACY states are deprecated.")
+    }
+
+  fun getFilteredCountForCurrentState(state: AirbyteStateMessage) =
+    when (state.type) {
+      AirbyteStateMessage.AirbyteStateType.STREAM ->
+        getFilteredCountForCurrentState(
+          getNameNamespacePair(state.stream.streamDescriptor),
+        )
+      AirbyteStateMessage.AirbyteStateType.GLOBAL ->
+        state.global.streamStates.sumOf {
+          getFilteredCountForCurrentState(getNameNamespacePair(it.streamDescriptor))
+            ?: 0
+        }
+      else -> throw IllegalArgumentException("LEGACY states are deprecated.")
+    }
 
   fun isChecksumValidationEnabled(): Boolean = checksumValidationEnabled
 
@@ -302,7 +339,7 @@ class ParallelStreamStatsTracker(
       null
     } else {
       computeMean(
-        getMean = { it.streamStats.meanSecondsBetweenStateEmittedAndCommitted.get() },
+        getMean = { it.streamStats.meanSecondsBetweenStateEmittedAndCommittedAsDouble() },
         getCount = { it.streamStats.destinationStateCount.get() },
       )
     }

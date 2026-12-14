@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.auth
@@ -26,7 +26,7 @@ class AirbyteJwtGeneratorNoAuthImpl : AirbyteJwtGenerator {
     val claims =
       mutableMapOf<String, Any>(
         "sub" to tokenSubject,
-        "typ" to tokenType,
+        tokenType.toClaim(),
         "exp" to clock.instant().plus(tokenExpirationLength, ChronoUnit.MINUTES).epochSecond,
       )
 

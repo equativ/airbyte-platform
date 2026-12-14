@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
@@ -16,7 +16,7 @@ import java.util.UUID
  * @param rowOffset offset
  * @param nameContains string to search name contains by
  */
-@JvmRecord
+
 data class ResourcesQueryPaginated(
   @field:Nonnull @param:Nonnull val workspaceIds: List<UUID>,
   val includeDeleted: Boolean = false,

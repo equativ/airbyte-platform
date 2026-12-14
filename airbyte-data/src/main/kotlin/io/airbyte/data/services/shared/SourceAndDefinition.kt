@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.data.services.shared
@@ -19,7 +19,7 @@ import io.airbyte.config.StandardSourceDefinition
  * @param source source
  * @param definition its corresponding definition
  */
-@JvmRecord
+
 data class SourceAndDefinition(
   @JvmField val source: SourceConnection,
   @JvmField val definition: StandardSourceDefinition,

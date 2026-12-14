@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020-2025 Airbyte, Inc., all rights reserved.
+ * Copyright (c) 2020-2026 Airbyte, Inc., all rights reserved.
  */
 
 package io.airbyte.db.instance.configs.migrations
@@ -19,8 +19,6 @@ import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
-import java.io.IOException
-import java.sql.SQLException
 
 @Suppress("ktlint:standard:class-naming")
 @Disabled
@@ -42,7 +40,6 @@ internal class V0_50_41_002__AddAuthUsersTableTest : AbstractConfigsDatabaseTest
   }
 
   @Test
-  @Throws(SQLException::class, IOException::class)
   fun testPopulateAuthUsersTable() {
     val context = dslContext!!
 
