@@ -99,7 +99,7 @@ Renders the workloads.containerOrchestrator.dataPlane.secretKey environment vari
 Renders the global.workloads.containerOrchestrator.javaOpts value
 */}}
 {{- define "airbyte.workloads.containerOrchestrator.javaOpts" }}
-    {{- .Values.global.workloads.containerOrchestrator.javaOpts }}
+    {{- .Values.global.workloads.containerOrchestrator.javaOpts | default "-XX:+ExitOnOutOfMemoryError -XX:MaxRAMPercentage=75.0" }}
 {{- end }}
 
 {{/*

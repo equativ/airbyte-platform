@@ -11,6 +11,15 @@ runner, where the jobs namespace's network policies cover the calls it makes fro
 {{- end }}
 
 {{/*
+The manifest server never calls the Kubernetes API, so by default it gets its own token-less ServiceAccount instead of
+inheriting the shared one (which can read namespace secrets and may not exist in the jobs namespace). Set
+manifestServer.serviceAccountName to use an existing one.
+*/}}
+{{- define "airbyte.manifestServer.serviceAccountName" }}
+{{- .Values.manifestServer.serviceAccountName | default (printf "%s-manifest-server" .Release.Name) }}
+{{- end }}
+
+{{/*
 Env for a manifest server in the jobs namespace. The env ConfigMaps only exist in the airbyte namespace, so ConfigMap
 references become literal values and other secret references are dropped, like the runner's. The JWT signature secret
 comes from the runner's copy in the jobs namespace, so both read the same value.

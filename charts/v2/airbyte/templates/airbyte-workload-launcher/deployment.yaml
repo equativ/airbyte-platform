@@ -183,7 +183,7 @@ spec:
         - name: airbyte-storage
           mountPath: /storage
         {{- end }}
-        {{- if eq (include "airbyte.cluster.type" .) "data-plane" }}
+        {{- if and (eq (include "airbyte.cluster.type" .) "data-plane") (include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" .) }}
         - name: dataplane-creds-volume
           mountPath: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretMountPath" . | dir }}
           readOnly: true
@@ -214,7 +214,7 @@ spec:
         persistentVolumeClaim:
           claimName: airbyte-storage-pvc
       {{- end }}
-      {{- if eq (include "airbyte.cluster.type" .) "data-plane" }}
+      {{- if and (eq (include "airbyte.cluster.type" .) "data-plane") (include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" .) }}
       - name: dataplane-creds-volume
         secret:
           secretName: {{ include "airbyte.workloads.containerOrchestrator.dataPlane.secretName" . }}
