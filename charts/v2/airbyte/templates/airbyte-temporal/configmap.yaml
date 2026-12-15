@@ -12,6 +12,20 @@ data:
     frontend.enableClientVersionCheck:
       - value: true
         constraints: {}
+    # Equativ (PE-2238): limits the V1 chart set; without them the Temporal defaults (2400, visibility 10)
+    # throttle cron's SelfHealTemporalWorkflows with "namespace rate limit exceeded".
+    frontend.namespaceCount:
+      - value: 4096
+        constraints: {}
+    frontend.namespaceRPS:
+      - value: 76800
+        constraints: {}
+    frontend.namespaceRPS.visibility:
+      - value: 100
+        constraints: {}
+    frontend.namespaceBurstRatio.visibility:
+      - value: 1.5
+        constraints: {}
     history.persistenceMaxQPS:
       - value: 3000
         constraints: {}
