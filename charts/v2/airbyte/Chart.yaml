@@ -12,4 +12,4 @@ appVersion: 2.6.1
 description: Helm chart to deploy airbyte
 name: airbyte
 type: application
-version: 2.6.1
+version: 2.6.1-eqtv.1
